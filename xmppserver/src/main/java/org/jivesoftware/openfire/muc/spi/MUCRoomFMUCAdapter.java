@@ -18,6 +18,7 @@ package org.jivesoftware.openfire.muc.spi;
 import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.ForbiddenException;
 import org.jivesoftware.openfire.muc.HistoryRequest;
+import org.jivesoftware.openfire.muc.HistoryStrategy;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MUCRoomHistory;
@@ -155,6 +156,20 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
     @Override
     public void mergeHistory(List<Message> messages) {
         throw new UnsupportedOperationException("Not implemented yet.");
+    }
+
+    @Override
+    public int getHistoryLimit() {
+        // The history strategy of a room defers to that of its service, which is the one that holds the settings.
+        final HistoryStrategy strategy = room.getMUCService().getHistoryStrategy();
+        switch (strategy.getType()) {
+            case all:
+                return Integer.MAX_VALUE;
+            case number:
+                return strategy.getMaxNumber();
+            default:
+                return 0;
+        }
     }
 
     @Override

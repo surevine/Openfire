@@ -1255,7 +1255,10 @@ public class FMUCHandlerTest
 
             assertAll(
                 () -> assertTrue(subjectsTo(WEST).isEmpty(), "a second session of a user who is already present under the same nickname is not a node joining again: no answer is sent: " + describe(h.sentTo(WEST))),
-                () -> assertTrue(h.room.removed.isEmpty(), "nobody is removed: there is no reset"));
+                () -> assertTrue(h.room.removed.isEmpty(), "nobody is removed: there is no reset"),
+                () -> assertEquals(1, h.room.admitted.size(), "it is one more occupant joining: the room is asked to admit it, once: " + h.room.events),
+                () -> assertEquals(new JID("dee@west.example/phone"), h.room.admitted.isEmpty() ? null : h.room.admitted.get(0).user, "the occupant that the room is asked to admit is the second session, by its full address"),
+                () -> assertEquals(WEST, h.room.admitted.isEmpty() ? null : h.room.admitted.get(0).node, "it is known through the node that announced it"));
         }
 
         @Test
@@ -2427,11 +2430,13 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R28")
+        @Tag("fmuc-needs-R22")
         public void testRepeatedMessageIsNotPassedOnAgain() {
             h.federateWithNorth();
             final String cy = h.acceptJoinFrom(WEST, "Cy");
             final String originId = UUID.randomUUID().toString();
             h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello", originId));
+            assertEquals(List.of("Hello"), bodies(chatTo(NORTH)), "scenario: the first copy of the message must be passed on to the joined node: " + describe(h.sentTo(NORTH)));
             h.forget();
 
             h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello", originId));

@@ -230,7 +230,7 @@ public class FMUCValidationTest
         h.receive(h.peerMessage(WEST, "Ada", cy, "m-1", "Sent from Ada's nickname by Cy's node", UUID.randomUUID().toString()));
 
         assertAll(
-            () -> assertTrue(h.room.given.size() <= 1, "a message is delivered at most once"),
+            () -> assertEquals(1, h.room.given.size(), "a message whose author is an occupant known through the sending node is accepted, and delivered once: " + h.room.events),
             () -> assertTrue(h.room.given.stream().allMatch(given -> given.author() == h.room.occupant("Cy")), "a message whose author is the node's own occupant is never delivered as coming from another occupant, whatever nickname it was sent from"),
             () -> assertTrue(h.room.given.stream().noneMatch(given -> given.author() == ada), "it is not delivered as Ada's"));
     }

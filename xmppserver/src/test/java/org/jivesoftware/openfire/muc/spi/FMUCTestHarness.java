@@ -73,8 +73,15 @@ import static org.mockito.Mockito.mock;
  * - a private message to a remote occupant: {@code propagate} of the message, of type 'chat', from the sender's
  *   address in the room to the recipient's address in the room.
  *
- * Stanzas from another node go to {@code process}; error stanzas that a peer or the server-to-server layer returns go
- * to {@code processPeerError}; answers to probes go to {@code processProbeAnswer}.
+ * Stanzas from another node go to {@code process}, also an error or a collision that still carries its 'fmuc'
+ * element; error stanzas without that element, which is how the server-to-server layer returns what it cannot
+ * deliver, go to {@code processPeerError}; answers to probes, an undeliverable probe among them, go to
+ * {@code processProbeAnswer}.
+ *
+ * FMUC is switched on and off for the server with {@link FMUCHandler#FMUC_ENABLED}, and for the room with
+ * {@link FMUCRoom#isFederationEnabled()}. A test that changes a setting of the room, or either switch, then calls
+ * {@code applyConfigurationChanges}. A room that is destroyed is {@code stop}; an administrator who stops a
+ * federation is {@code stopOutbound}, {@code stopInbound(JID)} or {@code stopInbound()}.
  *
  * The executor runs the flush of queued stanzas at once, so everything that an event causes to be sent is in the
  * outbox when the event returns.

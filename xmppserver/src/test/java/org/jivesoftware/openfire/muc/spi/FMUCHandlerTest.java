@@ -806,6 +806,37 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R79")
+        public void testPendingAnswerWithMoreHistoryThanTheRoomKeepsFailsTheJoin() {
+            h.room.historyLimit = 25;
+            h.localJoins("Ada");
+
+            for (int i = 0; i < 26; i++) {
+                h.receive(h.peerHistory(NORTH, "Ben", BEN, "old-" + i, "history " + i, UUID.randomUUID().toString(), START.minusSeconds(3600 - i)));
+            }
+            final Phase afterTooMany = outboundPhase();
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(7200)));
+
+            assertAll(
+                () -> assertEquals(Phase.WAITING, afterTooMany, "a pending answer that holds more messages than the room's history keeps is discarded and the join has failed"),
+                () -> assertTrue(h.room.given.isEmpty(), "nothing of a discarded answer may reach the room, also when its subject arrives afterwards: " + h.room.events));
+        }
+
+        @Test
+        @Tag("fmuc-R79")
+        public void testPendingAnswerMayHoldAsMuchHistoryAsTheRoomKeeps() {
+            h.room.historyLimit = 25;
+            h.localJoins("Ada");
+
+            for (int i = 0; i < 25; i++) {
+                h.receive(h.peerHistory(NORTH, "Ben", BEN, "old-" + i, "history " + i, UUID.randomUUID().toString(), START.minusSeconds(3600 - i)));
+            }
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(7200)));
+
+            assertEquals(Phase.FEDERATED, outboundPhase(), "an answer with as many messages as the room's history keeps is within the limit");
+        }
+
+        @Test
+        @Tag("fmuc-R79")
         public void testMoreThanAHundredLiveStanzasHeldDuringAJoinFailTheJoin() {
             h.localJoins("Ada");
             h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));

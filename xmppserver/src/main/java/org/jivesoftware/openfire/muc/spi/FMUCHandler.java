@@ -77,7 +77,7 @@ public class FMUCHandler
     /**
      * The room for which this handler operates.
      */
-    private final MUCRoom room;
+    private final FMUCRoom room;
 
     /**
      * Indicates if FMUC functionality has been started.
@@ -107,11 +107,6 @@ public class FMUCHandler
     private Map<JID, InboundJoin> inboundJoins = new HashMap<>();
 
     /**
-     * What this handler needs from the room for which it operates.
-     */
-    private final FMUCRoom fmucRoom;
-
-    /**
      * Sends stanzas to other FMUC nodes.
      */
     private final FMUCOutbox outbox;
@@ -137,8 +132,7 @@ public class FMUCHandler
     private final FMUCState state = new FMUCState();
 
     public FMUCHandler(@Nonnull MUCRoom chatroom) {
-        this.room = chatroom;
-        this.fmucRoom = new MUCRoomFMUCAdapter(chatroom);
+        this.room = new MUCRoomFMUCAdapter(chatroom);
         this.outbox = ROUTER_OUTBOX;
         this.clock = Clock.systemUTC();
         this.settings = FMUCSettings::defaults;
@@ -156,8 +150,7 @@ public class FMUCHandler
      * @param executor runs the task that sends queued stanzas.
      */
     FMUCHandler(@Nonnull FMUCRoom room, @Nonnull FMUCOutbox outbox, @Nonnull Clock clock, @Nonnull Supplier<FMUCSettings> settings, @Nonnull Executor executor) {
-        this.room = null;
-        this.fmucRoom = room;
+        this.room = room;
         this.outbox = outbox;
         this.clock = clock;
         this.settings = settings;
@@ -466,9 +459,9 @@ public class FMUCHandler
      */
     public synchronized void applyConfigurationChanges()
     {
-        if ( isStarted != (room.isFmucEnabled() && FMUC_ENABLED.getValue()) ) {
-            Log.debug( "(room: '{}'): Changing availability of FMUC functionality to {}.", room.getJID(), (room.isFmucEnabled() && FMUC_ENABLED.getValue()) );
-            if ((room.isFmucEnabled() && FMUC_ENABLED.getValue())) {
+        if ( isStarted != (room.isFederationEnabled() && FMUC_ENABLED.getValue()) ) {
+            Log.debug( "(room: '{}'): Changing availability of FMUC functionality to {}.", room.getJID(), (room.isFederationEnabled() && FMUC_ENABLED.getValue()) );
+            if ((room.isFederationEnabled() && FMUC_ENABLED.getValue())) {
                 startOutbound();
             } else {
                 stop();
@@ -477,8 +470,8 @@ public class FMUCHandler
         }
 
         final OutboundJoinConfiguration desiredConfig;
-        if ( room.getFmucOutboundNode() != null ) {
-            desiredConfig = new OutboundJoinConfiguration( room.getFmucOutboundNode(), room.getFmucOutboundMode() );
+        if ( room.getOutboundPeer() != null ) {
+            desiredConfig = new OutboundJoinConfiguration( room.getOutboundPeer(), room.getOutboundMode() );
         } else {
             desiredConfig = null;
         }
@@ -543,7 +536,7 @@ public class FMUCHandler
      */
     public synchronized CompletableFuture<?> propagate( @Nonnull Packet stanza, @Nonnull MUCOccupant sender )
     {
-        if ( !(room.isFmucEnabled() && FMUC_ENABLED.getValue()) ) {
+        if ( !(room.isFederationEnabled() && FMUC_ENABLED.getValue()) ) {
             Log.debug( "(room: '{}'): FMUC disabled, skipping FMUC propagation.", room.getJID() );
             return CompletableFuture.completedFuture(null);
         }
@@ -592,7 +585,7 @@ public class FMUCHandler
 
     protected synchronized Future<?> join(@Nonnull MUCOccupant occupantData, final boolean includeInbound, final boolean includeOutbound )
     {
-        if ( !(room.isFmucEnabled() && FMUC_ENABLED.getValue()) ) {
+        if ( !(room.isFederationEnabled() && FMUC_ENABLED.getValue()) ) {
             Log.debug( "(room: '{}'): FMUC disabled, skipping FMUC join.", room.getJID() );
             return CompletableFuture.completedFuture(null);
         }
@@ -660,7 +653,7 @@ public class FMUCHandler
         Log.debug("(room: '{}'): Attempting to establish federation by joining '{}', triggered by user '{}' (as '{}').", room.getJID(), outboundJoinConfiguration.getPeer(), occupantData.getUserAddress(), occupantData.getOccupantJID() );
 
         final Presence joinStanza = enrichWithFMUCElement( generateJoinStanza( occupantData ), occupantData );
-        joinStanza.setFrom( new JID(room.getName(), room.getMUCService().getServiceDomain(), occupantData.getNickname() ) );
+        joinStanza.setFrom( new JID(room.getName(), room.getServiceDomain(), occupantData.getNickname() ) );
         joinStanza.setTo( new JID(outboundJoinConfiguration.getPeer().getNode(), outboundJoinConfiguration.getPeer().getDomain(), occupantData.getNickname() ) );
 
         Log.trace("(room: '{}'): Registering a callback to be used when the federation request to '{}' has completed.", room.getJID(), outboundJoinConfiguration.getPeer() );
@@ -726,7 +719,7 @@ public class FMUCHandler
         Log.debug("(room: '{}'): Propagating a stanza (type '{}') from user '{}' (as '{}') to the joined FMUC node {}.", room.getJID(), stanza.getClass().getSimpleName(), sender.getUserAddress(), sender.getOccupantJID(), outboundJoin.getPeer() );
 
         final Packet enriched = enrichWithFMUCElement( stanza, sender );
-        enriched.setFrom( new JID(room.getName(), room.getMUCService().getServiceDomain(), sender.getNickname() ) );
+        enriched.setFrom( new JID(room.getName(), room.getServiceDomain(), sender.getNickname() ) );
         enriched.setTo( new JID(outboundJoin.getPeer().getNode(), outboundJoin.getPeer().getDomain(), sender.getNickname() ) );
 
         // When we're in a master-slave mode with the remote FMUC node that we're joining to, we must wait for it
@@ -836,12 +829,12 @@ public class FMUCHandler
     private Presence generateJoinStanza( @Nonnull MUCOccupant occupantData )
     {
         Log.debug( "(room: '{}'): Generating a stanza that represents the joining of local user '{}' (as '{}').", room.getJID(), occupantData.getUserAddress(), occupantData.getOccupantJID() );
-        return FMUCStanzas.generateJoinStanza( occupantData, room.canAnyoneDiscoverJID() );
+        return FMUCStanzas.generateJoinStanza( occupantData, !room.isSemiAnonymous() );
     }
 
     public synchronized void process( @Nonnull final Packet stanza )
     {
-        if ( !(room.isFmucEnabled() && FMUC_ENABLED.getValue()) ) {
+        if ( !(room.isFederationEnabled() && FMUC_ENABLED.getValue()) ) {
             Log.debug( "(room: '{}'): FMUC disabled, skipping processing of stanza: {}", room.getJID(), stanza.toXML() );
             if ( stanza instanceof IQ && ((IQ) stanza).isRequest() ) {
                 final IQ errorResult = FMUCStanzas.serviceUnavailable( (IQ) stanza);
@@ -1043,7 +1036,7 @@ public class FMUCHandler
             }
 
             // Use a room role that can be used to identify the remote fmuc node (to prevent data from being echo'd back)
-            final MUCOccupant occupantData = MUCOccupant.createRoomSelfRepresentation(room);
+            final MUCOccupant occupantData = room.createRoomSelfRepresentation();
             occupantData.setReportedFmucAddress( outboundJoin.getPeer() );
 
             // Use received data to augment state of the local room.
@@ -1162,7 +1155,7 @@ public class FMUCHandler
 
         final JID userJID = getFMUCFromJID( presence );
 
-        final MUCOccupant joinOccupantData = new MUCOccupant(room, nickname, role, affiliation, userJID, createCopyWithoutFMUC(presence));
+        final MUCOccupant joinOccupantData = room.createOccupant(nickname, role, affiliation, userJID, createCopyWithoutFMUC(presence));
 
         joinOccupantData.setReportedFmucAddress( userJID );
 
@@ -1260,7 +1253,7 @@ public class FMUCHandler
             throw new IllegalArgumentException( "Expected argument 'joiningPeer' to be a bare JID, but it was not: " + joiningPeer );
         }
 
-        if ( !(room.isFmucEnabled() && FMUC_ENABLED.getValue()) )
+        if ( !(room.isFederationEnabled() && FMUC_ENABLED.getValue()) )
         {
             Log.info( "(room: '{}'): Rejecting join request of remote joining peer '{}': FMUC functionality is not enabled.", room.getJID(), joiningPeer );
             throw new FMUCException( "FMUC functionality is not enabled." );

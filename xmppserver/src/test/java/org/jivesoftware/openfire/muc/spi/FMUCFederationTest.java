@@ -196,15 +196,18 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R14")
     public void testRetryIsDueAfterTheInitialRetryInterval() {
+        // Arrange
         final FMUCFederation federation = new FMUCFederation(PEER, Role.JOINING);
         federation.joinRequested(now, S);
         federation.joinFailed("refused", now, S);
         final Instant failedAt = now;
 
+        // Act
         final Instant scheduled = federation.getNextAttempt();
         final List<Timed> early = elapse(federation, S.retryInitial().minusSeconds(2), S);
         final List<Timed> late = elapse(federation, Duration.ofSeconds(4), S);
 
+        // Assert
         assertAll(
             () -> assertEquals(failedAt.plus(S.retryInitial()), scheduled, "the next attempt must be scheduled one initial retry interval after the failure"),
             () -> assertTrue(of(early, FMUCFederation.RetryJoin.class).isEmpty(), "no retry may be due before the retry interval has passed"),
@@ -214,9 +217,11 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R14")
     public void testRetryIntervalDoublesAfterEachFailureUpToTheMaximum() {
+        // Arrange
         final FMUCFederation federation = new FMUCFederation(PEER, Role.JOINING);
         final List<Long> intervals = new ArrayList<>();
 
+        // Act
         for (int attempt = 0; attempt < 7; attempt++) {
             federation.joinRequested(now, S);
             now = now.plusSeconds(1);
@@ -225,12 +230,14 @@ public class FMUCFederationTest
             now = federation.getNextAttempt();
         }
 
+        // Assert
         assertEquals(List.of(5L, 10L, 20L, 40L, 60L, 60L, 60L), intervals, "the retry interval must start at the initial interval, double after each failure and stop at the maximum");
     }
 
     @Test
     @Tag("fmuc-R14")
     public void testCompletedJoinResetsTheRetryInterval() {
+        // Arrange
         final FMUCFederation federation = new FMUCFederation(PEER, Role.JOINING);
         for (int attempt = 0; attempt < 3; attempt++) {
             federation.joinRequested(now, S);
@@ -240,10 +247,12 @@ public class FMUCFederationTest
         federation.joinRequested(now, S);
         federation.joinCompleted(now);
 
+        // Act
         now = now.plusSeconds(60);
         federation.joinRequested(now, S);
         federation.joinFailed("refused", now, S);
 
+        // Assert
         assertEquals(now.plus(S.retryInitial()), federation.getNextAttempt(), "after a completed join the next failure must be retried after the initial interval again");
     }
 
@@ -261,12 +270,15 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R10")
     public void testCompletedJoinMakesTheFederationFederatedAndConfirmed() {
+        // Arrange
         final FMUCFederation federation = new FMUCFederation(PEER, Role.JOINING);
         federation.joinRequested(now, S);
         now = now.plusSeconds(2);
 
+        // Act
         final Instant before = federation.joinCompleted(now);
 
+        // Assert
         assertAll(
             () -> assertNull(before, "a federation that was never confirmed must report no earlier time of confirmation"),
             () -> assertEquals(Phase.FEDERATED, federation.getPhase(), "a completed join makes the federation Federated"),
@@ -293,6 +305,7 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R63")
     public void testCompletedJoinReturnsTheTimeLastConfirmedBeforeIt() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         final Instant firstJoin = now;
         now = now.plusSeconds(300);
@@ -301,8 +314,10 @@ public class FMUCFederationTest
         federation.joinRequested(now, S);
         now = now.plusSeconds(1);
 
+        // Act
         final Instant before = federation.joinCompleted(now);
 
+        // Assert
         assertAll(
             () -> assertEquals(firstJoin, before, "a completed join must return the time last confirmed as it stood before this join: what the joining node sends back is selected by it"),
             () -> assertEquals(now, federation.getLastConfirmed(), "the time last confirmed must then be the time this join completed"));
@@ -311,6 +326,7 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R63")
     public void testCompletedJoinReturnsTheTimeTheLastAnsweredProbeWasSent() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         federation.stanzaToSend(stanza("one"), now, S);
         final List<Timed> probes = of(elapse(federation, S.confirmDelay().plusSeconds(2), S), FMUCFederation.SendProbe.class);
@@ -322,8 +338,10 @@ public class FMUCFederationTest
         federation.failure("returned as an error", now, S);
         federation.joinRequested(now.plusSeconds(5), S);
 
+        // Act
         final Instant before = federation.joinCompleted(now.plusSeconds(6));
 
+        // Assert
         assertEquals(probeSent, before, "a completed join must return the time at which the last answered probe was sent");
     }
 
@@ -346,6 +364,7 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R56")
     public void testNothingIsSentUnlessFederated() {
+        // Arrange, Act
         final FMUCFederation fresh = new FMUCFederation(PEER, Role.JOINING);
         final FMUCFederation joining = new FMUCFederation(PEER, Role.JOINING);
         joining.joinRequested(now, S);
@@ -357,6 +376,7 @@ public class FMUCFederationTest
         final FMUCFederation interruptedJoined = federated(Role.JOINED, S);
         interruptedJoined.failure("returned as an error", now, S);
 
+        // Assert
         assertAll(
             () -> assertTrue(fresh.stanzaToSend(stanza("one"), now, S).isEmpty(), "nothing is sent to a peer with which there is no federation"),
             () -> assertTrue(joining.stanzaToSend(stanza("one"), now, S).isEmpty(), "nothing but the join request is sent while a join is in progress"),
@@ -371,12 +391,15 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R51")
     public void testEndingWithoutRetryLeavesNoFederationAndNoDeadline() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(30);
 
+        // Act
         federation.ended("federation switched off for the room", false, false, now, S);
         final List<Timed> later = elapse(federation, Duration.ofMinutes(10), S);
 
+        // Assert
         assertAll(
             () -> assertEquals(Phase.NOT_FEDERATED, federation.getPhase(), "a federation that is ended without retry is Not federated"),
             () -> assertEquals("federation switched off for the room", federation.getLastCause(), "the cause of the end must be kept"),
@@ -389,13 +412,16 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R51")
     public void testAdministratorsStopOfAJoiningNodeIsFollowedByARetry() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(30);
         final Instant stoppedAt = now;
 
+        // Act
         federation.ended("stopped by an administrator", true, false, now, S);
         final List<Timed> later = elapse(federation, S.retryInitial().plusSeconds(2), S);
 
+        // Assert
         assertAll(
             () -> assertNull(federation.getLinkDeadline(), "no link deadline may be set when the peer's occupants were removed"),
             () -> assertEquals(1, of(later, FMUCFederation.RetryJoin.class).size(), "a federation that an administrator stops may be re-established by the joining node's retry"),
@@ -444,15 +470,18 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R62")
     public void testLatestTimestampReceivedIsKept() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         final Instant first = Instant.parse("2026-11-28T10:00:10.500Z");
         final Instant second = Instant.parse("2026-11-28T10:00:20.250Z");
 
+        // Act
         federation.received(now.plusSeconds(11), first);
         federation.received(now.plusSeconds(21), second);
         federation.received(now.plusSeconds(22), first);
         federation.received(now.plusSeconds(23), null);
 
+        // Assert
         assertAll(
             () -> assertEquals(second, federation.getLatestStamp(), "the latest timestamp received must be kept: an earlier one that arrives later, or a stanza without one, must not replace it"),
             () -> assertEquals(now.plusSeconds(23), federation.getLastReceived(), "the time anything was last received must be kept"));
@@ -473,16 +502,19 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R54")
     public void testProbeFollowsTheFirstStanzaAfterTheConfirmationDelay() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(60);
         federation.stanzaToSend(stanza("one"), now, S);
         final Link afterSending = federation.getLink();
 
+        // Act
         final List<Timed> early = elapse(federation, S.confirmDelay().minusSeconds(2), S);
         federation.stanzaToSend(stanza("two"), now, S);
         final List<Timed> late = elapse(federation, Duration.ofSeconds(4), S);
         final List<Timed> after = elapse(federation, Duration.ofSeconds(10), S);
 
+        // Assert
         assertAll(
             () -> assertEquals(Link.CONFIRMING, afterSending, "after a stanza is sent the link awaits confirmation"),
             () -> assertTrue(of(early, FMUCFederation.SendProbe.class).isEmpty(), "no probe may be sent before the confirmation delay has passed"),
@@ -493,6 +525,7 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R54")
     public void testAnsweredProbeConfirmsTheLinkAsOfTheTimeItWasSent() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(60);
         federation.stanzaToSend(stanza("one"), now, S);
@@ -501,8 +534,10 @@ public class FMUCFederationTest
         final Instant sentAt = probes.get(0).at();
         now = now.plusSeconds(3);
 
+        // Act
         federation.probeAnswered(((FMUCFederation.SendProbe) probes.get(0).action()).id(), now, S);
 
+        // Assert
         assertAll(
             () -> assertEquals(sentAt, federation.getLastConfirmed(), "the time last confirmed must be the time at which the answered probe was sent, not the time its answer arrived"),
             () -> assertEquals(Link.CONFIRMED, federation.getLink(), "an answered probe confirms the link"),
@@ -512,14 +547,17 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R54")
     public void testAnswerWithAnUnknownIdentifierIsIgnored() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         final Instant confirmedAtJoin = federation.getLastConfirmed();
         now = now.plusSeconds(60);
         federation.stanzaToSend(stanza("one"), now, S);
         elapse(federation, S.confirmDelay().plusSeconds(2), S);
 
+        // Act
         final List<Action> actions = federation.probeAnswered("not-a-probe-of-this-federation", now, S);
 
+        // Assert
         assertAll(
             () -> assertTrue(actions.isEmpty(), "an answer whose identifier matches no pending probe must cause nothing"),
             () -> assertEquals(confirmedAtJoin, federation.getLastConfirmed(), "an answer whose identifier matches no pending probe must not confirm the link"),
@@ -529,6 +567,7 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R54")
     public void testAnswerThatArrivesAfterTheProbeTimeoutIsIgnored() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         final Instant confirmedAtJoin = federation.getLastConfirmed();
         now = now.plusSeconds(60);
@@ -537,8 +576,10 @@ public class FMUCFederationTest
         assertEquals(1, probes.size(), "scenario: a probe must follow the stanza");
         elapse(federation, S.probeTimeout().plusSeconds(3), S);
 
+        // Act
         federation.probeAnswered(((FMUCFederation.SendProbe) probes.get(0).action()).id(), now, S);
 
+        // Assert
         assertAll(
             () -> assertEquals(confirmedAtJoin, federation.getLastConfirmed(), "an answer that arrives after the probe timeout must not confirm the link"),
             () -> assertNotEquals(Phase.FEDERATED, federation.getPhase(), "a late answer must not undo the interruption that the unanswered probe caused"));
@@ -547,6 +588,7 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R54")
     public void testNewStanzaAfterAnAnsweredProbeIsFollowedByANewProbe() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         federation.stanzaToSend(stanza("one"), now, S);
         final List<Timed> first = of(elapse(federation, S.confirmDelay().plusSeconds(2), S), FMUCFederation.SendProbe.class);
@@ -554,9 +596,11 @@ public class FMUCFederationTest
         federation.probeAnswered(((FMUCFederation.SendProbe) first.get(0).action()).id(), now, S);
         final List<Timed> quiet = elapse(federation, Duration.ofSeconds(30), S);
 
+        // Act
         federation.stanzaToSend(stanza("two"), now, S);
         final List<Timed> second = of(elapse(federation, S.confirmDelay().plusSeconds(2), S), FMUCFederation.SendProbe.class);
 
+        // Assert
         assertAll(
             () -> assertTrue(of(quiet, FMUCFederation.SendProbe.class).isEmpty(), "with nothing sent since the last answered probe there is nothing to confirm"),
             () -> assertEquals(1, second.size(), "a stanza sent after the last answered probe must be followed by a new probe"),
@@ -608,15 +652,18 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R55")
     public void testProbeThatIsNotAnsweredWithinTheProbeTimeoutIsAFailure() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINED, S);
         federation.stanzaToSend(stanza("one"), now, S);
         final List<Timed> probes = of(elapse(federation, S.confirmDelay().plusSeconds(2), S), FMUCFederation.SendProbe.class);
         assertEquals(1, probes.size(), "scenario: a probe must follow the stanza");
         final Instant sentAt = probes.get(0).at();
 
+        // Act
         final List<Timed> early = elapse(federation, Duration.between(now, sentAt.plus(S.probeTimeout()).minusSeconds(2)), S);
         final List<Timed> late = elapse(federation, Duration.ofSeconds(4), S);
 
+        // Assert
         assertAll(
             () -> assertTrue(of(early, FMUCFederation.Interrupted.class).isEmpty(), "a probe has the whole probe timeout to be answered"),
             () -> assertEquals(1, of(late, FMUCFederation.Interrupted.class).size(), "a probe that is not answered within the probe timeout must interrupt the federation, once"),
@@ -626,11 +673,14 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R56")
     public void testFailureMakesAJoiningNodeWaitAndJoinAgain() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(60);
 
+        // Act
         final List<Action> actions = federation.failure("message returned: remote-server-not-found", now, S);
 
+        // Assert
         assertAll(
             () -> assertEquals(1, actionsOf(actions, FMUCFederation.Interrupted.class).size(), "a failure must interrupt the federation"),
             () -> assertTrue(actionsOf(actions, FMUCFederation.Send.class).isEmpty(), "no end notice or other stanza is sent because of a failure"),
@@ -642,12 +692,15 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R56")
     public void testFailureMakesAJoinedNodeInterruptedAndItNeverJoins() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINED, S);
         now = now.plusSeconds(60);
 
+        // Act
         final List<Action> actions = federation.failure("probe not answered", now, S);
         final List<Timed> later = elapse(federation, S.linkTimeout().minusSeconds(5), S);
 
+        // Assert
         assertAll(
             () -> assertEquals(1, actionsOf(actions, FMUCFederation.Interrupted.class).size(), "a failure must interrupt the federation"),
             () -> assertNull(federation.getNextAttempt(), "a joined node waits to be joined: it schedules no attempt"),
@@ -659,16 +712,19 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R57")
     public void testFailureSetsTheLinkDeadlineAndAJoinClearsIt() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(60);
         federation.failure("probe not answered", now, S);
         final Instant deadline = federation.getLinkDeadline();
         final Instant failedAt = now;
 
+        // Act
         elapse(federation, S.retryInitial().plusSeconds(1), S);
         federation.joinCompleted(now);
         final List<Timed> later = elapse(federation, S.linkTimeout().plusSeconds(10), S);
 
+        // Assert
         assertAll(
             () -> assertEquals(failedAt.plus(S.linkTimeout()), deadline, "after a failure the peer's occupants stay listed until the link timeout has passed since the failure"),
             () -> assertNull(federation.getLinkDeadline(), "a join that completes clears the link deadline"),
@@ -691,14 +747,17 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R59")
     public void testJoinedNodeLosesAndForgetsTheFederationAtTheLinkTimeout() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINED, S);
         now = now.plusSeconds(60);
         federation.failure("probe not answered", now, S);
 
+        // Act
         final List<Timed> early = elapse(federation, S.linkTimeout().minusSeconds(2), S);
         final List<Timed> late = elapse(federation, Duration.ofSeconds(4), S);
         final List<Timed> after = elapse(federation, Duration.ofMinutes(10), S);
 
+        // Assert
         assertAll(
             () -> assertTrue(of(early, FMUCFederation.Lost.class).isEmpty(), "the peer's occupants stay listed until the link timeout has passed"),
             () -> assertEquals(1, of(late, FMUCFederation.Lost.class).size(), "when the link timeout has passed without a join, the link is lost, once"),
@@ -709,14 +768,17 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R59")
     public void testJoiningNodeLosesTheLinkAtTheLinkTimeoutAndGoesOnRetrying() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(60);
         federation.failure("probe not answered", now, S);
 
+        // Act
         final List<Timed> early = elapse(federation, S.linkTimeout().minusSeconds(2), S);
         final List<Timed> late = elapse(federation, Duration.ofSeconds(4), S);
         final List<Timed> after = elapse(federation, Duration.ofMinutes(5), S);
 
+        // Assert
         assertAll(
             () -> assertTrue(of(early, FMUCFederation.Lost.class).isEmpty(), "the peer's occupants stay listed until the link timeout has passed"),
             () -> assertFalse(of(early, FMUCFederation.RetryJoin.class).isEmpty(), "the joining node tries to join again while the peer's occupants stay listed"),
@@ -744,11 +806,13 @@ public class FMUCFederationTest
     @Test
     @Tag("fmuc-R54")
     public void testFederationSurvivesSerialisation() throws Exception {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         federation.received(now, Instant.parse("2026-11-28T09:59:59.500Z"));
         federation.stanzaToSend(stanza("one"), now, S);
         elapse(federation, S.confirmDelay().plusSeconds(2), S);
 
+        // Act
         final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
             out.writeObject(federation);
@@ -758,6 +822,7 @@ public class FMUCFederationTest
             copy = (FMUCFederation) in.readObject();
         }
 
+        // Assert
         assertAll(
             () -> assertEquals(federation.getPeer(), copy.getPeer(), "the peer must survive serialisation: federation state holds only serialisable data"),
             () -> assertEquals(federation.getRole(), copy.getRole(), "the role must survive serialisation"),
@@ -779,8 +844,10 @@ public class FMUCFederationTest
     @Tag("fmuc-R73")
     @Tag("fmuc-hold-and-repeat")
     public void testSentStanzasAreHeldUntilAProbeSentAfterThemIsAnswered() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, HOLD);
 
+        // Act
         final List<Action> first = federation.stanzaToSend(stanza("one"), now, HOLD);
         final List<Action> second = federation.stanzaToSend(stanza("two"), now.plusSeconds(1), HOLD);
         final int heldAfterSending = federation.getHeldCount();
@@ -788,6 +855,7 @@ public class FMUCFederationTest
         final int heldWhileProbing = federation.getHeldCount();
         federation.probeAnswered(probe, now.plusSeconds(1), HOLD);
 
+        // Assert
         assertAll(
             () -> assertEquals(1, actionsOf(first, FMUCFederation.Send.class).size(), "with hold and repeat a stanza for a federated peer is still sent at once"),
             () -> assertEquals(1, actionsOf(second, FMUCFederation.Send.class).size(), "with hold and repeat a stanza for a federated peer is still sent at once"),
@@ -815,12 +883,15 @@ public class FMUCFederationTest
     @Tag("fmuc-R74")
     @Tag("fmuc-hold-and-repeat")
     public void testFailureMakesTheLinkUnconfirmedWithoutInterruptingTheFederation() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, HOLD);
         federation.stanzaToSend(stanza("one"), now, HOLD);
         now = now.plusSeconds(2);
 
+        // Act
         final List<Action> actions = federation.failure("message returned: remote-server-timeout", now, HOLD);
 
+        // Assert
         assertAll(
             () -> assertTrue(actionsOf(actions, FMUCFederation.Interrupted.class).isEmpty(), "with hold and repeat a failure does not interrupt the federation at once"),
             () -> assertTrue(actionsOf(actions, FMUCFederation.Lost.class).isEmpty(), "with hold and repeat a failure does not lose the link at once"),
@@ -848,14 +919,17 @@ public class FMUCFederationTest
     @Tag("fmuc-R74")
     @Tag("fmuc-hold-and-repeat")
     public void testUnconfirmedLinkIsProbedAtDoublingIntervals() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINED, HOLD);
         federation.stanzaToSend(stanza("one"), now, HOLD);
         now = now.plusSeconds(2);
         federation.failure("message returned: remote-server-timeout", now, HOLD);
         final Instant failedAt = now;
 
+        // Act
         final List<Timed> probes = of(elapse(federation, HOLD.linkTimeout().minusSeconds(5), HOLD), FMUCFederation.SendProbe.class);
 
+        // Assert
         final List<Long> gaps = new ArrayList<>();
         Instant previous = failedAt;
         for (final Timed probe : probes) {
@@ -875,6 +949,7 @@ public class FMUCFederationTest
     @Tag("fmuc-R75")
     @Tag("fmuc-hold-and-repeat")
     public void testAnsweredProbeRepeatsEveryHeldStanzaInOrder() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, HOLD);
         final Message one = stanza("one");
         final Message two = stanza("two");
@@ -887,8 +962,10 @@ public class FMUCFederationTest
         final List<Timed> probes = of(elapse(federation, HOLD.retryInitial().plusSeconds(2), HOLD), FMUCFederation.SendProbe.class);
         assertFalse(probes.isEmpty(), "scenario: the unconfirmed link must be probed");
 
+        // Act
         final List<Action> actions = federation.probeAnswered(((FMUCFederation.SendProbe) probes.get(probes.size() - 1).action()).id(), now.plusSeconds(1), HOLD);
 
+        // Assert
         final List<String> repeated = actionsOf(actions, FMUCFederation.Send.class).stream().map(action -> ((FMUCFederation.Send) action).stanzaXml()).collect(Collectors.toList());
         assertAll(
             () -> assertEquals(List.of(one.toXML(), two.toXML(), three.toXML()), repeated, "when a probe is answered while the link is Unconfirmed, every held stanza is sent again, in the order first sent"),
@@ -901,6 +978,7 @@ public class FMUCFederationTest
     @Tag("fmuc-R75")
     @Tag("fmuc-hold-and-repeat")
     public void testRepeatedStanzasAreConfirmedByTheNextAnsweredProbe() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, HOLD);
         federation.stanzaToSend(stanza("one"), now, HOLD);
         now = now.plusSeconds(2);
@@ -910,9 +988,11 @@ public class FMUCFederationTest
         federation.probeAnswered(((FMUCFederation.SendProbe) probes.get(probes.size() - 1).action()).id(), now, HOLD);
         final int heldAfterRepeat = federation.getHeldCount();
 
+        // Act
         final String confirming = sendProbeAndReturnId(federation, HOLD);
         federation.probeAnswered(confirming, now.plusSeconds(1), HOLD);
 
+        // Assert
         assertAll(
             () -> assertEquals(1, heldAfterRepeat, "a repeated stanza stays held until a probe sent after the repeat is answered"),
             () -> assertEquals(0, federation.getHeldCount(), "the probe that follows the repeat confirms the repeated stanzas"),
@@ -923,6 +1003,7 @@ public class FMUCFederationTest
     @Tag("fmuc-R75")
     @Tag("fmuc-hold-and-repeat")
     public void testProbeAnsweredAfterAFailureRepeatsWhatWasSentBeforeTheFailure() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, HOLD);
         final Message one = stanza("one");
         federation.stanzaToSend(one, now, HOLD);
@@ -930,8 +1011,10 @@ public class FMUCFederationTest
         now = now.plusSeconds(1);
         federation.failure("message returned: remote-server-timeout", now, HOLD);
 
+        // Act
         final List<Action> actions = federation.probeAnswered(probe, now.plusSeconds(1), HOLD);
 
+        // Assert
         final List<String> repeated = actionsOf(actions, FMUCFederation.Send.class).stream().map(action -> ((FMUCFederation.Send) action).stanzaXml()).collect(Collectors.toList());
         assertAll(
             () -> assertEquals(List.of(one.toXML()), repeated, "a probe answer confirms a stanza only if no failure was seen in between: after a failure the stanza is sent again"),
@@ -942,15 +1025,18 @@ public class FMUCFederationTest
     @Tag("fmuc-R74")
     @Tag("fmuc-hold-and-repeat")
     public void testLinkStillUnconfirmedAtTheLinkTimeoutIsLostAndRejoined() {
+        // Arrange
         final FMUCFederation federation = federated(Role.JOINING, HOLD);
         federation.stanzaToSend(stanza("one"), now, HOLD);
         now = now.plusSeconds(2);
         federation.failure("message returned: remote-server-timeout", now, HOLD);
 
+        // Act
         final List<Timed> early = elapse(federation, HOLD.linkTimeout().minusSeconds(2), HOLD);
         final List<Timed> late = elapse(federation, Duration.ofSeconds(4), HOLD);
         final List<Timed> after = elapse(federation, HOLD.retryMax().plus(HOLD.joinTimeout()), HOLD);
 
+        // Assert
         assertAll(
             () -> assertTrue(of(early, FMUCFederation.Lost.class).isEmpty(), "an Unconfirmed link is given the whole link timeout"),
             () -> assertEquals(1, of(late, FMUCFederation.Lost.class).size(), "a link that is still Unconfirmed when the link timeout has passed is lost: the peer's occupants are removed"),
@@ -963,12 +1049,14 @@ public class FMUCFederationTest
     @Tag("fmuc-R74")
     @Tag("fmuc-hold-and-repeat")
     public void testHoldingMoreThanTheMaximumGivesUpOnTheLink() {
+        // Arrange
         final FMUCSettings three = new FMUCSettings(S.joinTimeout(), S.retryInitial(), S.retryMax(), S.confirmDelay(), S.probeInterval(), S.probeTimeout(), S.linkTimeout(), true, 3);
         final FMUCFederation federation = federated(Role.JOINING, three);
         federation.stanzaToSend(stanza("one"), now, three);
         federation.failure("message returned: remote-server-timeout", now.plusSeconds(1), three);
         final List<Action> all = new ArrayList<>();
 
+        // Act
         all.addAll(federation.stanzaToSend(stanza("two"), now.plusSeconds(2), three));
         all.addAll(federation.stanzaToSend(stanza("three"), now.plusSeconds(3), three));
         final int heldAtTheMaximum = federation.getHeldCount();
@@ -976,6 +1064,7 @@ public class FMUCFederationTest
         now = now.plusSeconds(4);
         all.addAll(elapse(federation, Duration.ofSeconds(2), three).stream().map(Timed::action).collect(Collectors.toList()));
 
+        // Assert
         assertAll(
             () -> assertEquals(3, heldAtTheMaximum, "up to the maximum, stanzas are held"),
             () -> assertEquals(1, actionsOf(all, FMUCFederation.Lost.class).size(), "when more stanzas are held than the maximum, the link is given up as at the link timeout"),

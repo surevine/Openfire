@@ -208,14 +208,17 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R6")
         public void testSwitchingFederationOnWhileUsersArePresentSendsAJoinRequest() {
+            // Arrange
             h.room.federationEnabled = false;
             h.handler.applyConfigurationChanges();
             h.addLocalOccupant("Ada", "");
             h.forget();
 
+            // Act
             h.room.federationEnabled = true;
             h.handler.applyConfigurationChanges();
 
+            // Assert
             assertAll(
                 () -> assertEquals(1, h.joinRequestsTo(NORTH).size(), "switching federation on for an occupied room must start a federation: " + describe(h.sent())),
                 () -> assertEquals(Phase.JOINING, outboundPhase(), "once the join request is sent the federation is Joining"));
@@ -224,8 +227,10 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R7")
         public void testJoinRequestIsTheFirstOccupantsOwnPresenceInTheWireFormat() {
+            // Act
             h.localJoins("Ada", "<show>away</show><status>Back soon</status>");
 
+            // Assert
             assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: one join request must be sent: " + describe(h.sent()));
             final Presence request = h.joinRequestsTo(NORTH).get(0);
             assertAll(
@@ -259,6 +264,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R7")
         public void testJoinRequestShowsTheRealAddressInTheItemOnlyWhenTheRoomIsNotSemiAnonymous() {
+            // Arrange, Act
             h.room.semiAnonymous = true;
             h.localJoins("Ada");
             final FMUCTestHarness open = new FMUCTestHarness();
@@ -266,6 +272,7 @@ public class FMUCHandlerTest
             open.room.semiAnonymous = false;
             open.localJoins("Ada");
 
+            // Assert
             assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the semi-anonymous room must send a join request");
             assertEquals(1, open.joinRequestsTo(NORTH).size(), "scenario: the room that is not anonymous must send a join request");
             assertAll(
@@ -314,14 +321,17 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R10")
         public void testJoinCompletesOnTheSubjectFromThePeersBareAddress() {
+            // Arrange
             h.localJoins("Ada");
             h.receive(h.peerPresence(NORTH, "Ben", BEN, "<status>In a meeting</status>", "moderator", "owner"));
             h.receive(h.peerPresence(NORTH, "Cy", CY, ""));
             final Phase beforeSubject = outboundPhase();
             final int admittedBeforeSubject = h.room.admitted.size();
 
+            // Act
             h.receive(h.joinSubject(NORTH, "Site link trials", START.minusSeconds(3600)));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.JOINING, beforeSubject, "the join is not complete before the subject of the answer has arrived"),
                 () -> assertEquals(0, admittedBeforeSubject, "nothing of the answer may be shown to occupants before it is complete"),
@@ -332,10 +342,12 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R10")
         public void testOccupantOfTheAnswerIsAdmittedAsAnnounced() {
+            // Arrange, Act
             h.localJoins("Ada");
             h.receive(h.peerPresence(NORTH, "Ben", BEN, "<status>In a meeting</status>", "moderator", "owner"));
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             assertEquals(List.of("Ben"), nicknames(h.room.admitted), "scenario: Ben must be admitted");
             final FMUCFakeRoom.Entry ben = h.room.admitted.get(0);
             assertAll(
@@ -407,15 +419,18 @@ public class FMUCHandlerTest
         @Tag("fmuc-R10")
         @Tag("fmuc-R13")
         public void testAnswerThatDoesNotCompleteIsDiscarded() {
+            // Arrange
             h.localJoins("Ada");
             h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
 
+            // Act
             h.elapse(h.settings.get().joinTimeout().plusSeconds(2));
             final Phase afterTimeout = outboundPhase();
             h.elapse(h.settings.get().retryInitial().plusSeconds(2));
             h.receive(h.peerPresence(NORTH, "Cy", CY, ""));
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.WAITING, afterTimeout, "without a complete answer within the join timeout the room is Waiting"),
                 () -> assertEquals(Phase.FEDERATED, outboundPhase(), "scenario: the second attempt must complete"),
@@ -464,12 +479,15 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R12")
         public void testJoiningNodeCatchesThePeerUpWithItsOtherOccupants() {
+            // Arrange
             h.localJoins("Ada");
             h.localJoins("Bea", "<status>Here</status>");
             h.forget();
 
+            // Act
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             final List<Presence> sent = occupantPresencesTo(NORTH);
             assertEquals(1, sent.size(), "straight after the join, the current presence of every other contributed occupant must be sent, and none for the request's occupant, who was announced by the request: " + describe(h.sentTo(NORTH)));
             assertAll(
@@ -483,13 +501,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R12")
         public void testJoiningNodeFirstAnnouncesThatTheRequestsOccupantHasLeft() {
+            // Arrange
             final MUCOccupant ada = h.localJoins("Ada");
             h.localJoins("Bea");
             h.localLeaves(ada);
             h.forget();
 
+            // Act
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             final List<Presence> sent = occupantPresencesTo(NORTH);
             assertEquals(2, sent.size(), "after the join: an unavailable presence for the request's occupant, who left meanwhile, and the presence of the other occupant: " + describe(h.sentTo(NORTH)));
             assertAll(
@@ -519,11 +540,14 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R13")
         public void testRefusalLeavesTheRoomWaitingAndItsUsersUntold() {
+            // Arrange
             final MUCOccupant ada = h.localJoins("Ada");
             h.forget();
 
+            // Act
             h.receive(refusal(NORTH, "This room does not permit harbour to join it."));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.WAITING, outboundPhase(), "after a refusal the room is Waiting"),
                 () -> assertTrue(h.room.events.isEmpty(), "a refusal changes nothing in the room: " + h.room.events),
@@ -535,13 +559,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R13")
         public void testSilenceLeavesTheRoomWaitingAfterTheJoinTimeout() {
+            // Arrange
             final MUCOccupant ada = h.localJoins("Ada");
             h.forget();
 
+            // Act
             h.elapse(h.settings.get().joinTimeout().minusSeconds(2));
             final Phase early = outboundPhase();
             h.elapse(Duration.ofSeconds(4));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.JOINING, early, "the join has the whole join timeout to complete"),
                 () -> assertEquals(Phase.WAITING, outboundPhase(), "without a complete answer within the join timeout the room is Waiting"),
@@ -565,10 +592,12 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R14")
         public void testWaitingRoomTriesAgainAfterTheRetryIntervalWhichDoubles() {
+            // Arrange
             h.localJoins("Ada");
             h.receive(refusal(NORTH, "No."));
             h.forget();
 
+            // Act
             h.elapse(h.settings.get().retryInitial().minusSeconds(2));
             final int early = h.joinRequestsTo(NORTH).size();
             h.elapse(Duration.ofSeconds(4));
@@ -579,6 +608,7 @@ public class FMUCHandlerTest
             final int earlySecond = h.joinRequestsTo(NORTH).size();
             h.elapse(Duration.ofSeconds(4));
 
+            // Assert
             assertAll(
                 () -> assertEquals(0, early, "no new attempt may be made before the initial retry interval has passed"),
                 () -> assertEquals(1, afterFirstInterval, "a new join request must be sent once the initial retry interval has passed"),
@@ -711,13 +741,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R76")
         public void testLiveMessageIsHeldAndHandledStraightAfterTheAnswerIsApplied() {
+            // Arrange
             h.localJoins("Ada");
             h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
             h.receive(h.peerMessage(NORTH, "Ben", BEN, "m-1", "Said while you were joining", UUID.randomUUID().toString()));
             final List<String> eventsBeforeCompletion = new ArrayList<>(h.room.events);
 
+            // Act
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             assertAll(
                 () -> assertTrue(eventsBeforeCompletion.isEmpty(), "nothing is shown to occupants before the join completes: " + eventsBeforeCompletion),
                 () -> assertEquals(List.of("Said while you were joining"), bodiesGivenToRoom(), "a live message that arrived during the join must be delivered once the answer is applied"),
@@ -758,13 +791,16 @@ public class FMUCHandlerTest
         @Tag("fmuc-R76")
         @Tag("fmuc-needs-R34")
         public void testLiveSubjectChangeDuringAJoinIsAppliedAfterTheSubjectOfTheAnswer() {
+            // Arrange
             h.localJoins("Ada");
             h.receive(h.peerPresence(NORTH, "Ben", BEN, "", "moderator", "owner"));
             h.receive(h.peerSubject(NORTH, "Ben", BEN, "Changed while you were joining", h.now()));
             final int appliedBeforeCompletion = h.room.appliedSubjects.size();
 
+            // Act
             h.receive(h.joinSubject(NORTH, "The subject at the join", START.minusSeconds(3600)));
 
+            // Assert
             assertAll(
                 () -> assertEquals(0, appliedBeforeCompletion, "nothing is shown to occupants before the join completes"),
                 () -> assertEquals(List.of("The subject at the join", "Changed while you were joining"), h.room.appliedSubjects.stream().map(applied -> applied.subject().getSubject()).collect(Collectors.toList()),
@@ -776,14 +812,17 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R79")
         public void testPendingAnswerWithMorePresencesThanTheLimitOnRemoteOccupantsFailsTheJoin() {
+            // Arrange
             h.localJoins("Ada");
 
+            // Act
             for (int i = 0; i < 1001; i++) {
                 h.receive(h.peerPresence(NORTH, "Guest" + i, "guest" + i + "@north.example/x", ""));
             }
             final Phase afterTooMany = outboundPhase();
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.WAITING, afterTooMany, "a pending answer that grows beyond 1000 presences is discarded and the join has failed"),
                 () -> assertTrue(h.room.admitted.isEmpty(), "nothing of a discarded answer may be admitted, also when its subject arrives afterwards"));
@@ -807,15 +846,18 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R79")
         public void testPendingAnswerWithMoreHistoryThanTheRoomKeepsFailsTheJoin() {
+            // Arrange
             h.room.historyLimit = 25;
             h.localJoins("Ada");
 
+            // Act
             for (int i = 0; i < 26; i++) {
                 h.receive(h.peerHistory(NORTH, "Ben", BEN, "old-" + i, "history " + i, UUID.randomUUID().toString(), START.minusSeconds(3600 - i)));
             }
             final Phase afterTooMany = outboundPhase();
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(7200)));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.WAITING, afterTooMany, "a pending answer that holds more messages than the room's history keeps is discarded and the join has failed"),
                 () -> assertTrue(h.room.given.isEmpty(), "nothing of a discarded answer may reach the room, also when its subject arrives afterwards: " + h.room.events));
@@ -838,15 +880,18 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R79")
         public void testMoreThanAHundredLiveStanzasHeldDuringAJoinFailTheJoin() {
+            // Arrange
             h.localJoins("Ada");
             h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
 
+            // Act
             for (int i = 0; i < 101; i++) {
                 h.receive(h.peerMessage(NORTH, "Ben", BEN, "m-" + i, "live " + i, UUID.randomUUID().toString()));
             }
             final Phase afterTooMany = outboundPhase();
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.WAITING, afterTooMany, "a pending answer that holds more than 100 live stanzas is discarded and the join has failed"),
                 () -> assertTrue(h.room.given.isEmpty(), "none of the held messages of a discarded answer may be delivered"),
@@ -856,14 +901,17 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R79")
         public void testAHundredLiveStanzasMayBeHeldDuringAJoin() {
+            // Arrange
             h.localJoins("Ada");
             h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
 
+            // Act
             for (int i = 0; i < 100; i++) {
                 h.receive(h.peerMessage(NORTH, "Ben", BEN, "m-" + i, "live " + i, UUID.randomUUID().toString()));
             }
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.FEDERATED, outboundPhase(), "100 live stanzas held during a join are within the limit"),
                 () -> assertEquals(100, h.room.given.size(), "all 100 held messages must be delivered once the answer is applied"));
@@ -893,12 +941,15 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R3")
         public void testJoinFromARoomThatIsNotOnTheListIsRefused() {
+            // Arrange
             h.room.permittedNodes.add(EAST);
             h.addLocalOccupant("Ada", "<status>Private</status>");
             h.room.store(FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada' id='m1'><body>For permitted rooms only</body></message>"));
 
+            // Act
             h.receive(h.joinRequest(WEST, "Dee", DEE));
 
+            // Assert
             assertAll(
                 () -> assertEquals(1, h.sentTo(WEST).size(), "a room that is not permitted must be sent the refusal and nothing else: no occupants, no history, no subject: " + describe(h.sentTo(WEST))),
                 () -> assertTrue(isRefusal(h.sentTo(WEST).get(0)), "a room that is not permitted must be refused: " + describe(h.sentTo(WEST))),
@@ -973,14 +1024,17 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R9")
         public void testAnswerIsTheOccupantsThenTheSubjectAllToTheJoiningRoomsBareAddress() {
+            // Arrange
             h.addLocalOccupant("Ada", "<status>At my desk</status>");
             h.acceptJoinFrom(EAST, "Eve");
             h.room.subject = FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada'><subject>Site link trials</subject></message>");
             h.room.subjectTime = START.minusSeconds(600);
             h.room.permittedNodes.add(WEST);
 
+            // Act
             h.receive(h.joinRequest(WEST, "Dee", DEE));
 
+            // Assert
             final List<Packet> answer = h.stanzasTo(WEST);
             final List<Presence> presences = occupantPresencesTo(WEST);
             assertEquals(3, answer.size(), "with no history, the answer is one presence for each of the two occupants and the subject: " + describe(answer));
@@ -997,11 +1051,14 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R9")
         public void testAnswerCarriesEachOccupantsCurrentPresence() {
+            // Arrange
             h.addLocalOccupant("Ada", "<show>dnd</show><status>At my desk</status>");
             h.room.permittedNodes.add(WEST);
 
+            // Act
             h.receive(h.joinRequest(WEST, "Dee", DEE));
 
+            // Assert
             assertEquals(1, occupantPresencesTo(WEST).size(), "the answer must carry one presence for the one occupant: " + describe(h.sentTo(WEST)));
             final Presence ada = occupantPresencesTo(WEST).get(0);
             assertAll(
@@ -1062,6 +1119,7 @@ public class FMUCHandlerTest
         @Tag("fmuc-R9")
         @Tag("fmuc-needs-R35")
         public void testHistoryIsSentBetweenTheOccupantsAndTheSubject() {
+            // Arrange
             final MUCOccupant ada = h.localJoins("Ada");
             h.localSays(ada, "m1", "first");
             h.clock.advance(Duration.ofSeconds(30));
@@ -1069,8 +1127,10 @@ public class FMUCHandlerTest
             h.room.permittedNodes.add(WEST);
             h.forget();
 
+            // Act
             h.receive(h.joinRequest(WEST, "Dee", DEE));
 
+            // Assert
             final List<Packet> answer = h.stanzasTo(WEST);
             assertEquals(4, answer.size(), "the answer is the occupant, the two history messages and the subject: " + describe(answer));
             assertAll(
@@ -1135,13 +1195,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R15")
         public void testOccupantAnnouncedAgainBeforeTheFirstMessageIsKeptAndUpdated() {
+            // Arrange
             westIsFederatedWithCyAndDee();
             h.receive(h.joinRequest(WEST, "Cy", "cy@west.example/phone"));
             h.forget();
 
+            // Act
             h.receive(h.peerPresence(WEST, "Dee", DEE, "<status>New</status>"));
             h.receive(h.peerMessage(WEST, "Cy", "cy@west.example/phone", "m-1", "Back again", UUID.randomUUID().toString()));
 
+            // Assert
             assertAll(
                 () -> assertTrue(h.room.removed.isEmpty(), "an occupant that is announced again is not removed: " + h.room.events),
                 () -> assertTrue(h.room.admitted.isEmpty(), "an occupant that is announced again is kept, not admitted a second time: " + h.room.events),
@@ -1177,16 +1240,18 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R15")
         public void testWithoutFurtherTrafficNothingIsRemovedUntilTheLinkTimeoutHasPassedSinceTheRequest() {
+            // Arrange
             westIsFederatedWithCyAndDee();
             h.receive(h.joinRequest(WEST, "Cy", "cy@west.example/phone"));
             h.forget();
 
-            // The node answers the room's probes, so the federation is never interrupted: the wait is for the link
+            // Act: The node answers the room's probes, so the federation is never interrupted: the wait is for the link
             // timeout that counts from the request, and for nothing else.
             elapseAnsweringProbes(WEST, h.settings.get().linkTimeout().minusSeconds(3));
             final List<String> early = h.room.nicknamesThrough(WEST);
             elapseAnsweringProbes(WEST, Duration.ofSeconds(6));
 
+            // Assert
             assertAll(
                 () -> assertEquals(List.of("Cy", "Dee"), early, "if no message, subject change or probe arrives, nothing is removed before the link timeout has passed since the request"),
                 () -> assertEquals(List.of("Cy"), h.room.nicknamesThrough(WEST), "once the link timeout has passed since the request, the occupant that was not announced again is removed"));
@@ -1264,14 +1329,17 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R16")
         public void testRequestWithoutMarkerForTheFullAddressOfAKnownOccupantIsTheNodeJoiningAgain() {
+            // Arrange
             h.addLocalOccupant("Ada", "");
             westIsFederatedWithCyAndDee();
 
+            // Act
             h.receive(h.joinRequestWithoutMarker(WEST, "Dee", DEE));
             final int answers = subjectsTo(WEST).size();
             final List<String> removedAtOnce = h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).collect(Collectors.toList());
             h.receive(h.peerMessage(WEST, "Dee", DEE, "m-1", "Back again", UUID.randomUUID().toString()));
 
+            // Assert
             assertAll(
                 () -> assertEquals(1, answers, "a node that kept its state does not announce an occupant it already announced: the node has lost its state and is joining again, so it is answered: " + describe(h.sentTo(WEST))),
                 () -> assertTrue(removedAtOnce.isEmpty(), "the reset is done by difference"),
@@ -1291,14 +1359,17 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R16")
         public void testPresenceWithMucElementForAnOccupantAwaitingConfirmationConfirmsItWithoutASecondReset() {
+            // Arrange
             westIsFederatedWithCyAndDee();
             h.receive(h.joinRequest(WEST, "Cy", "cy@west.example/phone"));
             h.forget();
 
+            // Act
             h.receive(h.joinRequestWithoutMarker(WEST, "Dee", DEE));
             final int answers = subjectsTo(WEST).size();
             h.receive(h.peerMessage(WEST, "Cy", "cy@west.example/phone", "m-1", "Back again", UUID.randomUUID().toString()));
 
+            // Assert
             assertAll(
                 () -> assertEquals(0, answers, "an occupant that awaits confirmation after a reset is confirmed by its presence: there is no second reset and no second answer: " + describe(h.sentTo(WEST))),
                 () -> assertTrue(h.room.removed.isEmpty(), "the confirmed occupant is not removed when the node's first message arrives: " + h.room.events),
@@ -1322,6 +1393,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R79")
         public void testLimitOnOccupantsThroughOneNodeDoesNotCountOtherNodes() {
+            // Arrange
             h.acceptJoinFrom(WEST, "Cy");
             h.acceptJoinFrom(EAST, "Eve");
             for (int i = 0; i < 999; i++) {
@@ -1329,9 +1401,11 @@ public class FMUCHandlerTest
             }
             h.forget();
 
+            // Act
             h.receive(h.peerPresence(EAST, "Eli", "eli@east.example/x", ""));
             h.receive(h.peerPresence(WEST, "OneTooMany", "onetoomany@west.example/x", ""));
 
+            // Assert
             assertEquals(List.of("Eli"), nicknames(h.room.admitted), "the limit is for each node: an occupant of another node is admitted when one node is full, and the full node's next occupant is not");
         }
     }
@@ -1348,12 +1422,15 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R50")
         public void testJoiningNodeSendsTheLeaveOfItsLastOccupantAndRegardsTheFederationAsOver() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
 
+            // Act
             h.localLeaves(ada);
             final List<Packet> sent = h.stanzasTo(NORTH);
             h.elapse(Duration.ofMinutes(10));
 
+            // Assert
             assertEquals(1, sent.size(), "when its last contributed occupant leaves, a joining node sends that leave: " + describe(sent));
             assertAll(
                 () -> assertTrue(sent.get(0) instanceof Presence && ((Presence) sent.get(0)).getType() == Presence.Type.unavailable, "the leave is an unavailable presence: " + describe(sent)),
@@ -1380,10 +1457,13 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R50")
         public void testJoinedNodeEndsTheFederationWhenTheLastOccupantOfTheJoiningNodeLeaves() {
+            // Arrange
             final String cy = h.acceptJoinFrom(WEST, "Cy");
 
+            // Act
             h.receive(h.peerLeave(WEST, "Cy", cy));
 
+            // Assert
             assertEquals(1, h.sentTo(WEST).size(), "when the last occupant known through a joining node leaves, the joined node sends an end notice: " + describe(h.sentTo(WEST)));
             final Packet notice = h.sentTo(WEST).get(0);
             assertAll(
@@ -1412,12 +1492,15 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R51")
         public void testAdministratorsStopOfTheOutboundFederationSendsLeavesThenAnEndNotice() {
+            // Arrange
             h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
             h.localJoins("Bea");
             h.forget();
 
+            // Act
             h.handler.stopOutbound();
 
+            // Assert
             final List<Packet> sent = h.stanzasTo(NORTH);
             assertEquals(3, sent.size(), "a joining node that ends a federation sends an unavailable presence for each contributed occupant and then an end notice: " + describe(sent));
             assertAll(
@@ -1464,11 +1547,14 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R51")
         public void testAdministratorsStopOfAJoiningNodeSendsAnEndNoticeAndRemovesItsOccupants() {
+            // Arrange
             h.acceptJoinFrom(WEST, "Cy");
             h.acceptJoinFrom(EAST, "Eve");
 
+            // Act
             h.handler.stopInbound(WEST);
 
+            // Assert
             assertEquals(1, h.sentTo(WEST).size(), "a joined node that ends a federation sends an end notice: " + describe(h.sentTo(WEST)));
             assertAll(
                 () -> assertTrue(hasFmucChild(h.sentTo(WEST).get(0), "left") && hasFmucChild(h.sentTo(WEST).get(0), "stop"), "the end notice of a joined node carries 'left' and 'stop': " + describe(h.sentTo(WEST))),
@@ -1568,11 +1654,14 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R51")
         public void testChangingTheOutboundPeerEndsTheFederationAndJoinsTheNewPeer() {
+            // Arrange
             h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
 
+            // Act
             h.room.outboundPeer = MEADOW;
             h.handler.applyConfigurationChanges();
 
+            // Assert
             final List<Packet> north = h.stanzasTo(NORTH);
             assertAll(
                 () -> assertEquals(2, north.size(), "the old peer is sent the leave of the contributed occupant and then an end notice: " + describe(north)),
@@ -1585,13 +1674,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R51")
         public void testClearingTheOutboundPeerEndsTheFederation() {
+            // Arrange
             h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
 
+            // Act
             h.room.outboundPeer = null;
             h.handler.applyConfigurationChanges();
             final int sentAtOnce = h.stanzasTo(NORTH).size();
             h.elapse(Duration.ofMinutes(5));
 
+            // Assert
             assertAll(
                 () -> assertEquals(2, sentAtOnce, "the old peer is sent the leave of the contributed occupant and then an end notice: " + describe(h.sentTo(NORTH))),
                 () -> assertEquals(1, h.endNoticesTo(NORTH).size(), "one end notice is sent"),
@@ -1602,12 +1694,15 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R51")
         public void testTakingAJoiningNodeOffThePermittedListEndsItsFederation() {
+            // Arrange
             h.acceptJoinFrom(WEST, "Cy");
             h.acceptJoinFrom(EAST, "Eve");
 
+            // Act
             h.room.permittedNodes.remove(WEST);
             h.handler.applyConfigurationChanges();
 
+            // Assert
             assertAll(
                 () -> assertEquals(1, h.endNoticesTo(WEST).size(), "a joining node that is taken off the permitted list is sent an end notice: " + describe(h.sentTo(WEST))),
                 () -> assertEquals(List.of("Cy"), h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).collect(Collectors.toList()), "its occupants are removed"),
@@ -1619,16 +1714,19 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R51")
         public void testLastOccupantLeavingDuringAJoinSendsAnEndNotice() {
+            // Arrange
             h.room.outboundPeer = NORTH;
             final MUCOccupant ada = h.localJoins("Ada");
             h.forget();
 
+            // Act
             h.localLeaves(ada);
             final List<Packet> sentAtOnce = h.stanzasTo(NORTH);
             h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
             h.elapse(Duration.ofMinutes(5));
 
+            // Assert
             assertAll(
                 () -> assertEquals(1, sentAtOnce.stream().filter(FMUCTestHarness::isEndNotice).count(), "when the last contributed occupant leaves while a join is in progress, the room sends an end notice: " + describe(sentAtOnce)),
                 () -> assertEquals(Phase.NOT_FEDERATED, outboundPhase(), "the room is not federated, also when the answer arrives afterwards"),
@@ -1639,15 +1737,18 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R51")
         public void testLastOccupantLeavingWhileWaitingSendsAnEndNoticeAndStopsTheRetries() {
+            // Arrange
             h.room.outboundPeer = NORTH;
             final MUCOccupant ada = h.localJoins("Ada");
             h.receive(refusal(NORTH, "No."));
             h.forget();
 
+            // Act
             h.localLeaves(ada);
             final long noticesAtOnce = h.endNoticesTo(NORTH).size();
             h.elapse(Duration.ofMinutes(5));
 
+            // Assert
             assertAll(
                 () -> assertEquals(1, noticesAtOnce, "when the last contributed occupant leaves while the room waits to retry, it sends an end notice: " + describe(h.sentTo(NORTH))),
                 () -> assertEquals(Phase.NOT_FEDERATED, outboundPhase(), "the room is not federated"),
@@ -1685,14 +1786,17 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R52")
         public void testEndNoticeMakesAJoiningNodeStopSendingAndJoinAgain() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
 
+            // Act
             h.receive(endNotice(NORTH, "<left/><stop/>"));
             final Phase afterNotice = outboundPhase();
             h.localSays(ada, "m1", "Is anyone there?");
             final List<Packet> sentBeforeRetry = h.stanzasTo(NORTH);
             h.elapse(h.settings.get().retryInitial().plusSeconds(2));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.WAITING, afterNotice, "a joining node that still has a contributed occupant is Waiting after an end notice"),
                 () -> assertTrue(sentBeforeRetry.isEmpty(), "it stops sending to the peer: " + describe(sentBeforeRetry)),
@@ -1741,15 +1845,18 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R52")
         public void testEndNoticeThatArrivesWhileAJoinIsInProgressIsIgnored() {
+            // Arrange
             h.room.outboundPeer = NORTH;
             h.localJoins("Ada");
             h.forget();
 
+            // Act
             h.receive(endNotice(NORTH, "<left/><stop/>"));
             final Phase afterNotice = outboundPhase();
             h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.JOINING, afterNotice, "an end notice that arrives while a join is in progress is ignored"),
                 () -> assertEquals(Phase.FEDERATED, outboundPhase(), "the join completes when its answer arrives"),
@@ -1759,14 +1866,17 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R52")
         public void testEndNoticeThatArrivesWhileWaitingIsIgnored() {
+            // Arrange
             h.room.outboundPeer = NORTH;
             h.localJoins("Ada");
             h.receive(refusal(NORTH, "No."));
             final Instant nextAttempt = h.handler.getOutboundFederation().getNextAttempt();
             h.forget();
 
+            // Act
             h.receive(endNotice(NORTH, "<left/><stop/>"));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.WAITING, outboundPhase(), "an end notice that arrives while the room waits to retry changes nothing"),
                 () -> assertEquals(nextAttempt, h.handler.getOutboundFederation().getNextAttempt(), "the retry stays scheduled as it was"),
@@ -1854,10 +1964,13 @@ public class FMUCHandlerTest
         @Tag("fmuc-R18")
         @Tag("fmuc-needs-R9")
         public void testAvailablePresenceFromAnAuthorWhoIsNotInTheRoomIsAJoin() {
+            // Arrange
             h.acceptJoinFrom(WEST, "Cy");
 
+            // Act
             h.receive(h.peerPresence(WEST, "Dee", DEE, "<show>away</show><status>On the train</status>"));
 
+            // Assert
             assertEquals(List.of("Dee"), nicknames(h.room.admitted), "an available presence from an author who is not in the room is a join");
             final FMUCFakeRoom.Entry dee = h.room.admitted.get(0);
             assertAll(
@@ -1872,10 +1985,13 @@ public class FMUCHandlerTest
         @Tag("fmuc-R18")
         @Tag("fmuc-needs-R9")
         public void testAvailablePresenceFromAKnownAuthorIsAnUpdate() {
+            // Arrange
             final String cy = h.acceptJoinFrom(WEST, "Cy");
 
+            // Act
             h.receive(h.peerPresence(WEST, "Cy", cy, "<show>dnd</show><status>In a meeting</status>"));
 
+            // Assert
             assertAll(
                 () -> assertTrue(h.room.admitted.isEmpty(), "an available presence from an author known through that node is an update, not a join: " + h.room.events),
                 () -> assertTrue(h.room.removed.isEmpty(), "an update removes nobody: " + h.room.events),
@@ -1931,11 +2047,14 @@ public class FMUCHandlerTest
         @Tag("fmuc-R19")
         @Tag("fmuc-needs-R9")
         public void testChangeOfPresenceByALocalOccupantIsSentToAJoiningNode() {
+            // Arrange
             final MUCOccupant ada = h.localJoins("Ada");
             h.acceptJoinFrom(WEST, "Cy");
 
+            // Act
             h.localUpdates(ada, "<show>dnd</show><status>Busy</status>");
 
+            // Assert
             assertEquals(1, h.presencesTo(WEST).size(), "a change of presence by a contributed occupant is sent to a federated node, once: " + describe(h.sentTo(WEST)));
             final Presence update = h.presencesTo(WEST).get(0);
             assertAll(
@@ -1952,10 +2071,13 @@ public class FMUCHandlerTest
         @Tag("fmuc-R19")
         @Tag("fmuc-needs-R10")
         public void testChangeOfPresenceByALocalOccupantIsSentToTheJoinedNode() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth();
 
+            // Act
             h.localUpdates(ada, "<show>xa</show><status>Gone for the day</status><c xmlns='http://jabber.org/protocol/caps' hash='sha-1' node='https://example.org/client' ver='abc'/>");
 
+            // Assert
             assertEquals(1, h.presencesTo(NORTH).size(), "a change of presence by a contributed occupant is sent to the joined node, once: " + describe(h.sentTo(NORTH)));
             final Presence update = h.presencesTo(NORTH).get(0);
             assertAll(
@@ -1970,10 +2092,13 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R17")
         public void testJoinOfALocalUserIsSentToTheJoinedNodeOnceAsTheUsersOwnPresence() {
+            // Arrange
             h.federateWithNorth();
 
+            // Act
             h.localJoins("Bea", "<show>away</show><status>Set before joining</status>");
 
+            // Assert
             assertEquals(1, h.presencesTo(NORTH).size(), "a contributed occupant's join is sent to a federated node once: " + describe(h.sentTo(NORTH)));
             final Presence join = h.presencesTo(NORTH).get(0);
             assertAll(
@@ -2005,10 +2130,13 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R20")
         public void testNicknameChangeOfALocalOccupantIsSentAsTheTwoPresencesOfXep0045() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth();
 
+            // Act
             h.localRenames(ada, "Countess");
 
+            // Assert
             final List<Presence> sent = h.presencesTo(NORTH);
             assertEquals(2, sent.size(), "a contributed occupant's change of nickname is sent as two presences: " + describe(h.sentTo(NORTH)));
             assertAll(
@@ -2025,12 +2153,15 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R20")
         public void testUnavailablePresenceWithStatus303RenamesTheOccupant() {
+            // Arrange
             final String cy = h.acceptJoinFrom(WEST, "Cy");
 
+            // Act
             h.receive("<presence type='unavailable' from='" + WEST + "/Cy' to='" + ROOM + "/Cy'>" + h.fmucElement(cy)
                 + "<x xmlns='" + MUC_USER_NS + "'><item affiliation='none' role='participant' nick='Cyrus'/><status code='303'/></x></presence>");
             h.receive(h.peerPresence(WEST, "Cyrus", cy, ""));
 
+            // Assert
             assertAll(
                 () -> assertEquals(List.of("Cy -> Cyrus"), h.room.renamed, "an unavailable presence with status 303 and a new nickname renames the occupant"),
                 () -> assertTrue(h.room.removed.isEmpty(), "a nickname change is not a leave: " + h.room.events),
@@ -2054,13 +2185,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R21")
         public void testLeaveOfALocalOccupantIsSentAsAnUnavailablePresenceWithRoleNone() {
+            // Arrange
             h.federateWithNorth();
             h.acceptJoinFrom(WEST, "Cy");
             final MUCOccupant bea = h.localJoins("Bea");
             h.forget();
 
+            // Act
             h.localLeaves(bea);
 
+            // Assert
             assertEquals(1, h.presencesTo(NORTH).size(), "a contributed occupant's leave is sent to the joined node, once: " + describe(h.sentTo(NORTH)));
             assertEquals(1, h.presencesTo(WEST).size(), "a contributed occupant's leave is sent to a joining node, once: " + describe(h.sentTo(WEST)));
             final Presence toNorth = h.presencesTo(NORTH).get(0);
@@ -2079,6 +2213,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R21")
         public void testRemovalOfALocalOccupantByAModeratorIsSentAsALeave() {
+            // Arrange
             h.federateWithNorth();
             final MUCOccupant bea = h.localJoins("Bea");
             h.forget();
@@ -2088,9 +2223,11 @@ public class FMUCHandlerTest
             x.element("item").addAttribute("role", "none");
             x.addElement("status").addAttribute("code", "307");
 
+            // Act
             h.handler.propagate(kicked, bea);
             h.room.removeSilently(bea);
 
+            // Assert
             assertEquals(1, h.presencesTo(NORTH).size(), "a contributed occupant's leave, whatever its cause, is sent to federated nodes: " + describe(h.sentTo(NORTH)));
             assertAll(
                 () -> assertEquals(Presence.Type.unavailable, h.presencesTo(NORTH).get(0).getType(), "a leave is an unavailable presence"),
@@ -2114,12 +2251,15 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R22")
         public void testPresenceAcceptedFromOneNodeIsSentToEveryOtherFederatedNodeAndNotBack() {
+            // Arrange
             threeNodes();
             final String presence = h.peerPresence(WEST, "Dee", DEE, "<status>Hello all</status>");
             h.clock.advance(Duration.ofSeconds(5));
 
+            // Act
             h.receive(presence);
 
+            // Assert
             assertEquals(1, h.presencesTo(NORTH).size(), "a presence accepted from one node is sent to the joined node: " + describe(h.sentTo(NORTH)));
             assertEquals(1, h.presencesTo(EAST).size(), "a presence accepted from one node is sent to every other joining node: " + describe(h.sentTo(EAST)));
             final Presence toNorth = h.presencesTo(NORTH).get(0);
@@ -2166,13 +2306,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R22")
         public void testMessageAcceptedFromOneNodeIsPassedOnWithItsAuthorAndIdentityUnchanged() {
+            // Arrange
             final String cy = threeNodes();
             final String originId = UUID.randomUUID().toString();
             final String message = h.peerMessage(WEST, "Cy", cy, "m-7", "Hello from the west", originId);
             h.clock.advance(Duration.ofSeconds(5));
 
+            // Act
             h.receive(message);
 
+            // Assert
             assertEquals(1, chatTo(NORTH).size(), "a message accepted from one node is sent to the joined node: " + describe(h.sentTo(NORTH)));
             assertEquals(1, chatTo(EAST).size(), "a message accepted from one node is sent to every other joining node: " + describe(h.sentTo(EAST)));
             final Message toNorth = chatTo(NORTH).get(0);
@@ -2192,11 +2335,14 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R22")
         public void testMessageFromTheJoinedNodeIsPassedOnToEveryJoiningNode() {
+            // Arrange
             threeNodes();
             final String originId = UUID.randomUUID().toString();
 
+            // Act
             h.receive(h.peerMessage(NORTH, "Ben", BEN, "m-8", "Hello from the north", originId));
 
+            // Assert
             assertAll(
                 () -> assertEquals(1, chatTo(WEST).size(), "a message accepted from the joined node is sent to every joining node: " + describe(h.sentTo(WEST))),
                 () -> assertEquals(1, chatTo(EAST).size(), "a message accepted from the joined node is sent to every joining node: " + describe(h.sentTo(EAST))),
@@ -2209,13 +2355,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R22")
         public void testSubjectChangeIsPassedOnWithTheTimeItWasMade() {
+            // Arrange
             final String cy = threeNodes();
             final Instant madeAt = h.now().plusMillis(250);
             final String change = h.peerSubject(WEST, "Cy", cy, "A subject from the west", madeAt);
             h.clock.advance(Duration.ofSeconds(5));
 
+            // Act
             h.receive(change);
 
+            // Assert
             assertEquals(1, subjectsTo(NORTH).size(), "a subject change accepted from one node is sent to the joined node: " + describe(h.sentTo(NORTH)));
             assertEquals(1, subjectsTo(EAST).size(), "a subject change accepted from one node is sent to every other joining node: " + describe(h.sentTo(EAST)));
             assertAll(
@@ -2229,11 +2378,13 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R23")
         public void testNothingIsSentStraightToTheRealAddressOfARemoteOccupant() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
             final String cy = h.acceptJoinFrom(WEST, "Cy");
             final MUCOccupant ben = h.room.occupant("Ben");
             org.mockito.Mockito.clearInvocations(FMUCTestHarness.router);
 
+            // Act
             h.localUpdates(ada, "<show>away</show>");
             h.localSays(ada, "m1", "Hello");
             h.localWhispers(ada, ben, "A word in private");
@@ -2241,6 +2392,7 @@ public class FMUCHandlerTest
             h.receive(h.peerMessage(WEST, "Cy", cy, "m-2", "Hello from the west", UUID.randomUUID().toString()));
             h.receive(h.peerLeave(NORTH, "Ben", BEN));
 
+            // Assert
             final List<JID> rooms = List.of(NORTH, WEST);
             assertAll(
                 () -> assertFalse(h.sent().isEmpty(), "scenario: stanzas must have been sent to the other rooms"),
@@ -2280,11 +2432,14 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R38")
         public void testRealAddressReachesTheRoomOnlyWhenTheNodeIncludedItInTheItem() {
+            // Arrange
             h.acceptJoinFrom(WEST, "Cy");
 
+            // Act
             h.receive("<presence from='" + WEST + "/Dee' to='" + ROOM + "/Dee'>" + h.fmucElement(DEE) + FMUCTestHarness.item("participant", "none", null) + "</presence>");
             h.receive("<presence from='" + WEST + "/Fay' to='" + ROOM + "/Fay'>" + h.fmucElement("fay@west.example/laptop") + FMUCTestHarness.item("participant", "none", "fay@west.example/laptop") + "</presence>");
 
+            // Assert
             assertEquals(List.of("Dee", "Fay"), nicknames(h.room.admitted), "scenario: both occupants must be admitted");
             final Presence withheld = h.room.admitted.get(0).presence;
             final Presence shown = h.room.admitted.get(1).presence;
@@ -2336,10 +2491,13 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R27")
         public void testMessageIsDeliveredWithoutFmucElementAndKeepsItsId() {
+            // Arrange
             final String cy = h.acceptJoinFrom(WEST, "Cy");
 
+            // Act
             h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello from the west", UUID.randomUUID().toString()));
 
+            // Assert
             assertEquals(1, h.room.given.size(), "scenario: the message must be handed to the room");
             final Message delivered = h.room.given.get(0).message();
             assertAll(
@@ -2352,13 +2510,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R26")
         public void testMessageOfALocalOccupantIsSentToEachFederatedNodeAtItsBareAddress() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth();
             h.acceptJoinFrom(WEST, "Cy");
             h.clock.advance(Duration.ofMillis(300));
             final String stanzaId = UUID.randomUUID().toString();
 
+            // Act
             h.localSays(ada, "m-9", "Hello from the south site", stanzaId);
 
+            // Assert
             assertEquals(1, chatTo(NORTH).size(), "a message of a contributed occupant is sent to the joined node, once: " + describe(h.sentTo(NORTH)));
             assertEquals(1, chatTo(WEST).size(), "a message of a contributed occupant is sent to a joining node, once: " + describe(h.sentTo(WEST)));
             for (final JID node : List.of(NORTH, WEST)) {
@@ -2390,11 +2551,14 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R28")
         public void testIdentityOfALocalMessageIsANewUuidWhereStanzaIdsAreOff() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth();
             h.acceptJoinFrom(WEST, "Cy");
 
+            // Act
             h.localSays(ada, "m-9", "Hello", null);
 
+            // Assert
             assertEquals(1, chatTo(NORTH).size(), "scenario: the message must be sent to the joined node");
             assertEquals(1, chatTo(WEST).size(), "scenario: the message must be sent to the joining node");
             final String originId = fmucAttribute(chatTo(NORTH).get(0), "origin_id");
@@ -2407,13 +2571,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R28")
         public void testAcceptedMessageCarriesItsIdentityAsTheStanzaIdOfTheLocalRoom() {
+            // Arrange
             final String cy = h.acceptJoinFrom(WEST, "Cy");
             final String originId = UUID.randomUUID().toString();
 
+            // Act
             h.receive("<message type='groupchat' from='" + WEST + "/Cy' to='" + ROOM + "' id='m-1'><body>Hello</body>"
                 + "<stanza-id xmlns='" + STANZA_ID_NS + "' by='" + WEST + "' id='" + originId + "'/>"
                 + "<fmuc xmlns='" + FMUC_NS + "' from='" + cy + "' sync_stamp='" + stamp(h.now()) + "' origin_id='" + originId + "'/></message>");
 
+            // Assert
             assertEquals(1, h.room.given.size(), "scenario: the message must be handed to the room");
             final List<Element> own = h.room.given.get(0).message().getElement().elements(org.dom4j.QName.get("stanza-id", STANZA_ID_NS)).stream()
                 .filter(element -> ROOM.toString().equals(element.attributeValue("by"))).collect(Collectors.toList());
@@ -2528,6 +2695,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R28")
         public void testRoomRemembersTheLastThousandMessages() {
+            // Arrange
             final String cy = h.acceptJoinFrom(WEST, "Cy");
             final List<String> origins = new ArrayList<>();
             for (int i = 0; i < 1000; i++) {
@@ -2536,9 +2704,11 @@ public class FMUCHandlerTest
             }
             h.forget();
 
+            // Act
             h.receive(h.peerMessage(WEST, "Cy", cy, "m-0", "message 0", origins.get(0)));
             h.receive(h.peerMessage(WEST, "Cy", cy, "m-999", "message 999", origins.get(999)));
 
+            // Assert
             assertTrue(h.room.given.isEmpty(), "the room remembers both keys for the last 1000 messages it accepted: the oldest and the newest of them are both still recognised: " + h.room.events);
         }
 
@@ -2546,14 +2716,17 @@ public class FMUCHandlerTest
         @Tag("fmuc-R28")
         @Tag("fmuc-needs-R35")
         public void testHistoryIsSentWithTheIdentityThatTheRoomHoldsAndNeverAnInventedOne() {
+            // Arrange
             final String withIdentity = UUID.randomUUID().toString();
             h.room.store(FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada' id='m-1'><body>stored without identity</body></message>"));
             h.room.store(FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada' id='m-2'><body>stored with identity</body>"
                 + "<stanza-id xmlns='" + STANZA_ID_NS + "' by='" + ROOM + "' id='" + withIdentity + "'/></message>"));
             h.room.permittedNodes.add(WEST);
 
+            // Act
             h.receive(h.joinRequest(WEST, "Dee", DEE));
 
+            // Assert
             assertEquals(List.of("stored without identity", "stored with identity"), bodies(chatTo(WEST)), "scenario: both stored messages must be sent as history: " + describe(h.sentTo(WEST)));
             assertAll(
                 () -> assertNull(fmucAttribute(chatTo(WEST).get(0), "origin_id"), "a stored message for which the room has no identity is sent without 'origin_id': a node never invents one for a message it did not first accept"),
@@ -2621,10 +2794,13 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R30")
         public void testPrivateMessageToARemoteOccupantIsSentThroughItsNode() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
 
+            // Act
             h.localWhispers(ada, h.room.occupant("Ben"), "A word in private");
 
+            // Assert
             assertEquals(1, h.sent().size(), "a private message to a remote occupant is sent once, to the node it is known through: " + describe(h.sent()));
             final Packet sent = h.sent().get(0);
             assertAll(
@@ -2640,11 +2816,14 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R30")
         public void testPrivateMessageForALocalOccupantIsDeliveredFromTheSendersOccupantAddress() {
+            // Arrange
             final MUCOccupant ada = h.localJoins("Ada");
             final String cy = h.acceptJoinFrom(WEST, "Cy");
 
+            // Act
             h.receive("<message type='chat' id='pm-1' from='" + WEST + "/Cy' to='" + ROOM + "/Ada'><body>A word in private</body>" + h.fmucElement(cy) + "</message>");
 
+            // Assert
             assertEquals(1, h.room.privateDeliveries.size(), "a private message for a local occupant is delivered to them, once: " + h.room.events);
             final FMUCFakeRoom.PrivateDelivery delivery = h.room.privateDeliveries.get(0);
             assertAll(
@@ -2659,11 +2838,14 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R30")
         public void testPrivateMessageForAnOccupantOfAnotherNodeIsPassedOnToThatNode() {
+            // Arrange
             final String cy = h.acceptJoinFrom(WEST, "Cy");
             h.acceptJoinFrom(EAST, "Eve");
 
+            // Act
             h.receive("<message type='chat' id='pm-1' from='" + WEST + "/Cy' to='" + ROOM + "/Eve'><body>A word in private</body>" + h.fmucElement(cy) + "</message>");
 
+            // Assert
             assertEquals(1, h.sent().size(), "a private message for an occupant known through another node is passed on to that node, and to no other: " + describe(h.sent()));
             final Packet sent = h.sent().get(0);
             assertAll(
@@ -2690,10 +2872,13 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R31")
         public void testPrivateMessageForANicknameThatIsNotInTheRoomIsReturnedToTheSendingNode() {
+            // Arrange
             final String cy = h.acceptJoinFrom(WEST, "Cy");
 
+            // Act
             h.receive("<message type='chat' id='pm-1' from='" + WEST + "/Cy' to='" + ROOM + "/Nobody'><body>Are you there?</body>" + h.fmucElement(cy) + "</message>");
 
+            // Assert
             assertEquals(1, h.sent().size(), "a private message for a nickname that is not in the room is returned to the sending node: " + describe(h.sent()));
             final Packet returned = h.sent().get(0);
             assertAll(
@@ -2709,13 +2894,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R31")
         public void testReturnedPrivateMessageIsDeliveredToTheLocalOccupantWhoSentIt() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
             final Message whispered = h.localWhispers(ada, h.room.occupant("Ben"), "A word in private");
             h.forget();
 
+            // Act
             h.receive("<message type='error' id='" + whispered.getID() + "' from='" + NORTH + "/Ben' to='" + ROOM + "/Ada'><body>A word in private</body>"
                 + "<fmuc xmlns='" + FMUC_NS + "' from='" + localUser("Ada") + "'/><error type='cancel'><item-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></message>");
 
+            // Assert
             final List<Packet> reachedAda = new ArrayList<>(h.room.entry(ada).sentDirectly);
             h.room.privateDeliveries.stream().filter(delivery -> delivery.recipient() == ada).forEach(delivery -> reachedAda.add(delivery.message()));
             assertAll(
@@ -2821,15 +3009,18 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R33")
         public void testLiveSubjectChangeIsAppliedOnlyIfItIsLaterThanTheSubjectHeld() {
+            // Arrange
             westWithAParticipantAModeratorAndAVisitor();
             final Instant held = h.now().minusSeconds(30);
             h.room.subject = FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada'><subject>Held</subject></message>");
             h.room.subjectTime = held;
 
+            // Act
             h.receive(h.peerSubject(WEST, "Mo", MO, "Made earlier", held.minusSeconds(10)));
             final int appliedAfterEarlier = h.room.appliedSubjects.size();
             h.receive(h.peerSubject(WEST, "Mo", MO, "Made later", held.plusSeconds(10)));
 
+            // Assert
             assertAll(
                 () -> assertEquals(0, appliedAfterEarlier, "a live subject change is not applied when the subject held is later"),
                 () -> assertEquals(1, h.room.appliedSubjects.size(), "a live subject change is applied when its time is later than that of the subject held"),
@@ -2840,16 +3031,19 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R33")
         public void testForEqualTimesTheSubjectWhoseTextIsGreaterWins() {
+            // Arrange
             westWithAParticipantAModeratorAndAVisitor();
             final Instant held = h.now().minusSeconds(30);
             h.room.subject = FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada'><subject>Melon</subject></message>");
             h.room.subjectTime = held;
 
+            // Act
             h.receive(h.peerSubject(WEST, "Mo", MO, "Apple", held));
             final int appliedAfterSmaller = h.room.appliedSubjects.size();
             h.receive(h.peerSubject(WEST, "Mo", MO, "Zebra", held));
             h.receive(h.peerSubject(WEST, "Mo", MO, "Zebra", held));
 
+            // Assert
             assertAll(
                 () -> assertEquals(0, appliedAfterSmaller, "for equal times, a subject whose text is smaller in code-point order does not replace the one held"),
                 () -> assertEquals(1, h.room.appliedSubjects.size(), "for equal times, the subject whose text is greater in code-point order wins, and a subject received twice is applied once"),
@@ -2884,12 +3078,15 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R33")
         public void testSubjectChangeOfALocalOccupantCarriesTheTimeItWasMade() {
+            // Arrange
             final MUCOccupant ada = h.localJoins("Ada");
             h.acceptJoinFrom(WEST, "Cy");
             h.clock.advance(Duration.ofMillis(750));
 
+            // Act
             h.localSetsSubject(ada, "Site link trials, week 2");
 
+            // Assert
             assertEquals(1, subjectsTo(WEST).size(), "a subject change by a contributed occupant is sent to a federated node, once: " + describe(h.sentTo(WEST)));
             final Message change = subjectsTo(WEST).get(0);
             assertAll(
@@ -2903,13 +3100,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R34")
         public void testJoinedNodeSendsItsSubjectWithTheTimeItWasSet() {
+            // Arrange
             final Instant setAt = START.minusSeconds(600).plusMillis(500);
             h.room.subject = FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada'><subject>Site link trials</subject></message>");
             h.room.subjectTime = setAt;
             h.room.permittedNodes.add(WEST);
 
+            // Act
             h.receive(h.joinRequest(WEST, "Dee", DEE));
 
+            // Assert
             assertEquals(1, subjectsTo(WEST).size(), "the joined node sends its current subject: " + describe(h.sentTo(WEST)));
             final Message subject = subjectsTo(WEST).get(0);
             final Element delay = subject.getChildElement("delay", DELAY_NS);
@@ -2925,14 +3125,17 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R34")
         public void testJoiningNodeAdoptsTheSubjectOfTheJoinedNodeWhateverTheTimesSay() {
+            // Arrange
             h.room.outboundPeer = NORTH;
             h.localJoins("Ada");
             h.room.subject = FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada'><subject>Set here a moment ago</subject></message>");
             h.room.subjectTime = h.now();
             final Instant setLongAgo = START.minusSeconds(86400);
 
+            // Act
             h.receive(h.joinSubject(NORTH, "Set there yesterday", setLongAgo));
 
+            // Assert
             assertEquals(1, h.room.appliedSubjects.size(), "at a join the joining node adopts the joined node's subject, also when its own is newer: " + h.room.events);
             assertAll(
                 () -> assertEquals("Set there yesterday", h.room.appliedSubjects.get(0).subject().getSubject(), "the subject adopted is that of the joined node"),
@@ -2990,10 +3193,13 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R35")
         public void testJoinedNodeSendsItsHistoryOldestFirstEachWithItsOriginalTime() {
+            // Arrange
             final List<Instant> times = threeLocalMessages();
 
+            // Act
             h.receive(h.joinRequest(WEST, "Dee", DEE));
 
+            // Assert
             final List<Message> history = chatTo(WEST);
             assertEquals(List.of("first", "second", "third"), bodies(history), "with no 'history' element in the request the joined node sends all the history it holds, oldest first: " + describe(h.sentTo(WEST)));
             for (int i = 0; i < history.size(); i++) {
@@ -3056,6 +3262,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R35")
         public void testSinceIsComparedWithTheTimeTheRoomAcceptedAMessageNotItsOriginalTime() {
+            // Arrange
             final String cy = h.acceptJoinFrom(EAST, "Eve");
             h.clock.advance(Duration.ofSeconds(600));
             final Instant acceptedAt = h.now();
@@ -3064,14 +3271,17 @@ public class FMUCHandlerTest
             h.room.permittedNodes.add(WEST);
             h.forget();
 
+            // Act
             h.receive(joinRequestWithHistory("since='" + stamp(acceptedAt.minusSeconds(30)) + "'"));
 
+            // Assert
             assertEquals(List.of("Said an hour ago, merged just now"), bodies(chatTo(WEST)), "'since' is compared with the time this room accepted each message, which for a merged message is later than its original time: " + describe(h.sentTo(WEST)));
         }
 
         @Test
         @Tag("fmuc-R37")
         public void testJoinedNodeSendsWhatTheRoomsHistoryHoldsAndNothingElse() {
+            // Arrange
             final MUCOccupant ada = h.localJoins("Ada");
             for (int i = 0; i < 40; i++) {
                 h.handler.propagate(FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada' id='old-" + i + "'><body>not kept " + i + "</body></message>"), ada);
@@ -3082,8 +3292,10 @@ public class FMUCHandlerTest
             h.room.permittedNodes.add(WEST);
             h.forget();
 
+            // Act
             h.receive(h.joinRequest(WEST, "Dee", DEE));
 
+            // Assert
             assertAll(
                 () -> assertEquals(25, chatTo(WEST).size(), "history holds what the room's history setting keeps: the joined node sends those messages and no others"),
                 () -> assertTrue(bodies(chatTo(WEST)).stream().allMatch(body -> body.startsWith("kept ")), "a message that the room's history no longer holds cannot be sent: " + bodies(chatTo(WEST))));
@@ -3092,15 +3304,18 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R36")
         public void testJoiningNodeMergesTheHistoryOfTheAnswerOnce() {
+            // Arrange
             h.room.outboundPeer = NORTH;
             h.localJoins("Ada");
             final Instant earlier = START.minusSeconds(900);
             final Instant later = START.minusSeconds(300);
 
+            // Act
             h.receive(h.peerHistory(NORTH, "Ben", BEN, "m-2", "said later", UUID.randomUUID().toString(), later));
             h.receive(h.peerHistory(NORTH, "Ben", BEN, "m-1", "said earlier", UUID.randomUUID().toString(), earlier));
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             assertEquals(List.of("said earlier", "said later"), bodiesGivenToRoom().stream().sorted().collect(Collectors.toList()), "each history message that the room does not already hold is given to the room, once: " + h.room.events);
             for (final FMUCFakeRoom.Given given : h.room.given) {
                 final Element delay = given.message().getChildElement("delay", DELAY_NS);
@@ -3128,6 +3343,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R36")
         public void testHistoryOfTheAnswerIsPassedOnWithItsDelayToTheNodesJoinedToThisOne() {
+            // Arrange
             h.acceptJoinFrom(WEST, "Cy");
             h.room.outboundPeer = NORTH;
             h.localJoins("Ada");
@@ -3135,9 +3351,11 @@ public class FMUCHandlerTest
             final Instant original = START.minusSeconds(900);
             h.forget();
 
+            // Act
             h.receive(h.peerHistory(NORTH, "Ben", BEN, "m-1", "said before you joined", originId, original));
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             assertEquals(1, chatTo(WEST).size(), "a history message that is newly merged is passed on to every other federated node: " + describe(h.sentTo(WEST)));
             final Message passedOn = chatTo(WEST).get(0);
             assertAll(
@@ -3202,15 +3420,18 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R54")
         public void testProbeFollowsAStanzaAfterTheConfirmationDelay() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth();
             settle(NORTH);
 
+            // Act
             h.localSays(ada, "m1", "Hello");
             h.elapse(h.settings.get().confirmDelay().minusSeconds(2));
             final int early = h.probesTo(NORTH).size();
             h.elapse(Duration.ofSeconds(4));
             h.elapse(Duration.ofSeconds(10));
 
+            // Assert
             assertEquals(0, early, "no probe is sent before the confirmation delay has passed since the stanza");
             assertEquals(1, h.probesTo(NORTH).size(), "one probe is sent once the confirmation delay has passed since the first stanza sent after the last answered probe: " + describe(h.sentTo(NORTH)));
             final IQ probe = h.probesTo(NORTH).get(0);
@@ -3225,6 +3446,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R54")
         public void testAnsweredProbeConfirmsTheLinkAsOfTheTimeTheProbeWasSent() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth();
             settle(NORTH);
             h.localSays(ada, "m1", "Hello");
@@ -3233,9 +3455,11 @@ public class FMUCHandlerTest
             final Instant sentAt = h.now();
             h.clock.advance(Duration.ofSeconds(3));
 
+            // Act
             h.answerProbe(probe);
             h.elapse(h.settings.get().probeTimeout().plusSeconds(5));
 
+            // Assert
             assertAll(
                 () -> assertTrue(Duration.between(h.handler.getOutboundFederation().getLastConfirmed(), sentAt).abs().compareTo(Duration.ofSeconds(1)) <= 0,
                     "the time last confirmed is the time the answered probe was sent (" + sentAt + "), not the time of its answer, but was " + h.handler.getOutboundFederation().getLastConfirmed()),
@@ -3246,6 +3470,7 @@ public class FMUCHandlerTest
         @EnumSource(value = PacketError.Condition.class, names = {"feature_not_implemented", "service_unavailable", "forbidden", "not_allowed"})
         @Tag("fmuc-R54")
         public void testProbeAnsweredWithAnOrdinaryErrorConfirmsTheLink(PacketError.Condition condition) {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth();
             settle(NORTH);
             final Instant confirmedBefore = h.handler.getOutboundFederation().getLastConfirmed();
@@ -3256,9 +3481,11 @@ public class FMUCHandlerTest
             answer.setType(IQ.Type.error);
             answer.setError(condition);
 
+            // Act
             h.handler.processProbeAnswer(answer);
             h.elapse(h.settings.get().probeTimeout().plusSeconds(5));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.FEDERATED, outboundPhase(), "an error answer such as " + condition + " shows that the peer's server received the probe: the federation stays Federated"),
                 () -> assertTrue(h.handler.getOutboundFederation().getLastConfirmed().isAfter(confirmedBefore), "an error answer such as " + condition + " confirms the link"));
@@ -3267,6 +3494,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R54")
         public void testAnswerWhoseIdMatchesNoPendingProbeIsIgnored() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth();
             settle(NORTH);
             final Instant confirmedBefore = h.handler.getOutboundFederation().getLastConfirmed();
@@ -3276,8 +3504,10 @@ public class FMUCHandlerTest
             final IQ unknown = IQ.createResultIQ(probe);
             unknown.setID("not-a-probe-of-this-room");
 
+            // Act
             h.handler.processProbeAnswer(unknown);
 
+            // Assert
             assertEquals(confirmedBefore, h.handler.getOutboundFederation().getLastConfirmed(), "an answer whose id matches no pending probe is ignored");
         }
 
@@ -3295,16 +3525,19 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R55")
         public void testProbeThatIsNotAnsweredInterruptsTheFederationOfAJoiningNode() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth();
             settle(NORTH);
             h.localSays(ada, "m1", "Hello");
             final IQ probe = h.elapseUntilProbe(NORTH, Duration.ofSeconds(30));
             assertNotNull(probe, "scenario: a probe must follow the message");
 
+            // Act
             h.elapse(h.settings.get().probeTimeout().minusSeconds(3));
             final Phase early = outboundPhase();
             h.elapse(Duration.ofSeconds(4));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.FEDERATED, early, "a probe has the whole probe timeout to be answered"),
                 () -> assertNotEquals(Phase.FEDERATED, outboundPhase(), "a probe that is not answered within the probe timeout is a failure: the joining node is no longer Federated"));
@@ -3371,14 +3604,17 @@ public class FMUCHandlerTest
         @EnumSource(value = PacketError.Condition.class, names = {"forbidden", "not_acceptable", "bad_request", "internal_server_error", "not_allowed"})
         @Tag("fmuc-R55")
         public void testAnyOtherErrorChangesNothing(PacketError.Condition condition) {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
             h.localSays(ada, "m1", "Hello");
             assertEquals(1, chatTo(NORTH).size(), "scenario: the message must be sent");
             final Message sent = chatTo(NORTH).get(0);
             h.forget();
 
+            // Act
             h.returnUndelivered(sent, condition);
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.FEDERATED, outboundPhase(), "an error with the condition " + condition + " is not a failure of the link: it is logged and changes nothing"),
                 () -> assertTrue(h.room.events.isEmpty(), "nothing changes in the room: " + h.room.events),
@@ -3388,17 +3624,20 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R56")
         public void testAfterAFailureAJoiningNodeSendsNothingMoreUntilItJoinsAgain() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
             h.localSays(ada, "m1", "Hello");
             h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
             h.forget();
 
+            // Act
             h.localSays(ada, "m2", "Said while the link is down");
             h.localUpdates(ada, "<show>away</show>");
             h.localJoins("Bea");
             final List<Packet> sentAtOnce = h.sentTo(NORTH);
             h.elapse(h.settings.get().retryInitial().plusSeconds(2));
 
+            // Assert
             assertAll(
                 () -> assertTrue(sentAtOnce.isEmpty(), "after a failure the node sends the peer nothing more for that federation, and no end notice because of the failure: " + describe(sentAtOnce)),
                 () -> assertEquals(1, h.joinRequestsTo(NORTH).size(), "a joining node joins again after the retry interval: " + describe(h.sentTo(NORTH))),
@@ -3409,16 +3648,19 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R56")
         public void testAfterAFailureAJoinedNodeSendsNothingAndWaitsToBeJoined() {
+            // Arrange
             final MUCOccupant ada = h.localJoins("Ada");
             h.acceptJoinFrom(WEST, "Cy");
             h.localSays(ada, "m1", "Hello");
             h.returnUndelivered(chatTo(WEST).get(0), PacketError.Condition.remote_server_timeout);
             h.forget();
 
+            // Act
             h.localSays(ada, "m2", "Said while the link is down");
             h.localUpdates(ada, "<show>away</show>");
             h.elapse(h.settings.get().linkTimeout().minusSeconds(5));
 
+            // Assert
             assertAll(
                 () -> assertTrue(h.sentTo(WEST).isEmpty(), "after a failure the joined node sends that node nothing more: no stanza, no probe, no end notice: " + describe(h.sentTo(WEST))),
                 () -> assertEquals(Phase.INTERRUPTED, inboundPhase(WEST), "the joined node waits to be joined"));
@@ -3427,14 +3669,17 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R56")
         public void testFailureOfOneLinkLeavesTheOtherFederationsWorking() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth();
             h.acceptJoinFrom(WEST, "Cy");
             h.localSays(ada, "m1", "Hello");
             h.returnUndelivered(chatTo(WEST).get(0), PacketError.Condition.remote_server_not_found);
             h.forget();
 
+            // Act
             h.localSays(ada, "m2", "Still heard in the north");
 
+            // Assert
             assertAll(
                 () -> assertEquals(List.of("Still heard in the north"), bodies(chatTo(NORTH)), "a failure interrupts one federation: the others go on: " + describe(h.sent())),
                 () -> assertTrue(h.sentTo(WEST).isEmpty(), "nothing is sent to the interrupted node"),
@@ -3445,14 +3690,17 @@ public class FMUCHandlerTest
         @Tag("fmuc-R48")
         @Tag("fmuc-needs-R56")
         public void testInterruptedNodeThatGoesOnSendingIsAnsweredWithAnEndNotice() {
+            // Arrange
             final MUCOccupant ada = h.localJoins("Ada");
             final String cy = h.acceptJoinFrom(WEST, "Cy");
             h.localSays(ada, "m1", "Hello");
             h.returnUndelivered(chatTo(WEST).get(0), PacketError.Condition.remote_server_not_found);
             h.forget();
 
+            // Act
             h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Can you hear me?", UUID.randomUUID().toString()));
 
+            // Assert
             assertAll(
                 () -> assertEquals(1, h.sentTo(WEST).size(), "a joined node answers anything but a join request from an interrupted node with an end notice, so that the node joins again: " + describe(h.sentTo(WEST))),
                 () -> assertTrue(isEndNotice(h.sentTo(WEST).get(0)), "the answer is an end notice: " + describe(h.sentTo(WEST))),
@@ -3465,6 +3713,7 @@ public class FMUCHandlerTest
         @Tag("fmuc-R15")
         @Tag("fmuc-needs-R56")
         public void testInterruptedNodeThatJoinsAgainIsFederatedAgainWithoutVisibleChange() {
+            // Arrange
             final MUCOccupant ada = h.localJoins("Ada");
             final String cy = h.acceptJoinFrom(WEST, "Cy");
             h.receive(h.peerPresence(WEST, "Dee", DEE, ""));
@@ -3472,10 +3721,12 @@ public class FMUCHandlerTest
             h.returnUndelivered(chatTo(WEST).get(0), PacketError.Condition.remote_server_not_found);
             h.forget();
 
+            // Act
             h.receive(h.joinRequest(WEST, "Cy", cy));
             h.receive(h.peerPresence(WEST, "Dee", DEE, ""));
             h.receive(h.peerMessage(WEST, "Cy", cy, "m-2", "Back again", UUID.randomUUID().toString()));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.FEDERATED, inboundPhase(WEST), "a join request with the marker from an interrupted node makes it federated again"),
                 () -> assertEquals(1, subjectsTo(WEST).size(), "the request is answered as a new join: " + describe(h.sentTo(WEST))),
@@ -3487,6 +3738,7 @@ public class FMUCHandlerTest
         @Tag("fmuc-R57")
         @Tag("fmuc-R61")
         public void testAfterAFailureTheOtherSidesOccupantsStayListedAndOccupantsSeeNoChange() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, "<status>Here</status>"));
             final String cy = h.acceptJoinFrom(WEST, "Cy");
             h.localSays(ada, "m1", "Hello");
@@ -3494,10 +3746,12 @@ public class FMUCHandlerTest
             final Message toWest = chatTo(WEST).get(0);
             h.forget();
 
+            // Act
             h.returnUndelivered(toNorth, PacketError.Condition.remote_server_not_found);
             h.returnUndelivered(toWest, PacketError.Condition.remote_server_not_found);
             h.elapse(h.settings.get().linkTimeout().minusSeconds(5));
 
+            // Assert
             assertAll(
                 () -> assertTrue(h.room.events.isEmpty(), "while a federation is interrupted, occupants see no change: nobody is removed or updated: " + h.room.events),
                 () -> assertEquals(List.of("Ben"), h.room.nicknamesThrough(NORTH), "on the joining side the occupants known through the peer stay in the room until the link timeout"),
@@ -3523,14 +3777,17 @@ public class FMUCHandlerTest
         @Tag("fmuc-needs-R55")
         @Tag("fmuc-needs-R56")
         public void testJoinAfterAFailureIsAppliedByDifference() {
+            // Arrange
             northFailedWithBenAndCyListed();
             h.elapse(h.settings.get().retryInitial().plusSeconds(2));
             assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the joining node must join again");
 
+            // Act
             h.receive(h.peerPresence(NORTH, "Ben", BEN, "<status>Here</status>"));
             h.receive(h.peerPresence(NORTH, "Dan", "dan@north.example/x", ""));
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.FEDERATED, outboundPhase(), "the join completes"),
                 () -> assertEquals(List.of("Dan"), nicknames(h.room.admitted), "an occupant in the answer who is not listed is admitted, and one who is already listed is not admitted again"),
@@ -3545,13 +3802,16 @@ public class FMUCHandlerTest
         @Tag("fmuc-needs-R55")
         @Tag("fmuc-needs-R56")
         public void testJoinAfterAFailureUpdatesAnOccupantWhosePresenceChanged() {
+            // Arrange
             northFailedWithBenAndCyListed();
             h.elapse(h.settings.get().retryInitial().plusSeconds(2));
 
+            // Act
             h.receive(h.peerPresence(NORTH, "Ben", BEN, "<status>Changed while the link was down</status>"));
             h.receive(h.peerPresence(NORTH, "Cy", CY, ""));
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             assertAll(
                 () -> assertEquals(List.of("Ben"), nicknames(h.room.updated), "an occupant in the answer who is already listed is updated when its presence changed, and only then"),
                 () -> assertEquals("Changed while the link was down", h.room.entry(h.room.occupant("Ben")).presence.getStatus(), "the occupant has the presence of the answer"),
@@ -3577,14 +3837,17 @@ public class FMUCHandlerTest
         @Tag("fmuc-R59")
         @Tag("fmuc-R61")
         public void testJoiningNodeRemovesThePeersOccupantsWithStatus333AtTheLinkTimeoutAndGoesOnRetrying() {
+            // Arrange
             northFailedWithBenAndCyListed();
 
+            // Act
             h.elapse(h.settings.get().linkTimeout().minusSeconds(3));
             final int removedEarly = h.room.removed.size();
             h.elapse(Duration.ofSeconds(6));
             final int requestsByTheTimeout = h.joinRequestsTo(NORTH).size();
             h.elapse(Duration.ofMinutes(3));
 
+            // Assert
             assertAll(
                 () -> assertEquals(0, removedEarly, "the peer's occupants stay listed until the link timeout has passed since the failure"),
                 () -> assertEquals(List.of("Ben", "Cy"), h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).sorted().collect(Collectors.toList()), "when the link timeout has passed without a join completing, the occupants known through the peer are removed"),
@@ -3597,6 +3860,7 @@ public class FMUCHandlerTest
         @Tag("fmuc-R59")
         @Tag("fmuc-R61")
         public void testJoinedNodeRemovesThePeersOccupantsWithStatus333AtTheLinkTimeoutAndForgetsTheFederation() {
+            // Arrange
             final MUCOccupant ada = h.localJoins("Ada");
             h.acceptJoinFrom(WEST, "Cy");
             h.receive(h.peerPresence(WEST, "Dee", DEE, ""));
@@ -3604,10 +3868,12 @@ public class FMUCHandlerTest
             h.returnUndelivered(chatTo(WEST).get(0), PacketError.Condition.remote_server_not_found);
             h.forget();
 
+            // Act
             h.elapse(h.settings.get().linkTimeout().minusSeconds(3));
             final int removedEarly = h.room.removed.size();
             h.elapse(Duration.ofSeconds(6));
 
+            // Assert
             assertAll(
                 () -> assertEquals(0, removedEarly, "the peer's occupants stay listed until the link timeout has passed since the failure"),
                 () -> assertEquals(List.of("Cy", "Dee"), h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).sorted().collect(Collectors.toList()), "when the link timeout has passed without the node joining again, its occupants are removed"),
@@ -3620,14 +3886,17 @@ public class FMUCHandlerTest
         @Tag("fmuc-R59")
         @Tag("fmuc-needs-R52")
         public void testJoiningNodeRemovesThePeersOccupantsAtTheLinkTimeoutAfterAnEndNotice() {
+            // Arrange
             h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
             h.receive(endNotice(NORTH, "<left/><stop/>"));
             h.forget();
 
+            // Act
             h.elapse(h.settings.get().linkTimeout().minusSeconds(3));
             final int removedEarly = h.room.removed.size();
             h.elapse(Duration.ofSeconds(6));
 
+            // Assert
             assertAll(
                 () -> assertEquals(0, removedEarly, "after an end notice the sender's occupants stay listed until the link timeout has passed"),
                 () -> assertEquals(List.of("Ben"), h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).collect(Collectors.toList()), "when the link timeout has passed since the end notice without a join completing, they are removed"),
@@ -3666,9 +3935,11 @@ public class FMUCHandlerTest
         @Tag("fmuc-R58")
         @Tag("fmuc-R67")
         public void testQuietFederationStandsForAsLongAsItsProbesAreAnswered() {
+            // Arrange
             h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
             int answered = 0;
 
+            // Act
             for (int minute = 0; minute < 30; minute++) {
                 h.elapse(Duration.ofMinutes(1));
                 for (final IQ probe : h.probesTo(NORTH)) {
@@ -3678,6 +3949,7 @@ public class FMUCHandlerTest
                 h.outbox.sent.removeIf(FMUCTestHarness::isProbe);
             }
 
+            // Assert
             final int probes = answered;
             assertAll(
                 () -> assertEquals(Phase.FEDERATED, outboundPhase(), "a federation on which nothing is said stands for as long as its probes are answered"),
@@ -3777,6 +4049,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R66")
         public void testStanzasThatTheServerToServerLayerSendsAgainAreAbsorbed() {
+            // Arrange
             final String cy = h.acceptJoinFrom(WEST, "Cy");
             h.receive(h.peerPresence(WEST, "Mo", "mo@west.example/desk", "", "moderator", "admin"));
             h.forget();
@@ -3786,16 +4059,19 @@ public class FMUCHandlerTest
             final String subject = h.peerSubject(WEST, "Mo", "mo@west.example/desk", "Set once", h.now());
             final String leave = h.peerLeave(WEST, "Dee", DEE);
 
+            // Act
             for (final String stanza : List.of(presence, presence, update, update, message, message, subject, subject, leave, leave)) {
                 h.receive(stanza);
             }
 
+            // Assert
             assertEquals(List.of("admit Dee", "update Cy", "deliver Said once", "subject Set once", "remove Dee"), h.room.events, "a stanza that arrives twice, as Stream Management may send it again after a connection breaks, has the effect of arriving once");
         }
 
         @Test
         @Tag("fmuc-R78")
         public void testItemNotFoundInAnswerToAProbeIsAnEndNoticeForAJoiningNode() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
             settle(NORTH);
             h.localSays(ada, "m1", "Hello");
@@ -3806,10 +4082,12 @@ public class FMUCHandlerTest
             answer.setError(PacketError.Condition.item_not_found);
             h.forget();
 
+            // Act
             h.handler.processProbeAnswer(answer);
             final Phase afterAnswer = outboundPhase();
             h.elapse(h.settings.get().retryInitial().plusSeconds(2));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.WAITING, afterAnswer, "'item-not-found' in answer to a probe means that the joined room no longer exists: a node treats it as an end notice"),
                 () -> assertEquals(1, h.joinRequestsTo(NORTH).size(), "the joining node, which still has an occupant, joins again: " + describe(h.sentTo(NORTH))));
@@ -3818,6 +4096,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R78")
         public void testItemNotFoundInAnswerToAProbeIsAnEndNoticeForAJoinedNode() {
+            // Arrange
             final MUCOccupant ada = h.localJoins("Ada");
             h.acceptJoinFrom(WEST, "Cy");
             settle(WEST);
@@ -3829,8 +4108,10 @@ public class FMUCHandlerTest
             answer.setError(PacketError.Condition.item_not_found);
             h.forget();
 
+            // Act
             h.handler.processProbeAnswer(answer);
 
+            // Assert
             assertAll(
                 () -> assertEquals(List.of("Cy"), h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).collect(Collectors.toList()), "a joined node that is told the joining room no longer exists removes its occupants, as for an end notice"),
                 () -> assertEquals(Phase.NOT_FEDERATED, inboundPhase(WEST), "and forgets the federation"),
@@ -3863,6 +4144,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R62")
         public void testJoiningAgainAsksForHistorySinceTheLatestTimestampReceivedLessOneMinute() {
+            // Arrange
             h.room.occupantsCanChangeSubject = true;
             h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
             h.clock.advance(Duration.ofSeconds(100));
@@ -3874,10 +4156,12 @@ public class FMUCHandlerTest
             h.receive(h.peerSubject(NORTH, "Ben", BEN, "A later subject", h.now()));
             h.clock.advance(Duration.ofSeconds(100));
 
+            // Act
             h.receive(endNotice(NORTH, "<left/><stop/>"));
             h.forget();
             h.elapse(h.settings.get().retryInitial().plusSeconds(2));
 
+            // Assert
             assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the joining node must join again: " + describe(h.sentTo(NORTH)));
             final Element history = historyOf(h.joinRequestsTo(NORTH).get(0));
             assertNotNull(history, "a join after a federation ended carries a 'history' element with 'since'");
@@ -3887,6 +4171,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R62")
         public void testJoiningAgainOmitsSinceWhenThePeerSentNoTimestamps() {
+            // Arrange
             h.room.outboundPeer = NORTH;
             h.localJoins("Ada");
             h.receive("<presence from='" + NORTH + "/Ben' to='" + ROOM + "'><fmuc xmlns='" + FMUC_NS + "' from='" + BEN + "'/>" + FMUCTestHarness.item("participant", "none", BEN) + "</presence>");
@@ -3894,10 +4179,12 @@ public class FMUCHandlerTest
             assertEquals(Phase.FEDERATED, outboundPhase(), "scenario: the join with a peer that sends no timestamps must complete");
             h.receive("<message type='groupchat' from='" + NORTH + "/Ben' to='" + ROOM + "' id='m-1'><body>one</body><fmuc xmlns='" + FMUC_NS + "' from='" + BEN + "'/></message>");
 
+            // Act
             h.receive(endNotice(NORTH, "<left/>"));
             h.forget();
             h.elapse(h.settings.get().retryInitial().plusSeconds(2));
 
+            // Assert
             assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the joining node must join again: " + describe(h.sentTo(NORTH)));
             assertNull(historyOf(h.joinRequestsTo(NORTH).get(0)), "with no timestamp received from the peer the 'history' element is omitted, and the peer sends the history it holds");
         }
@@ -3905,6 +4192,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R63")
         public void testJoiningNodeSendsBackWhatThePeerMissed() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
             h.clock.advance(Duration.ofSeconds(10));
             h.localSays(ada, "m1", "confirmed before the failure");
@@ -3924,12 +4212,14 @@ public class FMUCHandlerTest
             h.localSays(ada, "m3", "said while the link was down");
             h.forget();
 
+            // Act
             h.elapse(h.settings.get().retryInitial().plusSeconds(2));
             assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the joining node must join again");
             h.forget();
             h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             final List<Message> sentBack = chatTo(NORTH);
             assertEquals(List.of("sent but never confirmed", "said while the link was down"), bodies(sentBack),
                 "after a join completes, the joining node sends the peer each message in its history that did not come from the peer and that it accepted after the time it last had confirmation: " + describe(h.sentTo(NORTH)));
@@ -3945,6 +4235,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R63")
         public void testAfterItsFirstJoinTheJoiningNodeSendsWhatWasSaidSinceItsFirstAttempt() {
+            // Arrange
             h.room.outboundPeer = NORTH;
             h.room.store(FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Zoe' id='old-1'><body>said yesterday</body></message>"));
             h.clock.advance(Duration.ofSeconds(60));
@@ -3953,8 +4244,10 @@ public class FMUCHandlerTest
             h.localSays(ada, "m0", "said while the join was in progress");
             h.forget();
 
+            // Act
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             assertEquals(List.of("said while the join was in progress"), bodies(chatTo(NORTH)), "a node that never had confirmation from the peer sends what its room accepted after its first attempt to join, and nothing older: " + describe(h.sentTo(NORTH)));
             assertNotNull(chatTo(NORTH).get(0).getChildElement("delay", DELAY_NS), "it is sent with its original time as a delayed-delivery element");
         }
@@ -3963,14 +4256,17 @@ public class FMUCHandlerTest
         @Tag("fmuc-R12")
         @Tag("fmuc-needs-R63")
         public void testMessagesThePeerMissedFollowThePresencesOfTheCatchUp() {
+            // Arrange
             h.room.outboundPeer = NORTH;
             final MUCOccupant ada = h.localJoins("Ada");
             h.localJoins("Bea");
             h.localSays(ada, "m0", "said while the join was in progress");
             h.forget();
 
+            // Act
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             final List<Packet> sent = h.stanzasTo(NORTH);
             assertEquals(2, sent.size(), "straight after the join: the presence of the other contributed occupant, then the message the peer missed: " + describe(sent));
             assertAll(
@@ -3981,15 +4277,18 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R64")
         public void testAfterARestartARoomJoinsWithTheMarkerAndWithoutSince() {
+            // Arrange
             h.room.outboundPeer = NORTH;
             h.room.store(FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ben' id='m-71'><body>stored before the restart</body></message>"));
             h.room.subject = FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ben'><subject>Stored before the restart</subject></message>");
             h.room.subjectTime = START.minusSeconds(86400);
 
+            // Act
             h.elapse(Duration.ofMinutes(2));
             final int sentWhileEmpty = h.sent().size();
             h.localJoins("Ada");
 
+            // Assert
             assertEquals(0, sentWhileEmpty, "after a restart a room with an outbound peer sends nothing until its first user returns");
             assertEquals(1, h.joinRequestsTo(NORTH).size(), "it joins when its first user returns: " + describe(h.sent()));
             assertAll(
@@ -4000,13 +4299,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R64")
         public void testAfterARestartAJoinedRoomWaitsToBeJoinedAndTellsANodeThatStillSendsToIt() {
+            // Arrange
             h.room.permittedNodes.add(WEST);
             h.addLocalOccupant("Ada", "");
 
+            // Act
             h.elapse(Duration.ofMinutes(10));
             final int sentWhileWaiting = h.sent().size();
             h.receive(h.peerMessage(WEST, "Cy", "cy@west.example/phone", "m-1", "Are you still there?", UUID.randomUUID().toString()));
 
+            // Assert
             assertAll(
                 () -> assertEquals(0, sentWhileWaiting, "after a restart a room that is joined waits to be joined: it sends nothing"),
                 () -> assertEquals(1, h.endNoticesTo(WEST).size(), "the server that stayed up finds out through an end notice sent in answer to what it sends: " + describe(h.sent())),
@@ -4016,6 +4318,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R65")
         public void testFailureAndAJoinWithinTheLinkTimeoutRecoverBothDirectionsWithoutVisibleChange() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, "<status>Here</status>"));
             h.clock.advance(Duration.ofSeconds(30));
             h.localSays(ada, "m1", "lost on the way");
@@ -4024,12 +4327,14 @@ public class FMUCHandlerTest
             h.forget();
             final Instant saidInTheNorth = h.now().plusSeconds(2);
 
+            // Act
             h.elapse(h.settings.get().retryInitial().plusSeconds(2));
             h.forget();
             h.receive(h.peerPresence(NORTH, "Ben", BEN, "<status>Here</status>"));
             h.receive(h.peerHistory(NORTH, "Ben", BEN, "b1", "said in the north during the outage", UUID.randomUUID().toString(), saidInTheNorth));
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.FEDERATED, outboundPhase(), "the federation is re-established by the join"),
                 () -> assertTrue(h.room.admitted.isEmpty() && h.room.removed.isEmpty() && h.room.updated.isEmpty(), "presence is brought up to date by difference: occupants see no change: " + h.room.events),
@@ -4057,11 +4362,14 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R24")
         public void testOccupantWhoseNicknameIsHeldByADifferentUserIsRefusedWithAConflict() {
+            // Arrange
             final MUCOccupant ada = h.localJoins("Ada");
             h.acceptJoinFrom(WEST, "Cy");
 
+            // Act
             h.receive(h.peerPresence(WEST, "Ada", OTHER_ADA, "<status>Also Ada</status>"));
 
+            // Assert
             assertEquals(1, h.sentTo(WEST).size(), "the presence of an occupant whose nickname is held in the room by a different user is returned to the announcing node: " + describe(h.sentTo(WEST)));
             final Packet returned = h.sentTo(WEST).get(0);
             assertAll(
@@ -4092,16 +4400,19 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R24")
         public void testStanzasOfARefusedAuthorAreRefusedUntilItIsAnnouncedUnderAFreeNickname() {
+            // Arrange
             h.localJoins("Ada");
             h.acceptJoinFrom(WEST, "Cy");
             h.receive(h.peerPresence(WEST, "Ada", OTHER_ADA, ""));
             h.forget();
 
+            // Act
             h.receive(h.peerMessage(WEST, "Ada", OTHER_ADA, "m-1", "said while refused", UUID.randomUUID().toString()));
             final int givenWhileRefused = h.room.given.size();
             h.receive(h.peerPresence(WEST, "Ada2", OTHER_ADA, ""));
             h.receive(h.peerMessage(WEST, "Ada2", OTHER_ADA, "m-2", "said under a free nickname", UUID.randomUUID().toString()));
 
+            // Assert
             assertAll(
                 () -> assertEquals(0, givenWhileRefused, "stanzas from an author who was refused for its nickname are refused"),
                 () -> assertEquals(List.of("Ada2"), nicknames(h.room.admitted), "the author is admitted once its node announces it under a nickname that is free"),
@@ -4111,13 +4422,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R25")
         public void testNodeRemovesItsOwnOccupantWhoseNicknameAnotherNodeRefusedAndAnnouncesTheLeave() {
+            // Arrange
             h.federateWithNorth();
             h.acceptJoinFrom(WEST, "Cy");
             final MUCOccupant bea = h.localJoins("Bea");
             h.forget();
 
+            // Act
             h.receive(collisionFor(NORTH, "Bea", localUser("Bea").toString()));
 
+            // Assert
             assertAll(
                 () -> assertEquals(List.of(bea), h.room.removedForConflict, "a node that receives a collision for one of its own local occupants removes that occupant with the 'conflict' error that is used for a taken nickname"),
                 () -> assertEquals(1, h.presencesTo(WEST).stream().filter(presence -> presence.getType() == Presence.Type.unavailable && "Bea".equals(nicknameOf(presence))).count(), "it announces the leave to the other federated nodes: " + describe(h.sentTo(WEST))),
@@ -4140,11 +4454,14 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R80")
         public void testJoinedNodeAnswersAJoinWhoseOccupantCollidesAndReturnsTheCollisionAfterTheSubject() {
+            // Arrange
             h.localJoins("Ada", "<status>The first Ada</status>");
             h.room.permittedNodes.add(WEST);
 
+            // Act
             h.receive(h.joinRequest(WEST, "Ada", OTHER_ADA));
 
+            // Assert
             final List<Packet> sent = h.stanzasTo(WEST);
             assertEquals(3, sent.size(), "the joined node still answers the join (its occupant, the subject) and then returns the collision: " + describe(sent));
             assertAll(
@@ -4189,13 +4506,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R80")
         public void testCollisionDuringAJoinMakesTheJoiningNodeAskAgainForAnotherOccupantAtOnce() {
+            // Arrange
             h.room.outboundPeer = NORTH;
             final MUCOccupant ada = h.localJoins("Ada");
             h.localJoins("Bea");
             h.forget();
 
+            // Act
             h.receive(collisionFor(NORTH, "Ada", localUser("Ada").toString()));
 
+            // Assert
             assertAll(
                 () -> assertEquals(List.of(ada), h.room.removedForConflict, "a 'conflict' for the request's occupant that arrives while the join is in progress removes that occupant"),
                 () -> assertEquals(1, h.joinRequestsTo(NORTH).size(), "a new request for another contributed occupant is sent at once: " + describe(h.sentTo(NORTH))),
@@ -4206,13 +4526,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R80")
         public void testCollisionDuringAJoinLeavesTheRoomNotFederatedWhenItHasNoOtherOccupant() {
+            // Arrange
             h.room.outboundPeer = NORTH;
             final MUCOccupant ada = h.localJoins("Ada");
             h.forget();
 
+            // Act
             h.receive(collisionFor(NORTH, "Ada", localUser("Ada").toString()));
             h.elapse(Duration.ofMinutes(5));
 
+            // Assert
             assertAll(
                 () -> assertEquals(List.of(ada), h.room.removedForConflict, "the colliding occupant is removed"),
                 () -> assertEquals(Phase.NOT_FEDERATED, outboundPhase(), "with no contributed occupant left the room is not federated"),
@@ -4230,13 +4553,16 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R71")
         public void testOutboundFederationShowsItsStateItsCauseAndItsNextAttempt() {
+            // Arrange
             h.room.outboundPeer = NORTH;
             h.localJoins("Ada");
             final Phase whileJoining = outboundPhase();
             h.clock.advance(Duration.ofSeconds(3));
 
+            // Act
             h.receive(refusal(NORTH, "This room does not permit harbour to join it."));
 
+            // Assert
             final FMUCFederation federation = h.handler.getOutboundFederation();
             assertAll(
                 () -> assertEquals(Phase.JOINING, whileJoining, "the state of the outbound federation is shown while a join is in progress"),
@@ -4251,12 +4577,15 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R71")
         public void testEachJoiningNodeShowsItsStateAndWhenAnythingWasLastReceived() {
+            // Arrange
             final String cy = h.acceptJoinFrom(WEST, "Cy");
             h.acceptJoinFrom(EAST, "Eve");
             h.clock.advance(Duration.ofSeconds(42));
 
+            // Act
             h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello", UUID.randomUUID().toString()));
 
+            // Assert
             assertAll(
                 () -> assertEquals(2, h.handler.getInboundFederations().size(), "each joining node is shown"),
                 () -> assertEquals(Phase.FEDERATED, inboundPhase(WEST), "the state of each joining node is shown"),
@@ -4297,9 +4626,11 @@ public class FMUCHandlerTest
         @Tag("fmuc-R73")
         @Tag("fmuc-hold-and-repeat")
         public void testStanzasAreHeldUntilAProbeSentAfterThemIsAnswered() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth();
             settle(NORTH);
 
+            // Act
             h.localSays(ada, "m1", "one");
             h.localSays(ada, "m2", "two");
             final int heldAfterSending = h.handler.getOutboundFederation().getHeldCount();
@@ -4307,6 +4638,7 @@ public class FMUCHandlerTest
             assertNotNull(probe, "scenario: a probe must follow the messages");
             h.answerProbe(probe);
 
+            // Assert
             assertAll(
                 () -> assertEquals(List.of("one", "two"), bodies(chatTo(NORTH)), "with the layer on, stanzas are still sent at once"),
                 () -> assertEquals(2, heldAfterSending, "each side keeps a copy of every FMUC stanza it sends to the peer"),
@@ -4317,16 +4649,19 @@ public class FMUCHandlerTest
         @Tag("fmuc-R74")
         @Tag("fmuc-hold-and-repeat")
         public void testFailureDoesNotInterruptTheFederationAndOccupantsSeeNoChange() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
             settle(NORTH);
             h.localSays(ada, "m1", "one");
             final Message sent = chatTo(NORTH).get(0);
             h.forget();
 
+            // Act
             h.returnUndelivered(sent, PacketError.Condition.remote_server_timeout);
             h.localSays(ada, "m2", "two");
             final List<Packet> sentWhileUnconfirmed = h.stanzasTo(NORTH);
 
+            // Assert
             assertAll(
                 () -> assertEquals(Phase.FEDERATED, outboundPhase(), "with the layer on, a failure does not interrupt the federation at once"),
                 () -> assertEquals(FMUCFederation.Link.UNCONFIRMED, h.handler.getOutboundFederation().getLink(), "the link becomes Unconfirmed"),
@@ -4339,6 +4674,7 @@ public class FMUCHandlerTest
         @Tag("fmuc-R75")
         @Tag("fmuc-hold-and-repeat")
         public void testAnsweredProbeRepeatsTheHeldStanzasInOrderWithoutAJoin() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
             settle(NORTH);
             final String firstIdentity = UUID.randomUUID().toString();
@@ -4348,11 +4684,13 @@ public class FMUCHandlerTest
             h.localUpdates(ada, "<show>away</show>");
             h.forget();
 
+            // Act
             final IQ probe = h.elapseUntilProbe(NORTH, h.settings.get().retryInitial().plusSeconds(3));
             assertNotNull(probe, "scenario: an Unconfirmed link must be probed after the initial retry interval");
             h.forget();
             h.answerProbe(probe);
 
+            // Assert
             final List<Packet> repeated = h.stanzasTo(NORTH);
             assertEquals(3, repeated.size(), "when a probe is answered while the link is Unconfirmed, the node sends every held stanza again: " + describe(repeated));
             assertAll(
@@ -4369,17 +4707,20 @@ public class FMUCHandlerTest
         @Tag("fmuc-R74")
         @Tag("fmuc-hold-and-repeat")
         public void testLinkStillUnconfirmedAtTheLinkTimeoutFallsBackToLossAndAJoin() {
+            // Arrange
             final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
             settle(NORTH);
             h.localSays(ada, "m1", "one");
             h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_timeout);
             h.forget();
 
+            // Act
             h.elapse(h.settings.get().linkTimeout().minusSeconds(3));
             final int removedEarly = h.room.removed.size();
             final int requestsEarly = h.joinRequestsTo(NORTH).size();
             h.elapse(h.settings.get().retryMax().plusSeconds(10));
 
+            // Assert
             assertAll(
                 () -> assertEquals(0, removedEarly, "while the link is Unconfirmed the peer's occupants stay listed"),
                 () -> assertEquals(0, requestsEarly, "while the link is Unconfirmed no join is attempted"),

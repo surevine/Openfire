@@ -121,10 +121,12 @@ public class FMUCDisabledTest
     @EnumSource(Off.class)
     @Tag("fmuc-R1")
     public void testLocalTrafficSendsNothing(Off off) {
+        // Arrange
         final FMUCTestHarness h = harness(off);
         final MUCOccupant ada = h.localJoins("Ada");
         final MUCOccupant bea = h.localJoins("Bea");
 
+        // Act
         h.localSays(ada, "m1", "Hello");
         h.localUpdates(ada, "<show>away</show>");
         h.localSetsSubject(ada, "A subject");
@@ -132,6 +134,7 @@ public class FMUCDisabledTest
         h.localWhispers(ada, bea, "A word in private");
         h.localLeaves(bea);
 
+        // Assert
         assertNoFederationAndNothingSent(h, "local users talk, change presence, subject and nickname, and leave");
     }
 
@@ -164,9 +167,11 @@ public class FMUCDisabledTest
     @EnumSource(Off.class)
     @Tag("fmuc-R1")
     public void testEveryOtherPresenceAndMessageWithAnFmucElementIsIgnored(Off off) {
+        // Arrange
         final FMUCTestHarness h = harness(off);
         h.addLocalOccupant("Ada", "");
 
+        // Act
         h.receive(h.peerPresence(WEST, "Cy", CY, "<show>away</show>"));
         h.receive(h.peerLeave(WEST, "Cy", CY));
         h.receive(h.peerMessage(WEST, "Cy", CY, "m-1", "Hello", UUID.randomUUID().toString()));
@@ -181,6 +186,7 @@ public class FMUCDisabledTest
         h.receive("<presence type='error' from='" + NORTH + "/Ada' to='" + ROOM + "'><fmuc xmlns='" + FMUC_NS + "' from='" + FMUCTestHarness.localUser("Ada") + "'/>"
             + "<error type='cancel'><conflict xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></presence>");
 
+        // Assert
         assertAll(
             () -> assertNoFederationAndNothingSent(h, "a room sends presences, messages, end notices, a refusal and a collision"),
             () -> assertEquals(1, h.room.getOccupants().size(), "the room's own user stays, and nobody is added"));
@@ -190,10 +196,13 @@ public class FMUCDisabledTest
     @EnumSource(Off.class)
     @Tag("fmuc-R1")
     public void testIqRequestWithAnFmucElementIsAnsweredWithServiceUnavailable(Off off) {
+        // Arrange
         final FMUCTestHarness h = harness(off);
 
+        // Act
         h.receive("<iq type='get' id='iq-1' from='" + WEST + "/Cy' to='" + ROOM + "/Ada'><vCard xmlns='vcard-temp'/><fmuc xmlns='" + FMUC_NS + "' from='" + CY + "'/></iq>");
 
+        // Assert
         assertEquals(1, h.sent().size(), "with FMUC off an IQ request that carries an 'fmuc' element is answered, once: " + describe(h.sent()));
         final Packet answer = h.sent().get(0);
         assertAll(
@@ -221,9 +230,11 @@ public class FMUCDisabledTest
     @EnumSource(Off.class)
     @Tag("fmuc-R1")
     public void testErrorsProbesAndProbeAnswersAreIgnored(Off off) {
+        // Arrange
         final FMUCTestHarness h = harness(off);
         h.addLocalOccupant("Ada", "");
 
+        // Act
         h.receiveError("<message type='error' id='m-1' from='" + NORTH + "' to='" + ROOM + "/Ada'><body>Hello</body><error type='cancel'><remote-server-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></message>");
         h.receiveError("<presence type='error' from='" + WEST + "' to='" + ROOM + "/Ada'><error type='cancel'><service-unavailable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></presence>");
         h.handler.processProbeAnswer(FMUCTestHarness.iq("<iq type='result' id='fmuc-probe-41' from='" + NORTH + "' to='" + ROOM + "'/>"));
@@ -231,6 +242,7 @@ public class FMUCDisabledTest
         h.handler.probeReceived(WEST);
         h.handler.probeReceived(NORTH);
 
+        // Assert
         assertNoFederationAndNothingSent(h, "errors, probe answers and probes arrive");
     }
 
@@ -238,9 +250,11 @@ public class FMUCDisabledTest
     @EnumSource(Off.class)
     @Tag("fmuc-R1")
     public void testAdministrativeEntryPointsSendNothing(Off off) {
+        // Arrange
         final FMUCTestHarness h = harness(off);
         h.addLocalOccupant("Ada", "");
 
+        // Act
         h.handler.applyConfigurationChanges();
         h.handler.startOutbound();
         h.handler.stopOutbound();
@@ -249,6 +263,7 @@ public class FMUCDisabledTest
         h.handler.abortOutboundJoinProgress();
         h.handler.stop();
 
+        // Assert
         assertNoFederationAndNothingSent(h, "the configuration is applied and federations are started and stopped");
     }
 
@@ -256,6 +271,7 @@ public class FMUCDisabledTest
     @EnumSource(Off.class)
     @Tag("fmuc-R1")
     public void testSwitchingOffAFederatedRoomLeavesNoStateAndNoTimer(Off off) {
+        // Arrange
         FMUCTestHarness.setFmucEnabledForServer(true);
         final FMUCTestHarness h = new FMUCTestHarness();
         h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
@@ -268,10 +284,12 @@ public class FMUCDisabledTest
         h.handler.applyConfigurationChanges();
         h.forget();
 
+        // Act
         h.elapse(Duration.ofMinutes(30));
         h.receive(h.peerMessage(WEST, "Cy", CY, "m-1", "Still there?", UUID.randomUUID().toString()));
         h.receive(h.peerMessage(NORTH, "Ben", BEN, "m-2", "Still there?", UUID.randomUUID().toString()));
 
+        // Assert
         assertNoFederationAndNothingSent(h, "FMUC is switched off for a room that was federated, and time passes");
     }
 }

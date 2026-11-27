@@ -101,8 +101,10 @@ public class FMUCStanzasTest
     @Test
     @Tag("fmuc-R7")
     public void testJoinRequestCarriesTheMucElementTheItemAndTheMarker() {
+        // Act
         final Presence request = buildJoinRequest(null, true);
 
+        // Assert
         final Element fmuc = fmuc(request);
         final Element item = item(request);
         assertAll(
@@ -230,10 +232,13 @@ public class FMUCStanzasTest
     @Test
     @Tag("fmuc-R26")
     public void testEnrichedMessageNamesItsAuthorAndTheTimeItWasAccepted() {
+        // Arrange
         final Message original = message("<message from='harbour@talk.south.example/Ada' to='orchard@rooms.north.example' type='groupchat' id='m-9'><body>Hello from the south site</body></message>");
 
+        // Act
         final Message enriched = FMUCStanzas.enrich(original, ADA, NOW, null);
 
+        // Assert
         final String stamp = fmucAttribute(enriched, "sync_stamp");
         assertAll(
             () -> assertEquals(1, fmucs(enriched).size(), "an enriched stanza must carry exactly one 'fmuc' element"),
@@ -323,8 +328,10 @@ public class FMUCStanzasTest
     @Test
     @Tag("fmuc-R54")
     public void testProbeIsAPingBetweenBareAddressesWithoutFmucElement() {
+        // Act
         final IQ probe = FMUCStanzas.probe(HARBOUR, ORCHARD, "fmuc-probe-41");
 
+        // Assert
         assertAll(
             () -> assertEquals(IQ.Type.get, probe.getType(), "a probe must be an IQ request"),
             () -> assertEquals(HARBOUR, probe.getFrom(), "a probe must come from the bare address of the room"),
@@ -339,12 +346,15 @@ public class FMUCStanzasTest
     @Test
     @Tag("fmuc-R24")
     public void testCollisionIsAPresenceErrorWithConflictThatKeepsTheFmucElement() {
+        // Arrange
         final Presence refused = presence("<presence from='orchard@rooms.north.example/Cy' to='harbour@talk.south.example'><show>away</show>"
             + "<fmuc xmlns='" + FMUC_NS + "' from='cy@north.example/phone' sync_stamp='2026-11-28T10:20:00.000Z'/>"
             + "<x xmlns='" + MUC_USER_NS + "'><item affiliation='none' role='participant' jid='cy@north.example/phone'/></x></presence>");
 
+        // Act
         final Presence collision = FMUCStanzas.collision(refused, new JID("harbour@talk.south.example/Cy"), ORCHARD);
 
+        // Assert
         assertAll(
             () -> assertEquals(Presence.Type.error, collision.getType(), "a collision must be returned as a presence error"),
             () -> assertEquals(new JID("harbour@talk.south.example/Cy"), collision.getFrom(), "a collision must come from the refused nickname in the local room"),
@@ -532,10 +542,12 @@ public class FMUCStanzasTest
     @Test
     @Tag("fmuc-R18")
     public void testParsesAnAvailablePresenceOfAnOccupant() {
+        // Act
         final FMUCStanzas.Parsed parsed = parse("<presence from='orchard@rooms.north.example/Ben' to='harbour@talk.south.example'><status>In a meeting</status>"
             + "<fmuc xmlns='" + FMUC_NS + "' from='ben@north.example/desk' sync_stamp='2026-11-28T10:15:30.410Z'/>"
             + "<x xmlns='" + MUC_USER_NS + "'><item affiliation='owner' role='moderator' jid='ben@north.example/desk'/></x></presence>");
 
+        // Assert
         assertAll(
             () -> assertEquals(FMUCStanzas.Kind.PRESENCE_AVAILABLE, parsed.kind(), "an available presence without the 'muc' element must be read as an occupant's presence"),
             () -> assertEquals(ORCHARD, parsed.peer(), "the peer must be the bare address of the room that sent the stanza"),
@@ -585,10 +597,12 @@ public class FMUCStanzasTest
     @Test
     @Tag("fmuc-R27")
     public void testParsesALiveMessage() {
+        // Act
         final FMUCStanzas.Parsed parsed = parse("<message from='harbour@talk.south.example/Ada' to='orchard@rooms.north.example' type='groupchat' id='m-9'>"
             + "<body>Hello from the south site</body><stanza-id xmlns='urn:xmpp:sid:0' by='harbour@talk.south.example' id='a2e7c5d0-8f31-4b6e-b2a4-7c9d1e0f3a58'/>"
             + "<fmuc xmlns='" + FMUC_NS + "' from='ada@south.example/laptop' sync_stamp='2026-11-28T10:22:05.300Z' origin_id='a2e7c5d0-8f31-4b6e-b2a4-7c9d1e0f3a58'/></message>");
 
+        // Assert
         assertAll(
             () -> assertEquals(FMUCStanzas.Kind.MESSAGE, parsed.kind(), "a groupchat message with a body must be read as a message"),
             () -> assertEquals(HARBOUR, parsed.peer(), "the peer must be the bare address of the room that sent the stanza"),
@@ -897,6 +911,7 @@ public class FMUCStanzasTest
     @Test
     @Tag("fmuc-R43")
     public void testParsingNeverThrowsAndNeverReturnsNull() {
+        // Act
         final List<String> odd = List.of(
             "<message/>",
             "<presence/>",
@@ -906,6 +921,7 @@ public class FMUCStanzasTest
             "<message from='orchard@rooms.north.example/Ben' to='harbour@talk.south.example' type='groupchat'><body/><subject/><fmuc xmlns='" + FMUC_NS + "' from='ben@north.example/desk' sync_stamp='' origin_id=''/></message>",
             "<presence from='orchard@rooms.north.example/Ben' to='harbour@talk.south.example'><fmuc xmlns='" + FMUC_NS + "' from='ben@north.example/desk'><reject/><left/><stop/></fmuc><x xmlns='" + MUC_USER_NS + "'/></presence>");
 
+        // Assert
         for (final String xml : odd) {
             final FMUCStanzas.Parsed parsed = parse(xml);
             assertNotNull(parsed, "parsing must return a result for every stanza: " + xml);

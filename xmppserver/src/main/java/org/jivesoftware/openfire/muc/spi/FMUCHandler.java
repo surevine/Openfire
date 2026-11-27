@@ -354,7 +354,7 @@ public class FMUCHandler
                 {
                     Log.trace("(room: '{}'): Informing joining node '{}' that it is leaving the FMUC node set.", room.getJID(), inboundJoin.getPeer());
                     final Presence left = FMUCStanzas.left(room.getJID(), inboundJoin.getPeer(), false);
-                    XMPPServer.getInstance().getPacketRouter().route(left);
+                    outbox.send(left);
                 }
                 catch ( Exception e )
                 {
@@ -450,7 +450,7 @@ public class FMUCHandler
 
                     final Presence enriched = FMUCStanzas.generateLeaveStanza(occupantToLeave, peer);
 
-                    XMPPServer.getInstance().getPacketRouter().route(enriched);
+                    outbox.send(enriched);
                 } catch ( Exception e ) {
                     Log.warn("(room: '{}'): An exception occurred while informing joined node '{}' that occupant '{}' left the MUC.", room.getJID(), peer, occupantToLeave.getUserAddress(), e);
                 }
@@ -676,7 +676,7 @@ public class FMUCHandler
         outboundJoinProgress = new OutboundJoinProgress(outboundJoinConfiguration.getPeer(), result );
 
         Log.trace( "(room: '{}'): Sending FMUC join request: {}", room.getJID(), joinStanza.toXML() );
-        XMPPServer.getInstance().getPacketRouter().route(joinStanza);
+        outbox.send(joinStanza);
 
         return result;
     }
@@ -743,7 +743,7 @@ public class FMUCHandler
         }
 
         // Send the outbound stanza.
-        XMPPServer.getInstance().getPacketRouter().route( enriched );
+        outbox.send( enriched );
     }
 
     /**
@@ -778,7 +778,7 @@ public class FMUCHandler
             final Packet enriched = enrichWithFMUCElement( stanza, sender );
             enriched.setFrom( sender.getOccupantJID() );
             enriched.setTo( inboundJoin.getPeer() );
-            XMPPServer.getInstance().getPacketRouter().route( enriched );
+            outbox.send( enriched );
         }
         return CompletableFuture.completedFuture(null);
     }
@@ -845,7 +845,7 @@ public class FMUCHandler
             Log.debug( "(room: '{}'): FMUC disabled, skipping processing of stanza: {}", room.getJID(), stanza.toXML() );
             if ( stanza instanceof IQ && ((IQ) stanza).isRequest() ) {
                 final IQ errorResult = FMUCStanzas.serviceUnavailable( (IQ) stanza);
-                XMPPServer.getInstance().getPacketRouter().route( errorResult );
+                outbox.send( errorResult );
             }
             return;
         }
@@ -905,7 +905,7 @@ public class FMUCHandler
                 Log.debug("(room: '{}'): Unable to process stanza from '{}'. Ignoring: {}", room.getJID(), remoteMUC, stanza.toXML() );
                 if ( stanza instanceof IQ && ((IQ) stanza).isRequest() ) {
                     final IQ errorResult = FMUCStanzas.serviceUnavailable( (IQ) stanza);
-                    XMPPServer.getInstance().getPacketRouter().route( errorResult );
+                    outbox.send( errorResult );
                 }
             }
         }
@@ -982,7 +982,7 @@ public class FMUCHandler
                         final Presence leaveFMUCSet = FMUCStanzas.left( room.getJID(), remoteMUC, true );
                         inboundJoins.remove(remoteMUC);
 
-                        XMPPServer.getInstance().getPacketRouter().route( leaveFMUCSet );
+                        outbox.send( leaveFMUCSet );
                     }
                 } else if ( isJoin ) {
                     Log.trace("(room: '{}'): Occupant '{}' joined room on remote FMUC peer '{}'", room.getJID(), author, remoteMUC );
@@ -1284,7 +1284,7 @@ public class FMUCHandler
     {
         Log.trace("(room: '{}'): Rejecting FMUC join request from '{}'.", room.getJID(), joinRequest.getFrom().asBareJID() );
         final Presence rejection = FMUCStanzas.reject( this.room.getJID(), joinRequest.getFrom(), rejectionMessage );
-        XMPPServer.getInstance().getPacketRouter().route( rejection );
+        outbox.send( rejection );
     }
 
     /**
@@ -1322,7 +1322,7 @@ public class FMUCHandler
 
             final Presence enriched = FMUCStanzas.generateOccupantPresence( occupant, joiningPeer );
 
-            XMPPServer.getInstance().getPacketRouter().route( enriched );
+            outbox.send( enriched );
         }
     }
 
@@ -1344,7 +1344,7 @@ public class FMUCHandler
 
             final Message enriched = FMUCStanzas.generateStoredMessage( oldMessage, room.getJID(), joiningPeer );
 
-            XMPPServer.getInstance().getPacketRouter().route( enriched );
+            outbox.send( enriched );
         }
     }
 
@@ -1364,7 +1364,7 @@ public class FMUCHandler
 
         final Message enriched = FMUCStanzas.generateStoredMessage( roomSubject, room.getJID(), joiningPeer );
 
-        XMPPServer.getInstance().getPacketRouter().route( enriched );
+        outbox.send( enriched );
     }
 
     public static boolean isSubject( @Nonnull final Packet stanza )

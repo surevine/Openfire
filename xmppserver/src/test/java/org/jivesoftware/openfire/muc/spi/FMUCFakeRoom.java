@@ -121,6 +121,11 @@ final class FMUCFakeRoom implements FMUCRoom
     boolean occupantsCanChangeSubject;
     boolean semiAnonymous;
 
+    /**
+     * The number of messages that the history of the room keeps.
+     */
+    int historyLimit = 25;
+
     Message subject;
     Instant subjectTime;
     /**
@@ -381,6 +386,17 @@ final class FMUCFakeRoom implements FMUCRoom
     @Override
     public Instant getSubjectTime() {
         return subjectTime;
+    }
+
+    /**
+     * Returns the number of messages that the history of the room keeps, which limits how much history a pending
+     * join answer may hold. The interface gains this method after the commit that these tests were first written
+     * against, so it is not marked as an override here.
+     *
+     * @return the number of messages that the history keeps.
+     */
+    public int getHistoryLimit() {
+        return historyLimit;
     }
 
     @Override

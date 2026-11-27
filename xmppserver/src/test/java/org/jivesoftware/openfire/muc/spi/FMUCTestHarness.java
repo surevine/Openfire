@@ -381,19 +381,20 @@ final class FMUCTestHarness
     }
 
     /**
-     * A stanza that the room under test sent comes back as Openfire returns one that it cannot deliver: a new error
-     * stanza without the 'fmuc' element, from the address that the stanza was sent to.
+     * A stanza that the room under test sent comes back as Openfire returns one that it cannot deliver (measured
+     * against a running server): a new stanza of the same kind, of type 'error', with the 'id' of the stanza that was
+     * sent, from the address that the stanza was sent to, and with nothing of its content: no 'fmuc' element and no
+     * other payload.
      */
     void returnUndelivered(Packet sent, PacketError.Condition condition) {
-        final Packet returned = FMUCStanzas.strip(sent);
-        returned.setFrom(sent.getTo());
-        returned.setTo(sent.getFrom());
-        returned.setError(condition);
-        if (returned instanceof IQ iq) {
-            iq.setType(IQ.Type.error);
-            handler.processProbeAnswer(iq);
+        final String addressing = " type='error' from='" + sent.getTo() + "' to='" + sent.getFrom() + "'" + (sent.getID() == null ? "" : " id='" + sent.getID() + "'");
+        final String error = "<error type='cancel'><" + condition.toXMPP() + " xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error>";
+        if (sent instanceof IQ) {
+            handler.processProbeAnswer(iq("<iq" + addressing + ">" + error + "</iq>"));
+        } else if (sent instanceof Message) {
+            handler.processPeerError(parse("<message" + addressing + ">" + error + "</message>"));
         } else {
-            handler.processPeerError(returned);
+            handler.processPeerError(parse("<presence" + addressing + ">" + error + "</presence>"));
         }
     }
 

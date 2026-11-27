@@ -67,7 +67,7 @@ public class FMUCHandler
     /**
      * Qualified name of the element that denotes FMUC functionality, as specified by XEP-0289.
      */
-    public static final QName FMUC = QName.get("fmuc", "http://isode.com/protocol/fmuc");
+    public static final QName FMUC = FMUCStanzas.FMUC;
 
     /**
      * Sends stanzas through the packet router of the server.
@@ -353,10 +353,7 @@ public class FMUCHandler
                 try
                 {
                     Log.trace("(room: '{}'): Informing joining node '{}' that it is leaving the FMUC node set.", room.getJID(), inboundJoin.getPeer());
-                    final Presence left = new Presence();
-                    left.setFrom(room.getJID());
-                    left.setTo(inboundJoin.getPeer());
-                    left.getElement().addElement(FMUC).addElement("left");
+                    final Presence left = FMUCStanzas.left(room.getJID(), inboundJoin.getPeer(), false);
                     XMPPServer.getInstance().getPacketRouter().route(left);
                 }
                 catch ( Exception e )
@@ -451,25 +448,7 @@ public class FMUCHandler
                 {
                     Log.trace("(room: '{}'): Informing joined node '{}' that occupant '{}' left the MUC.", room.getJID(), peer, occupantToLeave.getUserAddress());
 
-                    final Presence leave = occupantToLeave.getPresence(); // This returns a copy. Modifications will not be applied to the original.
-                    leave.setType(Presence.Type.unavailable);
-                    leave.setTo(new JID(peer.getNode(), peer.getDomain(), occupantToLeave.getNickname()));
-                    leave.setFrom(occupantToLeave.getOccupantJID());
-
-                    // Change (or add) presence information about roles and affiliations
-                    Element childElement = leave.getChildElement("x", "http://jabber.org/protocol/muc#user");
-                    if ( childElement == null )
-                    {
-                        childElement = leave.addChildElement("x", "http://jabber.org/protocol/muc#user");
-                    }
-                    Element item = childElement.element("item");
-                    if ( item == null )
-                    {
-                        item = childElement.addElement("item");
-                    }
-                    item.addAttribute("role", "none");
-
-                    final Presence enriched = enrichWithFMUCElement(leave, occupantToLeave.getReportedFmucAddress() != null ? occupantToLeave.getReportedFmucAddress() : occupantToLeave.getUserAddress());
+                    final Presence enriched = FMUCStanzas.generateLeaveStanza(occupantToLeave, peer);
 
                     XMPPServer.getInstance().getPacketRouter().route(enriched);
                 } catch ( Exception e ) {
@@ -816,24 +795,7 @@ public class FMUCHandler
      */
     private static <S extends Packet> S enrichWithFMUCElement( @Nonnull S stanza, @Nonnull MUCOccupant sender )
     {
-        // Defensive copy - ensure that the original stanza (that might be routed locally) is not modified).
-        final S result = (S) stanza.createCopy();
-
-        final Element fmuc = result.getElement().element(FMUC);
-        if ( fmuc != null ) {
-            return result;
-        }
-
-        final JID from;
-        if ( sender.getOccupantJID().getResource() == null ) {
-            // This role represents the room itself as the sender. Rooms do not have a 'user' address.
-            from = sender.getOccupantJID();
-        } else {
-            from = sender.getUserAddress();
-        }
-        result.getElement().addElement( FMUC ).addAttribute( "from", from.toString() );
-
-        return result;
+        return FMUCStanzas.enrichWithFMUCElement( stanza, sender );
     }
 
     /**
@@ -848,17 +810,7 @@ public class FMUCHandler
      */
     private static <S extends Packet> S enrichWithFMUCElement( @Nonnull S stanza, @Nonnull JID sender )
     {
-        // Defensive copy - ensure that the original stanza (that might be routed locally) is not modified).
-        final S result = (S) stanza.createCopy();
-
-        final Element fmuc = result.getElement().element(FMUC);
-        if ( fmuc != null ) {
-            return result;
-        }
-
-        result.getElement().addElement( FMUC ).addAttribute( "from", sender.toString() );
-
-        return result;
+        return FMUCStanzas.enrichWithFMUCElement( stanza, sender );
     }
 
     /**
@@ -872,13 +824,7 @@ public class FMUCHandler
      */
     public static <S extends Packet> S createCopyWithoutFMUC( S stanza )
     {
-        final S result = (S) stanza.createCopy();
-        final Iterator<Element> elementIterator = result.getElement().elementIterator(FMUC);
-        while (elementIterator.hasNext()) {
-            elementIterator.next();
-            elementIterator.remove();
-        }
-        return result;
+        return FMUCStanzas.strip( stanza );
     }
 
     /**
@@ -890,24 +836,7 @@ public class FMUCHandler
     private Presence generateJoinStanza( @Nonnull MUCOccupant occupantData )
     {
         Log.debug( "(room: '{}'): Generating a stanza that represents the joining of local user '{}' (as '{}').", room.getJID(), occupantData.getUserAddress(), occupantData.getOccupantJID() );
-        final Presence joinStanza = new Presence();
-        joinStanza.getElement().addElement(QName.get("x", "http://jabber.org/protocol/muc"));
-        final Element mucUser = joinStanza.getElement().addElement(QName.get("x", "http://jabber.org/protocol/muc#user"));
-        final Element mucUserItem = mucUser.addElement("item");
-        mucUserItem.addAttribute("affiliation", occupantData.getAffiliation().toString());
-        mucUserItem.addAttribute("role", occupantData.getRole().toString());
-
-        // Don't include the occupant's JID if the room is semi-anon and the new occupant is not a moderator
-        if (!room.canAnyoneDiscoverJID()) {
-            if (Role.moderator == occupantData.getRole()) {
-                mucUserItem.addAttribute("jid", occupantData.getUserAddress().toString());
-            }
-            else {
-                mucUserItem.addAttribute("jid", null);
-            }
-        }
-
-        return joinStanza;
+        return FMUCStanzas.generateJoinStanza( occupantData, room.canAnyoneDiscoverJID() );
     }
 
     public synchronized void process( @Nonnull final Packet stanza )
@@ -915,8 +844,7 @@ public class FMUCHandler
         if ( !(room.isFmucEnabled() && FMUC_ENABLED.getValue()) ) {
             Log.debug( "(room: '{}'): FMUC disabled, skipping processing of stanza: {}", room.getJID(), stanza.toXML() );
             if ( stanza instanceof IQ && ((IQ) stanza).isRequest() ) {
-                final IQ errorResult = IQ.createResultIQ( (IQ) stanza);
-                errorResult.setError(PacketError.Condition.service_unavailable);
+                final IQ errorResult = FMUCStanzas.serviceUnavailable( (IQ) stanza);
                 XMPPServer.getInstance().getPacketRouter().route( errorResult );
             }
             return;
@@ -950,7 +878,7 @@ public class FMUCHandler
         else if ( outboundJoin != null && outboundJoin.getPeer().equals( remoteMUC ) )
         {
             Log.trace("(room: '{}'): Received stanza from '{}' that is identified as outbound FMUC node.", room.getJID(), remoteMUC);
-            if ( stanza instanceof Presence && stanza.getElement().element(FMUC).element("left") != null ) {
+            if ( FMUCStanzas.isFMUCLeft( stanza ) ) {
                 processLeftInstruction( (Presence) stanza );
             } else {
                 outboundJoin.evaluateForCallbackCompletion(stanza);
@@ -976,8 +904,7 @@ public class FMUCHandler
             } else {
                 Log.debug("(room: '{}'): Unable to process stanza from '{}'. Ignoring: {}", room.getJID(), remoteMUC, stanza.toXML() );
                 if ( stanza instanceof IQ && ((IQ) stanza).isRequest() ) {
-                    final IQ errorResult = IQ.createResultIQ( (IQ) stanza);
-                    errorResult.setError(PacketError.Condition.service_unavailable);
+                    final IQ errorResult = FMUCStanzas.serviceUnavailable( (IQ) stanza);
                     XMPPServer.getInstance().getPacketRouter().route( errorResult );
                 }
             }
@@ -1052,10 +979,7 @@ public class FMUCHandler
                     // of the joined room to the bare JID of the joining room with an FMUC payload containing an element 'left'.
                     if ( remoteFMUCNode instanceof InboundJoin && remoteFMUCNode.occupants.isEmpty() ) {
                         Log.trace("(room: '{}'): Last occupant that joined on remote FMUC peer '{}' has now left the room. The peer has left the FMUC node set.", room.getJID(), remoteMUC );
-                        final Presence leaveFMUCSet = new Presence();
-                        leaveFMUCSet.setTo( remoteMUC );
-                        leaveFMUCSet.setFrom( room.getJID() );
-                        leaveFMUCSet.getElement().addElement( FMUC ).addElement( "left" );
+                        final Presence leaveFMUCSet = FMUCStanzas.left( room.getJID(), remoteMUC, true );
                         inboundJoins.remove(remoteMUC);
 
                         XMPPServer.getInstance().getPacketRouter().route( leaveFMUCSet );
@@ -1181,20 +1105,7 @@ public class FMUCHandler
 
             final JID userJID = new JID(fmuc.attributeValue("from"));
             final String nickname = message.getFrom().getResource();
-            Date sentDate;
-            final Element delay = message.getChildElement("delay", "urn:xmpp:delay");
-            if (delay != null) {
-                final String stamp = delay.attributeValue("stamp");
-                try {
-                    sentDate = new XMPPDateTimeFormat().parseString(stamp);
-                } catch (ParseException e) {
-                    Log.warn("Cannot parse 'stamp' from delay element in message as received in FMUC join: {}", message, e);
-                    sentDate = null;
-                }
-            } else {
-                sentDate = null;
-                Log.warn("Missing delay element in message received in FMUC join: {}", message);
-            }
+            final Date sentDate = FMUCStanzas.parseDelayStamp(message);
 
             final Message cleanedUpMessage = createCopyWithoutFMUC(message);
             final Message parsed = room.getRoomHistory().parseHistoricMessage(userJID.toString(), nickname, sentDate, cleanedUpMessage.getSubject(), cleanedUpMessage.getBody(), cleanedUpMessage.toXML());
@@ -1217,19 +1128,7 @@ public class FMUCHandler
      */
     public static JID getFMUCFromJID( @Nonnull final Packet stanza )
     {
-        final Element fmuc = stanza.getElement().element(FMUC);
-        if ( fmuc == null ) {
-            throw new IllegalArgumentException( "Argument 'stanza' should be an FMUC stanza, but it does not appear to be: it is missing the FMUC child element." );
-        }
-
-        final String fromValue = fmuc.attributeValue( "from" );
-
-        if ( fromValue == null ) {
-            throw new IllegalArgumentException( "Argument 'stanza' should be a valid FMUC stanza, but it does not appear to be: it is missing a 'from' attribute value in the FMUC child element." );
-        }
-
-        final JID userJID = new JID( fromValue );
-        return userJID;
+        return FMUCStanzas.getFMUCFromJID( stanza );
     }
 
     /**
@@ -1247,7 +1146,6 @@ public class FMUCHandler
     private void makeRemoteOccupantJoinRoom( @Nonnull final Presence presence )
     {
         // FIXME: better input validation / better problem handling when remote node sends crappy data!
-        final Element mucUser = presence.getElement().element(QName.get("x","http://jabber.org/protocol/muc#user"));
         final Element fmuc = presence.getElement().element(FMUC);
         if ( fmuc == null ) {
             throw new IllegalArgumentException( "Argument 'presence' should be an FMUC presence, but it does not appear to be: it is missing the FMUC child element." );
@@ -1258,31 +1156,9 @@ public class FMUCHandler
 
         Log.debug( "(room: '{}'): Occupant on remote peer '{}' joins the room with nickname '{}'.", room.getJID(), remoteMUC, nickname );
 
-        Role role;
-        if ( mucUser != null && mucUser.element("item") != null && mucUser.element("item").attributeValue("role") != null ) {
-            try {
-                role = Role.valueOf(mucUser.element("item").attributeValue("role"));
-            } catch ( IllegalArgumentException e ) {
-                Log.info( "Cannot parse role as received in FMUC join, using default role instead: {}", presence, e );
-                role = Role.participant;
-            }
-        } else {
-            Log.info( "Cannot parse role as received in FMUC join, using default role instead: {}", presence );
-            role = Role.participant;
-        }
+        final Role role = FMUCStanzas.parseRole( presence );
 
-        Affiliation affiliation;
-        if ( mucUser != null && mucUser.element("item") != null && mucUser.element("item").attributeValue("affiliation") != null ) {
-            try {
-                affiliation = Affiliation.valueOf(mucUser.element("item").attributeValue("affiliation"));
-            } catch ( IllegalArgumentException e ) {
-                Log.info( "Cannot parse affiliation as received in FMUC join, using default role instead: {}", presence, e );
-                affiliation = Affiliation.none;
-            }
-        } else {
-            Log.info( "Cannot parse affiliation as received in FMUC join, using default role instead: {}", presence );
-            affiliation = Affiliation.none;
-        }
+        final Affiliation affiliation = FMUCStanzas.parseAffiliation( presence );
 
         final JID userJID = getFMUCFromJID( presence );
 
@@ -1327,12 +1203,7 @@ public class FMUCHandler
                     continue;
                 }
 
-                final Presence leave = new Presence();
-                leave.setType(Presence.Type.unavailable);
-                leave.setTo(occupantData.getOccupantJID());
-                leave.setFrom(occupantData.getUserAddress());
-                leave.setStatus("FMUC node disconnect");
-                final Presence enriched = enrichWithFMUCElement( leave, occupantData.getReportedFmucAddress() );
+                final Presence enriched = FMUCStanzas.generateDisconnectLeaveStanza( occupantData );
 
                 makeRemoteOccupantLeaveRoom( enriched );
             }
@@ -1412,13 +1283,7 @@ public class FMUCHandler
     private void rejectJoiningFMUCNode( @Nonnull final Presence joinRequest, @Nullable final String rejectionMessage )
     {
         Log.trace("(room: '{}'): Rejecting FMUC join request from '{}'.", room.getJID(), joinRequest.getFrom().asBareJID() );
-        final Presence rejection = new Presence();
-        rejection.setTo( joinRequest.getFrom() );
-        rejection.setFrom( this.room.getJID() );
-        final Element rejectEl = rejection.addChildElement( FMUC.getName(), FMUC.getNamespaceURI() ).addElement("reject");
-        if ( rejectionMessage != null && !rejectionMessage.trim().isEmpty() ) {
-            rejectEl.setText( rejectionMessage );
-        }
+        final Presence rejection = FMUCStanzas.reject( this.room.getJID(), joinRequest.getFrom(), rejectionMessage );
         XMPPServer.getInstance().getPacketRouter().route( rejection );
     }
 
@@ -1455,16 +1320,7 @@ public class FMUCHandler
                 continue;
             }
 
-            // TODO can we use occupant.getPresence() for this?
-            // TODO do we need to worry about who we're exposing data to?
-            final Presence presence = new Presence();
-            presence.setFrom( occupant.getOccupantJID() );
-            presence.setTo( joiningPeer );
-            final Presence enriched = enrichWithFMUCElement( presence, occupant );
-            final Element xitem = enriched.addChildElement( "x", "http://jabber.org/protocol/muc#user" ).addElement( "item" );
-            xitem.addAttribute( "affiliation", occupant.getAffiliation().toString() );
-            xitem.addAttribute( "role", occupant.getRole().toString() );
-            xitem.addAttribute( "jid", occupant.getOccupantJID().toString() );
+            final Presence enriched = FMUCStanzas.generateOccupantPresence( occupant, joiningPeer );
 
             XMPPServer.getInstance().getPacketRouter().route( enriched );
         }
@@ -1486,14 +1342,7 @@ public class FMUCHandler
             // depend on having a MUCOccupant for it.
             final Message oldMessage = history.next();
 
-            final JID originalAuthorUserAddress = oldMessage.getFrom();
-            final JID originalAuthorRoleAddress = new JID( room.getJID().getNode(), room.getJID().getDomain(), originalAuthorUserAddress.getResource() );
-
-            final Message enriched = enrichWithFMUCElement( oldMessage, originalAuthorUserAddress );
-
-            // Correct the addressing of the stanza.
-            enriched.setFrom( originalAuthorRoleAddress );
-            enriched.setTo( joiningPeer );
+            final Message enriched = FMUCStanzas.generateStoredMessage( oldMessage, room.getJID(), joiningPeer );
 
             XMPPServer.getInstance().getPacketRouter().route( enriched );
         }
@@ -1510,64 +1359,27 @@ public class FMUCHandler
         // TODO can org.jivesoftware.openfire.muc.spi.MUCRoom.sendRoomSubjectAfterJoin be re-used?
         Message roomSubject = room.getSubjectStanza();
         if (roomSubject == null) {
-            // 7.2.15 If there is no subject set, the room MUST return an empty <subject/> element.
-            roomSubject = new Message();
-            roomSubject.setFrom( room.getJID() );
-            roomSubject.setType( Message.Type.groupchat );
-            roomSubject.setID( UUID.randomUUID().toString() );
-            roomSubject.getElement().addElement( "subject" );
+            roomSubject = FMUCStanzas.generateEmptySubject( room.getJID() );
         }
 
-        final JID originalAuthorUserAddress = roomSubject.getFrom();
-        final JID originalAuthorRoleAddress = new JID( room.getJID().getNode(), room.getJID().getDomain(), originalAuthorUserAddress.getResource() );
-
-        final Message enriched = enrichWithFMUCElement( roomSubject, originalAuthorUserAddress );
-
-        // Correct the addressing of the stanza.
-        enriched.setFrom( originalAuthorRoleAddress );
-        enriched.setTo( joiningPeer );
+        final Message enriched = FMUCStanzas.generateStoredMessage( roomSubject, room.getJID(), joiningPeer );
 
         XMPPServer.getInstance().getPacketRouter().route( enriched );
     }
 
     public static boolean isSubject( @Nonnull final Packet stanza )
     {
-        final Element fmuc = stanza.getElement().element(FMUC);
-        if (fmuc == null) {
-            throw new IllegalArgumentException( "Provided stanza must have an 'fmuc' child element (but does not).");
-        }
-
-        final boolean result = stanza instanceof Message && stanza.getElement().element("subject") != null;
-        Log.trace( "Stanza from '{}' was determined to {} a stanza containing a MUC subject.", stanza.getFrom(), result ? "be" : "not be" );
-        return result;
+        return FMUCStanzas.isSubject( stanza );
     }
 
     public static boolean isFMUCReject( @Nonnull final Packet stanza )
     {
-        final Element fmuc = stanza.getElement().element(FMUC);
-        if (fmuc == null) {
-            throw new IllegalArgumentException( "Provided stanza must have an 'fmuc' child element (but does not).");
-        }
-
-        final boolean result = stanza instanceof Presence && fmuc.element("reject") != null;
-        Log.trace( "Stanza from '{}' was determined to {} a stanza containing a FMUC join reject.", stanza.getFrom(), result ? "be" : "not be" );
-        return result;
+        return FMUCStanzas.isFMUCReject( stanza );
     }
 
     public static boolean isFMUCJoinRequest( @Nonnull Packet stanza )
     {
-        final Element fmuc = stanza.getElement().element(FMUC);
-        if (fmuc == null) {
-            throw new IllegalArgumentException( "Provided stanza must have an 'fmuc' child element (but does not).");
-        }
-
-        final boolean result =
-            (stanza instanceof Presence) &&
-                stanza.getElement().element( QName.get( "x", "http://jabber.org/protocol/muc") ) != null &&
-                stanza.getElement().element( QName.get( "x", "http://jabber.org/protocol/muc#user") ) != null;
-
-        Log.trace( "Stanza from '{}' was determined to {} a stanza containing a FMUC join request.", stanza.getFrom(), result ? "be" : "not be" );
-        return result;
+        return FMUCStanzas.isFMUCJoinRequest( stanza );
     }
 
     public OutboundJoin getOutboundJoin() {

@@ -1,0 +1,514 @@
+---
+generated_by: Claude Fable 5.2
+generation_date: 2026-11-28
+model_version: claude-fable-5-2
+purpose: implementation_plan
+status: draft
+human_reviewer: matthewvivian
+implementation_tracking: not_started
+tags: [muc, fmuc, xep-0289, federation, resynchronisation]
+jira_ticket: OF-2922
+session_status:
+  session_1_restructure: not-started
+  session_2_presence_subject_events: not-started
+  session_3_federation_lifecycle: not-started
+  session_4_failure_detection_and_interruption: not-started
+  session_5_messages_history_resynchronisation: not-started
+  session_6_validation_standing_private_messages: not-started
+  session_7_nickname_collisions: not-started
+  session_8_admin_console_and_logging: not-started
+  session_9_hold_and_repeat: not-started
+---
+
+# Federated MUC (XEP-0289): what Openfire's implementation must do
+
+## Summary
+
+FMUC links a chat room on one server to a room on another so that occupants of both see one conversation. Openfire has had an experimental implementation since 4.6.0, off by default (`xmpp.muc.room.fmuc.enabled`), with no unit tests. Automated tests against `main` show that it does not carry status changes, loses the presence a user joins with, tells later joiners an old subject, discards the history a joined room sends, does not announce remote messages to plugins, stops working after either server restarts, loses messages sent while the link is down, accepts a join from any room, and lets a joined room name any author.
+
+This document is the profile for a rework: a statement of the behaviour Openfire's FMUC must have between two servers, as numbered rules that can each be traced to a test. The rework restructures `FMUCHandler` first and then implements the rules. The profile is XEP-0289 version 0.2.1, a small set of additions that make resynchronisation possible, and decisions for what the XEP leaves open. A peer that implements only the published XEP is still served, with the limits stated in "Wire format".
+
+Readers who have little time should read "The model", then "Open questions for the maintainers", then the rules those questions point to.
+
+## Scope and non-goals
+
+In scope: FMUC between rooms on two or more unclustered servers in primary-primary mode; the admin console page that configures it; validation of what a peer sends; recovery after a network break, a silent network failure, and a restart or crash of either server.
+
+Not in scope:
+
+- **Clustering.** A room hosted on a clustered Openfire is not supported by this change, as it is not supported today. The design keeps all federation state in one value object per room that holds only serialisable data, so that a later change can share it between cluster nodes. This change does not alter `writeExternal` or `readExternal` of `MUCRoom` or `MUCOccupant`.
+- **Interoperability testing with other servers.** No other implementation was available. The wire format is written down so that another implementer can check it on paper.
+- **Primary-replica mode.** Removed from the implementation (rule R5). It cannot work as written: `PendingCallback.isMatch` compares XML elements by identity, and the joined side never echoes. The admin console only ever stores primary-primary, the XEP leaves the mode under "TBD" ("Illustrate primary-replica mode"), and its blocking futures run through every code path, including a wait of up to five minutes inside `MUCRoom.joinRoom` while the room is locked. The enum constant `FMUCMode.MasterSlave` stays for compatibility. Implementing the mode properly is a separate piece of work.
+- **Configuring federation through the room configuration form** (the XEP suggests it; the admin console page remains the only way).
+- **More than a chain of three nodes.** The rules cover relaying between nodes, and a chain of three is tested. Larger trees are expected to follow from the same rules and are not tested. Federations must form a tree; only a direct loop between two rooms is detected.
+- **A new protocol namespace or a revision of the XEP.** Openfire keeps `http://isode.com/protocol/fmuc`.
+
+## The model
+
+### Terms
+
+- **Node**: a room that takes part in a federation. The **local node** is the room on this server.
+- **Joining node** and **joined node**: the room that asks to federate, and the room that is asked. A room has at most one node that it joins (its outbound peer, set by an administrator) and any number of nodes that join it.
+- **Contributed occupant**: seen from one link, an occupant that the local node brings to it: every occupant of the room that the room does not know through the node at the other end of that link. This includes local users and, in a chain, occupants known through other nodes.
+- **Remote occupant**: an occupant that the room knows through a node. The room records which node.
+- **Federation**: the relationship between two nodes over one link, in one of the states below.
+
+### What each node holds
+
+For each federation a node holds: the peer's address, its own role, the state, the latest timestamp it has received from the peer, the time it last had confirmation from the peer, and the deadlines for its next action (with the separable layer of rules R73 to R75, also the stanzas it has sent that are not yet confirmed). For the room it also holds, for the last 1000 messages it accepted, the two keys by which it is recognised (R28), the node it came from and the time it was accepted. Remote occupants are ordinary entries in the room's occupant list, each marked with the node it is known through; there is no second list to fall out of step. All of this is in memory and is rebuilt after a restart (rule R64).
+
+### States of the joining side
+
+| State | Meaning |
+|---|---|
+| Not federated | No federation and none wanted: the room has no contributed occupant, or federation is off. |
+| Joining | A join request has been sent and its answer is awaited. |
+| Federated | The join completed and nothing has gone wrong since. |
+| Waiting | Federation is wanted and there is none: the join was refused or timed out, the peer ended the federation, or a failure interrupted it. A retry is scheduled. After a failure or an end notice the peer's occupants stay listed until the link timeout (R57). |
+
+| Event | In state | Action | Next state |
+|---|---|---|---|
+| First contributed occupant appears, or federation is switched on while the room is occupied | Not federated | Send the join request (R7) | Joining |
+| The joined node's subject for the join arrives (the answer is complete, R10) | Joining | Apply the answer as one step, by difference (R10), then catch the peer up (R12) | Federated |
+| Any other presence, message or subject change arrives from the peer | Joining | Fold it into the pending answer or hold it (R76) | Joining |
+| A refusal arrives | Joining | Log it; remove any occupants of the peer still listed; keep the local room working | Waiting |
+| A collision is returned for the request's occupant before any answer has completed (R80, a peer that does not answer a colliding request) | Joining | Remove that occupant; send a new request for another contributed occupant if there is one | Joining, or Not federated |
+| A collision is returned for the request's occupant after the join completed (R80) | Federated | Remove that occupant; end the federation if no contributed occupant is left (R51) | Federated, or Not federated |
+| The join request is returned with a delivery error, the pending answer exceeds its limit (R79), or no complete answer arrives within the join timeout | Joining | Discard any partial answer | Waiting |
+| An end notice arrives | Joining, Not federated, Waiting | Ignore it (R52) | unchanged |
+| The retry is due and a contributed occupant exists | Waiting | Send the join request | Joining |
+| The last contributed occupant leaves | Federated | Send that occupant's leave (R50) | Not federated |
+| The last contributed occupant leaves | Joining, Waiting | Send an end notice (R51) | Not federated |
+| An end notice arrives (R52), or a failure is seen (R55) | Federated | Stop sending to the peer; keep its occupants listed (R56, R57) | Waiting |
+| The link timeout passes since that notice or failure (R59) | Waiting | Remove the peer's occupants | Waiting |
+| An administrator stops the federation | Joining, Federated | End it (R51) | Waiting |
+| Federation is switched off, the outbound peer is changed or cleared, or the room is destroyed | any | End it (R51) | Not federated |
+
+### States of the joined side, for each node that joins
+
+Not federated, Federated, and Interrupted: a failure has been seen, nothing is sent to that node, its occupants stay listed, and the room waits for it to join again.
+
+| Event | In state | Action | Next state |
+|---|---|---|---|
+| A join request arrives from a permitted room | Not federated | Send occupants, history, subject (R9); admit the request's occupant | Federated |
+| A join request arrives that may not be accepted (R3, R4) | Not federated | Send a refusal | Not federated |
+| A join request arrives with the first-join marker, or one without it that R16 reads as the node joining again | Federated, Interrupted | Replace what is known of that node by difference, handling the request as new (R15) | Federated |
+| That node's last occupant leaves | Federated | Send an end notice (R50) | Not federated |
+| An end notice arrives from that node | Federated, Interrupted | Remove its occupants (R52) | Not federated |
+| A failure is seen (R55) | Federated | Stop sending to that node; keep its occupants listed (R56, R57) | Interrupted |
+| Any other FMUC stanza arrives from that node | Interrupted | Send it an end notice, so that it joins again (R48) | Interrupted |
+| The link timeout passes since the failure (R59) | Interrupted | Remove its occupants | Not federated |
+| An administrator stops it, federation is switched off, the node is taken off the permitted list, or the room is destroyed | Federated, Interrupted | End it (R51) | Not federated |
+| Any other FMUC stanza arrives from a room | Not federated | Send an end notice if the room is permitted, otherwise ignore it (R48) | Not federated |
+
+### How a failure is repaired
+
+The XEP gives one way for state to flow: at a join, the joined node sends its occupants, history and subject to the joining node. The rules build every repair on that join. A node finds out that something went wrong from a probe that is not answered or a stanza that comes back as an error (R54, R55). The federation is then interrupted: nothing more is sent, the other side's occupants stay listed, and the joining node joins again (R56, R57). That join carries a marker that makes the joined node replace its view of the joining node (R15), asks for the history since the last timestamp received (R62), and is followed by the joining node sending what the joined node missed (R12, R63). Both sides apply what they receive by difference, so occupants see only what has really changed: after a short break, nothing but the missed messages arriving as delayed messages. If no join succeeds within the link timeout, the other side's occupants are shown as leaving (R59). All of this depends on every stanza being safe to receive twice, which rules R18, R28 and R33 provide.
+
+One layer is separable and is built last (R73 to R75): each side keeps a copy of what it sent until a probe confirms it, and after a failure sends the copies again once the peer answers, without a new join. It saves the cost of a join after a short failure and recovers more than a room's history holds. It overlaps with Stream Management on server-to-server connections, which does the same at the connection level where both servers enable it. The profile is complete without it; where it changes what a rule says, the rule says so.
+
+## The rules
+
+Each rule is marked: **XEP-required** (the XEP uses MUST, SHOULD or MAY), **XEP-described** (narrative or examples without normative force, including what follows from its premise that "a proxy room joins another room and receives stanzas from the MUC just as another occupant would"), **Addition** (beyond the XEP; the problem it solves is stated) or **Decision** (the XEP is silent; the alternatives are stated). Timings name the system properties in "Settings". Rules R76 to R80 were added after the others were numbered and sit with the group they belong to, so the numbers there are out of sequence.
+
+### Configuration and permission
+
+- **R1. Off means off.** *Decision.* While `xmpp.muc.room.fmuc.enabled` is false or federation is off for the room, the room sends no FMUC stanza, starts no timer, keeps no federation state, answers an IQ request that carries an `fmuc` element with `service-unavailable`, and ignores any other stanza that carries one. Everything else the room does is unchanged from an Openfire without this work. The present code already behaves this way.
+- **R2. Shape.** *XEP-described* ("a node in one of the middle layers will be both a joining node ... and also a joined node"). A room joins at most one node and may be joined by many. A room does not federate with itself, and does not accept a join from the node that it is itself configured to join.
+- **R3. Who may join.** *Decision.* A room accepts a join only from a room whose bare address is on its list of permitted rooms. An unset or empty list permits no room. The XEP lets the joined node "reject the join, if elsinor is not permitted to federate" and leaves the policy open. Today the stored list is never consulted, so any room on any server that can reach Openfire can join, receive the room's occupants and history, and post into it. Alternatives: an unset list permits every room (what the field's Javadoc says today, and the XEP's "ad-hoc addition of additional nodes"); an explicit "any room" setting. See open question 1.
+- **R4. Refusal.** *XEP-required for the text* ("MAY include a human-readable explanation"), otherwise *XEP-described*. A join request that may not be accepted (federation off, room not permitted, R2) is answered with one presence from the room's bare address to the joining room's bare address carrying `<reject/>` with a reason. The present code addresses it to the full address the request came from.
+- **R5. Primary-replica is not offered.** *Decision.* A room whose stored outbound mode is primary-replica does not federate; the reason is logged once and shown on the admin console page. Alternative: run such a room as primary-primary, which would silently give it different guarantees.
+
+### Establishing a federation
+
+- **R6. When.** *XEP-described* ("needs no bandwidth for remote rooms without local occupants"). A room with an outbound peer starts a federation when its first contributed occupant appears: a user joins, or federation is switched on while users are present. An empty room sends nothing.
+- **R7. The join request.** *XEP-described*, with the marker and `since` as *Additions*. One presence, which is that occupant's own presence (with its `show`, `status` and other payloads), from the occupant's address in the local room to the same nickname in the peer room, carrying `<x xmlns="http://jabber.org/protocol/muc"/>`, the `muc#user` item, and an `fmuc` element with `from` (the user's real address), `initial="true"` and `sync_stamp`; when the room has joined that node before, also the `<history since="..."/>` of R62. One request is sent for each attempt. The marker tells the joined node that this is a node joining and that anything it remembers of this node is stale, which the XEP's request cannot express.
+- **R8. A local join does not wait.** *Decision.* A user who joins the room is admitted, and sent the room's occupants, history and subject, at once, whatever the state of the federation. The XEP's example shows the first joiner receiving the joined node's state, which implies waiting; its definition of primary-primary mode ("both will continue to work when a network fails between them") implies the opposite. What arrives later is delivered when it arrives (R36). Alternative: hold the first join until the answer or a timeout.
+- **R9. The joined node's answer.** *XEP-described* ("the list of current occupants and message context in the same order as specified in XEP-0045"); the subject's address is an *Addition*; the last sentence is a *Decision*. In this order, all to the joining room's bare address: one presence for each occupant that is not known through the joining node, being that occupant's current presence; the history (R35); then the subject, from the room's bare address (R34). The occupant named in the request is admitted after the subject is sent (unless R80 applies), and is not sent back to the joining node (the XEP's example includes it).
+- **R10. Completion.** *XEP-described; what counts as the completing subject is a Decision.* The join completes on a subject message from the peer's bare address, or one that carries a `<delay/>`; from a peer none of whose stanzas since the request carried `sync_stamp` (one that implements only the published XEP), on the first subject message. The joining node keeps the answer aside (R76) until it is complete and then applies all of it in one step under the room's lock, by difference from what the room already shows: an occupant in the answer is admitted, or updated if already listed (R18, R24); an occupant known through the peer that the answer does not list is removed; history is merged (R36); the subject is applied (R34). An answer that does not complete is discarded. A presence in the answer that names an occupant the joining node itself contributed is ignored.
+- **R11. Nothing goes back, nothing leaks.** *XEP-required* ("The joining FMUC node MUST NOT send the traffic generated by these data back to the joined room ... It also MUST NOT pass the fmuc payloads through to local clients"). Applies to the join answer and, by R22, to all later traffic. The present code already does both in primary-primary mode.
+- **R12. The joining node then catches the peer up.** *Decision.* Straight after R10, in this order: an unavailable presence for the request's occupant if they have left meanwhile; the current presence of every other contributed occupant; and the messages the peer has missed (R63). A probe follows after the confirmation delay (R54), so on one stream the peer receives it after all of these. The present code instead queues every stanza produced during the join, without limit, and never sends them if the join does not complete.
+- **R13. Refusal and silence.** *Decision.* After a refusal, a delivery error returned for the request (R55), a pending answer that exceeds its limit (R79), or no complete answer within the join timeout, the room is in the Waiting state. Its users are told nothing and the room works as an ordinary room.
+- **R14. Retrying.** *Decision.* In the Waiting state the room tries again after the initial retry interval, doubling after each failure up to the maximum, for as long as it has a contributed occupant. A completed join resets the interval. A change to the room's federation settings causes an immediate attempt. Alternative: no automatic retry (today a new attempt is made only when another user joins, and never if a join is stuck).
+- **R15. The first-join marker resets.** *Addition; doing it by difference is a Decision.* When a join request with `initial="true"` arrives from a node that is federated or interrupted, the joined node discards what it holds for that federation and handles the request as new. The occupants it knew through that node are replaced by those the node now announces (the request's occupant and those of R12): one announced again is kept and updated; one not announced again by the time that node's first probe, message or subject change arrives (each of which the node sends only after its presences of R12) is removed and shown as leaving. If none of those arrives, nothing is removed until the link timeout has passed, counted from the failure that interrupted the federation or, if there was none, from the request; a further request does not restart that count. The result is that of removing them all and admitting the new ones, and the room's occupants see only real changes. Without the reset, a joining node that restarted is mistaken for one more occupant, is sent no answer, and waits indefinitely (measured: nothing crosses after the restart).
+- **R16. Requests without the marker.** *Decision.* A join request without the marker from a room that is not federated is handled as new, which is what a peer following the published XEP sends. A presence with `<x xmlns="http://jabber.org/protocol/muc"/>` and no marker from a node that is already federated is read as follows, in this order. If its author is an occupant awaiting confirmation after a reset (R15), it confirms and updates that occupant, and there is no second reset. If its author's full address is a confirmed occupant known through that node, or its nickname is held through that node by an occupant with a different bare address, the node has lost its state and is joining again, and the request is handled as one with the marker (R15); a node that kept its state announces neither. Otherwise it is one more occupant joining, which is what Openfire 5.1 and earlier send for every occupant (their later presences for the same occupant do not carry that element); this includes a second session of a user already present under the same nickname. A peer without the marker whose returning user has a new resource and the same nickname is therefore not recognised as joining again, and gets no answer until its federation is interrupted or ended.
+- **R76. Traffic from the peer while a join is in progress.** *Decision.* The joined node may still regard the federation as standing, and send live traffic, while the joining node is joining again. Until the join completes (R10), the joining node treats what its outbound peer sends as follows. A presence replaces what the pending answer holds for its author, and an unavailable presence removes the author from it. A message with a `<delay/>` is part of the answer's history. A message without one, and a subject change that does not complete the join, are held in order of arrival and handled as live traffic straight after the answer is applied. Nothing is shown to occupants before then.
+- **R79. Limits on what a peer can make a room hold.** *Decision.* A pending answer may hold as many presences as the limit on remote occupants and as many messages as the room's history keeps, plus 100 held under R76; one that grows beyond that is discarded and the join has failed (R13). A room admits at most 1000 occupants through one node and drops announcements beyond that. The room's own maximum number of occupants applies to the users who join it directly: remote occupants are neither refused by it nor counted towards it. Today they are counted, so a peer with many occupants would shut local users out of a room with the default maximum of 30. See open question 14.
+
+### Presence
+
+- **R17. One presence for each join.** *XEP-described.* A contributed occupant's join is sent to a federated node once, as the occupant's own presence. The present code sends a generated bare presence followed by the real one, and the receiver keeps the first, so a status set before joining is lost.
+- **R18. What a presence means.** *XEP-described* (through XEP-0045). For a presence from a federated node: type `unavailable` is a leave if the author is an occupant known through that node, and is otherwise ignored; an available presence from an author who is not in the room is a join; an available presence from an author known through that node is an update. A presence that changes nothing (the same payloads, role, affiliation and nickname as the occupant already has) is not shown to local occupants and not passed on, so receiving the same presence twice has the effect of receiving it once. The present code treats every available presence as a join and discards updates.
+- **R19. Updates cross.** *XEP-described* (through XEP-0045 7.7). A change of `show`, `status` or other presence payload by a contributed occupant is sent to federated nodes and shown to their occupants.
+- **R20. Nickname changes.** *XEP-described* (through XEP-0045 7.6). A contributed occupant's change of nickname is sent as the two presences XEP-0045 defines. A node that receives an unavailable presence with status 303 and a new nickname for an occupant known through that node renames the occupant; an available presence under a new nickname for a known author is also a rename.
+- **R21. Leaves.** *XEP-described.* A contributed occupant's leave, whatever its cause (the user leaves, the client's session ends, the user is removed by a local moderator), is sent to federated nodes as an unavailable presence with role `none`.
+- **R22. Passing on.** *XEP-described* ("those nodes will then do the same - noting that in primary-primary mode they won't distribute the stanza back to the node from which they received it"). A presence, message or subject change accepted from one node is sent to every other federated node, with its author and its message identity (R28) unchanged, and never to the node it came from. Its `sync_stamp` is the passing node's own, except for a subject change, whose time is kept (R33).
+- **R23. Nothing goes straight to a remote user.** *Decision.* Openfire never sends a stanza from a room to the real address of an occupant known through a node. Today a private message, a kick notice and some presences are sent that way, with an `fmuc` element attached, to a client that is not in the room.
+- **R24. Nickname collisions: refusing.** *Decision* (the XEP: "TBD ... Describe collisions. Send fmuc payload saying there's a collision back to the node"). When a node announces an occupant whose nickname is held in the room by a different user, the occupant is not admitted and the presence is returned to the announcing node as a presence error with `<conflict/>`, keeping its `fmuc` element. Stanzas from that author are refused (R44) until the node announces the author again under a nickname that is free. Collisions arise only from simultaneous joins or from joins made while the link was down; otherwise XEP-0045's own check stops the second user at their own node. Alternatives: admit both (today's behaviour, which merges two users into one occupant); rename one of them.
+- **R25. Nickname collisions: the loser leaves.** *Decision.* A node that receives such an error for one of its own local occupants removes that occupant from the room with the `conflict` error that XEP-0045 uses for a taken nickname, and announces the leave. In a simultaneous join both users are removed and each can join again under another nickname.
+- **R80. A collision on the join request's own occupant.** *Decision.* When the occupant named in a join request collides (R24), the joined node still answers the join (R9), does not admit that occupant, and returns the collision for it after the answer's subject. The joining node, which has completed the join by then, removes that occupant under R25. If it has another contributed occupant the federation stands (that occupant was announced under R12); if it has none, it ends the federation with an end notice (R51). A `conflict` for the request's occupant that arrives while the join is still in progress is what a peer without this rule sends in place of an answer: the joining node removes the occupant in the same way, and sends a new request for another contributed occupant at once if there is one.
+- **R77. The room's idle checks leave remote occupants alone.** *Decision.* The service's handling of idle occupants (the idle kick and the ping that looks for vanished users) is not applied to remote occupants: their activity is not seen here, and a ping would go to their real address, which R23 forbids. Today a remote occupant is registered with the service like a user of another domain, so with either setting on it is pinged directly, or removed here while still present in its own room.
+
+### Messages
+
+- **R26. Sending.** *XEP-described.* A groupchat message accepted from a contributed occupant is delivered to local occupants at once and sent to each federated node (R22): from the occupant's address in the local room, to the peer room's bare address in both directions, carrying `fmuc` with `from`, `sync_stamp` and `origin_id` (R28). The present code addresses messages to the joined node at an occupant address, which the XEP's example does not.
+- **R27. Receiving.** *XEP-described.* A message accepted from a node is delivered to local occupants as coming from the author's occupant address in the local room, without the `fmuc` element, is stored in the room's history and conversation log, and is passed on (R22).
+- **R28. Once only.** *Addition for the attribute; otherwise Decision.* A room delivers a given message once. The node that first accepts a message from one of its own users gives it an identity: the `id` of the `<stanza-id/>` it assigns for its own room, or a new UUID where stanza ids are switched off. The identity travels as the attribute `origin_id` of the `fmuc` element and is never changed: when the message is passed on, sent as history or sent again. A room that accepts a message from a node writes that identity as the `id` of its own `<stanza-id/>` on the copy it delivers and stores, so that the identity is kept with the room's history and conversation log. A message is one the room already holds if either of two keys matches a remembered message: its `origin_id`; or its author's nickname (the resource of its `from` address), its `id` attribute and its body together. The second key is tried whether or not the message has an `origin_id`, so that messages stored before a restart or before this change, which have no identity, are still recognised. A message with no `origin_id` and no `id` attribute is always new. An `origin_id` that is not in the form of a UUID is treated as absent. A stored message for which the room has no identity is sent, as history or again, without `origin_id`; a node never invents one for a message it did not first accept. The room remembers both keys for the last 1000 messages it accepted, rebuilt from its history when needed. The author's address is not part of either key, because history can carry an author's occupant address where live traffic carried the real one. This lets the same message arrive live, in history and in a repeat without being shown twice. A permitted peer that deliberately reuses an identity older than that memory can cause two stored messages to carry one stanza id; that is within what a permitted peer is trusted with.
+- **R29. Voice.** *Decision.* In a moderated room, a message from a remote occupant is delivered when the role its node announced for it is participant or moderator, and dropped otherwise. Alternative: deliver whatever a federated node sends.
+- **R30. Private messages.** *XEP-described* ("each node that receives it is responsible for routing it to the appropriate node (or the occupant, if local)"). A private message to a remote occupant is sent to that occupant's nickname in the room of the node it is known through, from the sender's occupant address, with `fmuc from` the sender's real address; the local room's rule on who may send private messages applies to its own occupant first. A node that receives one for a local occupant delivers it from the sender's occupant address in the local room; for an occupant known through another node it passes it on.
+- **R31. Private messages that cannot be delivered, and IQs.** *Decision.* A private message for a nickname that is not in the room is returned to the sending node as an error (`item-not-found`) with its `fmuc` element, and a node that receives such an error for one of its local occupants delivers it to them. An IQ addressed to a remote occupant is answered with `service-unavailable` and is not relayed.
+
+### Subject
+
+- **R32. A subject change is a subject change.** *XEP-described* (through XEP-0045 8.1); the permission is a *Decision*. A subject change accepted from a node is stored as the room's subject, shown to local occupants, sent to later joiners, and passed on. It is accepted when the room's own rule on who may change the subject is satisfied by the role the sending node announced for its author. The present code shows a remote subject change and does not store it, so later joiners are sent the previous subject. Alternative for the permission: accept any subject change from a federated node.
+- **R33. Order of live changes.** *Addition.* Each subject change carries the time it was made as its `sync_stamp`, set by the node whose occupant made it and kept unchanged when the change is passed on. A node applies a live subject change only if its time is later than that of the subject it holds; for equal times the subject whose text is greater in code-point order wins. Two nodes whose occupants change the subject at the same moment therefore end with the same subject, and a subject received twice is applied once. A live subject change without a timestamp is given the time of receipt. After a restart the time of the room's subject is the time stored with it. This comparison is between two servers' clocks: where they differ by more than the one minute of R49, the nodes can show different subjects until the next join, which R34 settles.
+- **R34. At a join.** *XEP-required* ("The joining node SHOULD replace its own subject with the received one"), with the address as an *Addition*. The joined node sends its current subject, or an empty one if it has none, from its bare address with the time the subject was set. The joining node adopts it whatever the times say, keeping the time it came with. Every join is therefore a point at which the two rooms have the same subject, even when their clocks disagree; the cost is that a subject set on the joining side while the federation was down is replaced. Sending from the bare address avoids naming an occupant the joining node may not know; the nickname of whoever set the subject is then not shown on the joining side. Alternative: compare times at a join as well, and have the joining node send its own subject when that is newer.
+
+### History
+
+- **R35. What the joined node sends.** *XEP-described* ("The joining node may add an element to the initial presence ... limiting the amount of history to be sent in the normal manner, as in XEP-0045"). The joined node sends the messages in the room's history, oldest first, each with its original time as a XEP-0203 `<delay/>`, and honours a `<history/>` element in the request (`since`, `maxstanzas`, `maxchars`, `seconds`) as it does for a user, except that `since` and `seconds` are compared with the time this room accepted each message, which for a message merged under R36 is later than its original time. With no such element it sends all the history it holds. The present code ignores the element.
+- **R36. What the joining node does with it.** *XEP-described* ("adding the history to the room's history (re-ordering by delay?)"); the delivery is a *Decision*. Each history message that the room does not already hold (R28) and that passes R46 is merged into the room's history in order of its original time, written to the conversation log, announced to plugins (R68), delivered to every local occupant present as a delayed message, and passed on with its `<delay/>` to every other federated node (R22; the XEP: "only deliver them to local participants (and in the case of chained FMUC nodes, any nodes joined to it)"). A message that arrives with a `<delay/>` after the join (R63, or history passed on by the peer) is handled the same way. The user whose join started the federation receives the joined node's earlier messages this way, shortly after their own join. The present code builds the list of history messages inside its loop over the answer, so the list is always empty and the history is discarded.
+- **R37. Limits.** *Decision.* History holds what the room's history setting keeps (25 messages by default). Nothing older can be sent or recovered.
+
+### Roles and affiliations
+
+- **R38. Shown.** *XEP-described* ("Role change should be distributed across nodes and fanned out to users, but only cosmetically"). A remote occupant is shown to local occupants with the role and affiliation its node announced, and a change announced later is shown. Its real address is shown to local occupants (under the local room's own rule on who may see addresses) only if the announcing node included it as `jid` in the `muc#user` item; `fmuc from` always carries it between nodes, as the XEP requires, and a room that withheld its occupants' addresses from its own users must not have them revealed by another.
+- **R39. No power here.** *XEP-described* ("an owner on another node cannot effect changes to the affiliation lists on this node"). The announced role counts for exactly two things: R29 and R32. It gives no other permission. A stanza that reaches the room directly from the address of a user who is represented as a remote occupant is handled as coming from a user who is not in the room, with the affiliation the room's own lists give that address. A remote occupant therefore cannot kick, grant or revoke roles or affiliations, configure or destroy the room, or change its member list.
+- **R40. Local moderation stops at the local node.** *Decision.* A request to kick a remote occupant or change its role is refused with `not-allowed`. A change to the room's affiliation lists is stored and applied to local occupants; it does not remove or relabel a remote occupant. Alternative: see open question 5.
+- **R41. Kicks announced by another node.** *Decision, departing from an XEP SHOULD* ("When an FMUC node receives notice that one of their users has been kicked by a moderator on another node it SHOULD kick the user"). Openfire does not remove a local occupant because another node says so; under R44 a node may speak only for its own occupants. See open question 5.
+
+### Validation of what a peer sends
+
+- **R42. Only from a federated node.** *Decision.* A presence or message with an `fmuc` element is processed only if it comes from the room's outbound peer while joining or federated, from a node that is federated as a joining node, or is a join request (R3, R16). The server-to-server layer has authenticated the sending domain.
+- **R43. Well-formed or dropped.** *Decision.* A stanza is dropped, without an exception and without an ERROR log line, when it has no `fmuc` element where one is required, has more than one, has an `fmuc from` that is missing or is not a valid address, or is otherwise not one of the forms in "Wire format". Today a message naming an unknown author raises a `NullPointerException` for each message.
+- **R44. A node speaks only for its own occupants.** *Decision.* A live message, subject change, presence update, nickname change or leave is accepted only if its author is an occupant the room knows through the sending node. Today a federated room can post a message under the name of any occupant, including a local user, and it is delivered as theirs.
+- **R45. A new occupant must be new.** *Decision.* An announced occupant is dropped, with nothing returned, if the same full address is already in the room, locally or through another node.
+- **R46. History and repeats.** *Decision.* A message with a `<delay/>` is accepted from the outbound peer inside a join answer, and from any federated node afterwards. Its author may have left, so R44 cannot apply. A message the room already holds (R28) is dropped without further checks. A new one is refused when its author address or its nickname belongs to an occupant the room knows locally or through another node, or when its author address is on a domain that this server hosts: a peer cannot add to the room's permanent record words attributed to a local user. The cost is that a local user who took part directly in the peer's room does not have those messages brought here. Alternative: accept history as the peer states it (the XEP's trust model).
+- **R47. Roles and affiliations in a presence.** *Decision.* A missing or unknown role is read as participant and a missing or unknown affiliation as none; role `none` on an available presence is read as participant.
+- **R48. Stanzas from a room that is not federated.** *Decision.* An FMUC stanza other than a join request or an end notice, from a room with which there is neither a federation in the Federated state nor a join in progress or awaiting its retry, is answered with an end notice if the room is on the permitted list or is the outbound peer, and is ignored otherwise. This covers a joining node that goes on sending to a joined node whose federation with it is interrupted: the notice makes it join again. Today it is dropped without a word, so a node whose peer restarted keeps sending into the void.
+- **R49. Timestamps.** *Decision.* A `sync_stamp` that cannot be parsed is treated as absent. A live subject change whose time is more than one minute ahead of the local clock is refused and logged as a clock difference, so that a peer cannot fix the subject by dating it in the future. On a presence or message the timestamp is only ever handed back to the node that sent it, as `since` (R62), and is compared with nothing here.
+
+### Ending a federation
+
+- **R50. The last occupant leaves.** *XEP-described* ("The joined room confirms that the joining room has left the set by sending a presence stanza from the bare JID of the joined room to the bare JID of the joining room with an FMUC payload containing an element 'left'"). When a joining node's last contributed occupant leaves, it sends that leave and regards the federation as over without waiting. When the last occupant known through a joining node leaves, the joined node removes that federation and sends an end notice.
+- **R51. Ending it on purpose.** *Addition for the notice, otherwise XEP-described.* A federation is ended when an administrator stops it, federation is switched off for the room or the server, the room's outbound peer is changed, a joining node is taken off the permitted list, or the room is destroyed. The node removes the other side's occupants (shown locally as leaving) and tells the peer: a joining node sends an unavailable presence for each contributed occupant and then an end notice; a joined node sends an end notice. The XEP has no way to end a federation while occupants are present; the end notice is that way.
+- **R52. Receiving an end notice.** *Addition.* A presence from a federated node's bare address to the room's bare address whose `fmuc` element contains `<left/>` or `<stop/>` ends that federation. A joined node removes the occupants it knows through the sender and forgets the federation. A joining node that still has a contributed occupant stops sending, keeps the sender's occupants listed under R57, and joins again (R14), so that a joined node that has only lost its state is rejoined without a visible change; a joining node with no contributed occupant removes them. An end notice from a room that is not federated, or one that arrives while a join is in progress, is ignored.
+- **R53. End notices are not answered.** *Decision.* No stanza is sent in reply to an end notice.
+
+### The link
+
+- **R54. The probe.** *Decision.* A probe is an XMPP Ping (XEP-0199) from the room's bare address to the peer room's bare address, without an `fmuc` element. An answer within the probe timeout, a result or an error other than those in R55 and R78, shows that the peer's server received everything sent before the probe, and the time the probe was sent becomes the time the node last had confirmation. An answer that arrives after the probe timeout, or whose id matches no pending probe, is ignored. A probe is sent once the confirmation delay has passed since the first stanza sent after the last answered probe. No probe is sent while a join is in progress; the join timeout covers that state.
+- **R55. Failures.** *Decision.* A failure is: a probe not answered within the probe timeout; or any stanza sent to the peer (presence, message, private message or probe) coming back as an error with the condition `remote-server-not-found` or `remote-server-timeout`, or, for a presence or message, `service-unavailable` or `recipient-unavailable`. Openfire returns the first of these, as a new stanza without the `fmuc` element and from the address the stanza was sent to, when it cannot deliver to the other server. A `conflict` on a presence is a collision (R24, R80) and `item-not-found` on a private message is R31; any other error is logged and changes nothing. Today nothing detects a failed link: stanzas are lost and occupants of the other server are listed indefinitely.
+- **R56. A failure interrupts the federation.** *Decision.* After a failure the node sends the peer nothing more for that federation; what its occupants say is delivered locally and reaches the peer when the federation is re-established (R12, R63). A joining node goes to Waiting and joins again (R14). A joined node waits to be joined, and answers anything else from that node with an end notice (R48). No end notice is sent because of a failure. With the layer of R73 to R75 enabled, a failure first makes the link Unconfirmed, and this rule applies only if that does not recover.
+- **R57. The other side stays listed while the federation is re-established.** *Decision.* After a failure, on either side, and after an end notice received by a joining node, the occupants known through the peer stay in the room unchanged until the first of: a join completes, when they are brought up to date by difference (R10, R15); a refusal arrives, when they are removed; the link timeout passes (R59). Alternative: remove them at once and admit them again when the join completes, which every occupant sees as the other side leaving and returning after each failure.
+- **R58. Idle links.** *Decision.* When nothing has been received from the peer for the probe interval, the node sends a probe.
+- **R59. Loss.** *Decision.* When the link timeout has passed since a failure or end notice without a join completing, the node removes the occupants it knows through the peer, with status code 333. A joined node then forgets the federation; a joining node goes on retrying (R14).
+- **R60. A probe from a room that is not federated.** *Decision.* When a room receives a ping from a room that is on its permitted list or is its outbound peer, and R48 would answer an FMUC stanza from that room with an end notice, it answers the ping and also sends that room an end notice. A node whose peer has restarted learns this within one probe interval, even in a silent room.
+- **R61. What occupants are shown.** *Decision.* While a federation is interrupted, occupants see no change and receive no error. When it is re-established they see only what changed, and the messages they missed arrive as delayed messages. The other side's occupants are shown as leaving: on the joining side, when a refusal arrives or the link timeout passes (an end notice alone keeps them listed, R52, because an end notice from a peer that restarted and one from an administrator's stop are the same stanza, and the join that follows tells them apart); on the joined side, when an end notice arrives or the link timeout passes; on either side, when it ends the federation itself (R51). Alternative: a room notice as soon as a federation is interrupted.
+- **R78. A room that no longer exists.** *Decision.* While `xmpp.muc.room.fmuc.enabled` is true, a join request addressed to a room that does not exist is answered with a refusal from that room's address, any other FMUC stanza except an end notice with an end notice from it, and a ping from a bare address (one with a node and no resource, which is how a room pings) with `item-not-found`. A room and a user's bare address look the same, so with the switch on this answer goes to any such sender; a user's client pings from its full address and is answered as today. A node treats `item-not-found` in answer to a probe as an end notice. Today the service answers a ping to any room address, existing or not, and drops FMUC stanzas for a missing room, so a joined room that was destroyed, or was not persistent when its server restarted, would confirm every probe for ever. With the switch off, none of this changes.
+
+### Resynchronisation
+
+- **R62. Joining again.** *Addition.* A join after a federation was interrupted, lost or ended is an ordinary join (R7) with a `<history since="..."/>` element, where `since` is the latest `sync_stamp` received from that node on a presence or on a message that is not a subject change, less one minute. A subject's time is left out because it is the time the subject was set, possibly by another node's clock (R33). Every `sync_stamp` a node puts on a presence or message is the time, by its own clock, at which its room accepted that stanza, whoever wrote it (R22), so `since` is that node's own time handed back to it and no two clocks are compared. With no such timestamp (the peer does not send them, or this server has restarted) the element is omitted and the peer sends the history it holds; R28 removes what the room already has. This answers the XEP's open point "How to get the join-target to tell the joining room how much history to send during a resync".
+- **R63. What the joining node sends back.** *Decision.* After a join completes, the joining node sends the peer each message in its history that did not come from the peer and that its room accepted after the time it last had confirmation from that peer, as that time stood before this join completed (R54: the time an answered probe was sent, or the time the previous join completed); if it never had, after its first attempt to join. Both times are this server's own. They are sent as groupchat messages with their original time as a `<delay/>` and their `origin_id`. Without this, what the joining side's users say while the federation is down never reaches the joined side. Alternative: accept the loss in that direction, as the XEP's mechanism does.
+- **R64. Restart and crash.** *Decision.* Federation state is not kept across a restart. After a restart a room with an outbound peer joins when its first user returns (R6), with the marker and without `since`; a room that is joined waits to be joined. The server that stayed up finds out through a failure (R55), through an end notice sent under R48 or R60, or through the returning node's marker (R15), whichever comes first.
+- **R65. What is recovered.** *Decision.* See "What is and is not recovered".
+
+### Server-to-server connections
+
+- **R66. Stream Management.** *Decision.* FMUC behaves the same whether or not Stream Management is enabled on server-to-server connections. With it, the server-to-server layer may send a stanza again after a connection breaks; R18, R28 and R33 absorb the repeat. A stanza that layer gives up on comes back as an error and is a failure under R55.
+- **R67. Idle connections.** *Decision.* Openfire closing an idle server-to-server connection does not affect a federation. The next stanza or probe opens a new one.
+
+### Plugins, storage, administration, logging
+
+- **R68. Room events.** *Decision.* A message accepted from a node fires `MUCEventDispatcher.messageReceived` once, as a local message does; a history message newly merged under R36 does too. Remote occupants fire `occupantJoined`, `occupantLeft` and `nicknameChanged`; an applied remote subject change fires `roomSubjectChanged`; a private message delivered to a local occupant fires `privateMessageRecieved`. Today the message event is not fired for remote messages, so a plugin that archives from it (Monitoring) cannot find them in a search.
+- **R69. Storage.** *Decision.* Only the room's settings are stored (`fmucEnabled`, `fmucOutboundNode`, `fmucOutboundMode`, `fmucInboundNodes` in `ofMucRoom`), as today. There is no schema change.
+- **R70. Admin console: settings.** *Decision.* The room's Federation page sets whether federation is on, the outbound peer, and the permitted rooms (one bare room address on each line). It refuses an address that is not a bare room address, the room's own address, and an outbound peer that is also on the permitted list.
+- **R71. Admin console: state.** *Decision.* The page shows, for the outbound peer and for each joining node, the state from "The model", how long since anything was last received, the reason for the last change of state, and when the next attempt is due; and it can stop each federation. A federation that an administrator stops may be re-established by the joining node's retry (R14). To keep a room out, take it off the permitted list.
+- **R72. Logging.** *Decision.* Each change of federation state is logged once at INFO with the room, the peer and the cause. A refused or dropped stanza is logged at WARN, without a stack trace, at most once a minute for each sending domain (the record of domains is limited to 1000 entries), and in full at DEBUG.
+
+### Hold and repeat (a separable layer)
+
+These three rules are built last and can be left out or switched off without changing any other rule. They are controlled by `xmpp.muc.room.fmuc.link.hold-and-repeat` (default false, open question 2). They do at the level of the room what Stream Management does at the level of the server-to-server connection. Stream Management for those connections is in Openfire and off by default, so FMUC has to work without it; this layer is of use where it is not enabled on both servers.
+
+- **R73. Held until confirmed.** *Decision.* While federated, each side keeps a copy of every FMUC stanza it sends to the peer until a probe that it sent after that stanza has been answered and no failure was seen in between.
+- **R74. Unconfirmed.** *Decision.* A failure (R55) does not interrupt the federation at once. The link becomes Unconfirmed: the node sends the peer nothing but probes, at intervals that double from the initial retry interval to the maximum, and holds new stanzas with the unconfirmed ones. Occupants see no change. If the link is still Unconfirmed when the link timeout has passed since the failure, or more stanzas are held than the maximum, the held stanzas are discarded, the peer's occupants are removed as in R59, and the federation is re-established by a join as in R56.
+- **R75. Repeat.** *Decision.* When a probe is answered while the link is Unconfirmed, the node sends every held stanza again, in the order they were first sent, and then confirms them as in R73. The receiver's rules (R18, R28, R33) make the repeats harmless. No join takes place.
+
+### What is and is not recovered
+
+| Situation | Presence | Messages from the joined side | Messages from the joining side |
+|---|---|---|---|
+| A silent failure shorter than the probe timeout, connections kept | Nothing was lost: delivered when the network returns | The same | The same |
+| A failure, and a join that succeeds within the link timeout | Brought up to date by difference (R10, R15); occupants see no change | History since the last timestamp (R62), as delayed messages | From history (R63), as delayed messages |
+| An outage longer than the link timeout, both servers up | The other side is shown leaving, and returns with the join | History since the last timestamp (R62) | From history (R63) |
+| Joined server restarts or crashes | Brought up to date by the join | Whatever history it reloads from its conversation log | From history (R63) |
+| Joining server restarts or crashes | Brought up to date by the join | The joined room's history (R62 without `since`) | Nothing is sent again |
+
+With hold and repeat enabled, the second row needs no join: both sides repeat what they held (R75), which also recovers messages without a body and more messages than history holds, up to the held limit.
+
+Not recovered in any case: messages older than the room's history holds (R37); messages without a body, which history does not keep; a stanza in flight when a connection is replaced within the confirmation delay without either server seeing an error (Stream Management on the server-to-server connection covers this); what a crashed server had accepted and not yet sent; history that would speak for a current occupant of another node or for a user of the receiving server (R46); a subject set on the joining side while the federation was down, which the joined side's subject replaces at the join (R34).
+
+## Settings
+
+All are `SystemProperty` values, dynamic, each with a description in `openfire_i18n.properties`.
+
+| Property | Default | Used by |
+|---|---|---|
+| `xmpp.muc.room.fmuc.enabled` | false | R1 (exists today) |
+| `xmpp.muc.room.fmuc.join.timeout` | 30 seconds | R13 |
+| `xmpp.muc.room.fmuc.retry.initial` | 5 seconds | R14, R74 |
+| `xmpp.muc.room.fmuc.retry.max` | 1 minute | R14, R74 |
+| `xmpp.muc.room.fmuc.link.confirm-delay` | 5 seconds | R54 |
+| `xmpp.muc.room.fmuc.link.probe-interval` | 5 minutes | R58 |
+| `xmpp.muc.room.fmuc.link.probe-timeout` | 30 seconds | R55 |
+| `xmpp.muc.room.fmuc.link.timeout` | 2 minutes | R57, R59, R74 |
+| `xmpp.muc.room.fmuc.link.hold-and-repeat` | false | R73 to R75 |
+| `xmpp.muc.room.fmuc.link.max-unconfirmed` | 500 stanzas | R74 |
+
+The defaults suit the links the XEP is written for ("high latency, tiny amounts of available bandwidth and unreliability"): a quiet federation costs one ping every five minutes in each direction, and a burst of traffic costs one more. The probe timeout decides only when a node starts to repair a federation, which occupants do not see, so it is short. The link timeout decides how long occupants go on seeing people who cannot hear them. Two minutes is long enough for the other server to restart, or for a dropped connection to be re-made through DNS and authentication retries, without the room emptying and refilling; it is short enough that someone waiting for an answer is told within a couple of minutes that the other side is gone. A deployment on a slower link can raise it.
+
+## Wire format
+
+Namespace `http://isode.com/protocol/fmuc`. Rooms in the examples: `harbour@talk.south.example` joins `orchard@rooms.north.example`. Ada (`ada@south.example/laptop`) is in harbour; Ben (`ben@north.example/desk`) is in orchard.
+
+### Elements and attributes
+
+| Item | On | Sent by Openfire | Accepted by Openfire |
+|---|---|---|---|
+| `<fmuc from="...">` | presence, message | Always: the real full address of the user the stanza is from or about; for a history message, the author's real address where the room recorded it, otherwise the author's occupant address; the room's bare address for the subject at a join | Required, except on a refusal, an end notice and the subject at a join |
+| `initial="true"` on `fmuc` | join request | Always | Optional (R15, R16) |
+| `sync_stamp` on `fmuc` | presence, message | Always: XEP-0082 UTC with milliseconds. On a presence or message, the time by the sending node's clock at which its room accepted the stanza (R22, R62). On a subject, the time the subject was set, unchanged when passed on (R33) | Optional; any XEP-0082 form (R49) |
+| `origin_id` on `fmuc` | groupchat message with a body | Whenever the room has the message's identity: a UUID given by the node that first accepted the message, unchanged when passed on, in history and when sent again (R28) | Optional, and ignored unless a UUID; the nickname, `id` attribute and body are compared as well (R28) |
+| `<reject>text</reject>` in `fmuc` | presence | R4 | Ends a join attempt (R13) |
+| `<left/>` in `fmuc` | presence, bare to bare | By a joined node, in every end notice | An end notice (R52) |
+| `<stop/>` in `fmuc` | presence, bare to bare | In every end notice, by either side | An end notice (R52) |
+| `<x xmlns="http://jabber.org/protocol/muc">` | join request | Always; with `<history since="..."/>` under R62 | Marks a join request (R15, R16); `<history/>` honoured (R35) |
+| `<x xmlns="http://jabber.org/protocol/muc#user"><item/>` | presence | `affiliation` and `role` always; `jid` (the real address) only when the room is not semi-anonymous | `affiliation` and `role` read under R47; the author is always taken from `fmuc from`, and whether `jid` is present decides only whether the address may be shown locally (R38) |
+| `<delay xmlns="urn:xmpp:delay">` | history messages, messages sent back after a join (R63), subject at a join | Original time; `from` the sending room | Marks a message as history (R46); the legacy `<x xmlns="urn:xmpp:delay">` of the XEP's examples is read too |
+
+Unknown attributes and child elements of `fmuc` are ignored.
+
+### Examples
+
+Join request (R7), from the joining node:
+
+```xml
+<presence from="harbour@talk.south.example/Ada" to="orchard@rooms.north.example/Ada">
+  <show>away</show>
+  <fmuc xmlns="http://isode.com/protocol/fmuc" from="ada@south.example/laptop" initial="true" sync_stamp="2026-11-28T10:15:30.120Z"/>
+  <x xmlns="http://jabber.org/protocol/muc"><history since="2026-11-28T09:58:02.000Z"/></x>
+  <x xmlns="http://jabber.org/protocol/muc#user"><item affiliation="none" role="participant" jid="ada@south.example/laptop"/></x>
+</presence>
+```
+
+Refusal (R4):
+
+```xml
+<presence from="orchard@rooms.north.example" to="harbour@talk.south.example">
+  <fmuc xmlns="http://isode.com/protocol/fmuc"><reject>This room does not permit harbour@talk.south.example to join it.</reject></fmuc>
+</presence>
+```
+
+The joined node's answer (R9): an occupant, a history message, the subject.
+
+```xml
+<presence from="orchard@rooms.north.example/Ben" to="harbour@talk.south.example">
+  <status>In a meeting</status>
+  <fmuc xmlns="http://isode.com/protocol/fmuc" from="ben@north.example/desk" sync_stamp="2026-11-28T10:15:30.410Z"/>
+  <x xmlns="http://jabber.org/protocol/muc#user"><item affiliation="owner" role="moderator" jid="ben@north.example/desk"/></x>
+</presence>
+
+<message from="orchard@rooms.north.example/Ben" to="harbour@talk.south.example" type="groupchat" id="m-71">
+  <body>Is anyone from the south site here?</body>
+  <stanza-id xmlns="urn:xmpp:sid:0" by="orchard@rooms.north.example" id="6f1c2a9e-4b7d-4c1a-9e52-0d3b8a7f1c46"/>
+  <delay xmlns="urn:xmpp:delay" from="orchard@rooms.north.example" stamp="2026-11-28T10:02:11.900Z"/>
+  <fmuc xmlns="http://isode.com/protocol/fmuc" from="ben@north.example/desk" sync_stamp="2026-11-28T10:02:11.900Z" origin_id="6f1c2a9e-4b7d-4c1a-9e52-0d3b8a7f1c46"/>
+</message>
+
+<message from="orchard@rooms.north.example" to="harbour@talk.south.example" type="groupchat">
+  <subject>Site link trials</subject>
+  <delay xmlns="urn:xmpp:delay" from="orchard@rooms.north.example" stamp="2026-11-27T16:40:00.000Z"/>
+  <fmuc xmlns="http://isode.com/protocol/fmuc" from="orchard@rooms.north.example" sync_stamp="2026-11-27T16:40:00.000Z"/>
+</message>
+```
+
+A later join, an update and a leave on the joined node, sent to the joining node (R17 to R21). The joining node sends the same forms to the occupant's nickname in the joined room (`to="orchard@rooms.north.example/Ada"`).
+
+```xml
+<presence from="orchard@rooms.north.example/Cy" to="harbour@talk.south.example">
+  <fmuc xmlns="http://isode.com/protocol/fmuc" from="cy@north.example/phone" sync_stamp="2026-11-28T10:20:00.000Z"/>
+  <x xmlns="http://jabber.org/protocol/muc#user"><item affiliation="none" role="participant" jid="cy@north.example/phone"/></x>
+</presence>
+
+<presence from="orchard@rooms.north.example/Cy" to="harbour@talk.south.example">
+  <show>dnd</show>
+  <fmuc xmlns="http://isode.com/protocol/fmuc" from="cy@north.example/phone" sync_stamp="2026-11-28T10:21:00.000Z"/>
+  <x xmlns="http://jabber.org/protocol/muc#user"><item affiliation="none" role="participant" jid="cy@north.example/phone"/></x>
+</presence>
+
+<presence from="orchard@rooms.north.example/Cy" to="harbour@talk.south.example" type="unavailable">
+  <fmuc xmlns="http://isode.com/protocol/fmuc" from="cy@north.example/phone" sync_stamp="2026-11-28T10:30:00.000Z"/>
+  <x xmlns="http://jabber.org/protocol/muc#user"><item affiliation="none" role="none"/></x>
+</presence>
+```
+
+A message and a subject change (R26, R32), here from the joining node:
+
+```xml
+<message from="harbour@talk.south.example/Ada" to="orchard@rooms.north.example" type="groupchat" id="m-9">
+  <body>Hello from the south site</body>
+  <stanza-id xmlns="urn:xmpp:sid:0" by="harbour@talk.south.example" id="a2e7c5d0-8f31-4b6e-b2a4-7c9d1e0f3a58"/>
+  <fmuc xmlns="http://isode.com/protocol/fmuc" from="ada@south.example/laptop" sync_stamp="2026-11-28T10:22:05.300Z" origin_id="a2e7c5d0-8f31-4b6e-b2a4-7c9d1e0f3a58"/>
+</message>
+
+<message from="harbour@talk.south.example/Ada" to="orchard@rooms.north.example" type="groupchat">
+  <subject>Site link trials, week 2</subject>
+  <fmuc xmlns="http://isode.com/protocol/fmuc" from="ada@south.example/laptop" sync_stamp="2026-11-28T10:23:00.000Z"/>
+</message>
+```
+
+A private message from Ada to Ben (R30):
+
+```xml
+<message from="harbour@talk.south.example/Ada" to="orchard@rooms.north.example/Ben" type="chat">
+  <body>A word in private</body>
+  <fmuc xmlns="http://isode.com/protocol/fmuc" from="ada@south.example/laptop" sync_stamp="2026-11-28T10:24:00.000Z"/>
+</message>
+```
+
+End notices (R50 to R52), from a joined node and from a joining node:
+
+```xml
+<presence from="orchard@rooms.north.example" to="harbour@talk.south.example">
+  <fmuc xmlns="http://isode.com/protocol/fmuc"><left/><stop/></fmuc>
+</presence>
+
+<presence from="harbour@talk.south.example" to="orchard@rooms.north.example">
+  <fmuc xmlns="http://isode.com/protocol/fmuc"><stop/></fmuc>
+</presence>
+```
+
+Probe (R54) and a nickname collision returned (R24):
+
+```xml
+<iq from="harbour@talk.south.example" to="orchard@rooms.north.example" type="get" id="fmuc-probe-41">
+  <ping xmlns="urn:xmpp:ping"/>
+</iq>
+
+<presence from="harbour@talk.south.example/Cy" to="orchard@rooms.north.example" type="error">
+  <fmuc xmlns="http://isode.com/protocol/fmuc" from="cy@north.example/phone"/>
+  <error type="cancel"><conflict xmlns="urn:ietf:params:xml:ns:xmpp-stanzas"/></error>
+</presence>
+```
+
+### A peer that implements only the published XEP
+
+| Step | What Openfire sends that such a peer does not know | What Openfire does with what such a peer sends, or omits |
+|---|---|---|
+| Join request | `initial`, `sync_stamp` and `<history/>`: unknown attributes, and an element the XEP itself allows | A request without the marker from a room that is not federated is a new join (R16) |
+| Join answer | The subject from the bare address, which XEP-0045 7.2.15 permits; no echo of the request's occupant | An echoed occupant is ignored (R10); the first subject message completes the join when the peer sends no timestamps (R10); its subject is adopted whatever its address or time (R34); history without `since` filtering is de-duplicated (R28); the legacy delay element is read |
+| Presence and messages | `sync_stamp` | Missing timestamps are replaced by the time of receipt for subject ordering (R33); `since` is then omitted at the next join (R62); messages addressed to an occupant address are accepted as well as to the bare address |
+| Message identity | `origin_id` is an unknown attribute; `<stanza-id/>` is an ordinary XEP-0359 element | Without `origin_id`, the nickname, `id` attribute and body are compared; without an `id`, nothing is de-duplicated (R28), so a message that arrives twice is shown twice |
+| Ending | `<left/>` is always present in a joined node's end notice. A joining node also sends the XEP's per-occupant leaves first, so `<stop/>` adds nothing such a peer needs; what the peer does on receiving it is not known | `<left/>` alone is an end notice (R52) |
+| Link | The probe is a standard ping to a room address, which any XMPP entity must answer with a result or an error | Either answer confirms the link (R54) |
+| Messages sent again (R63, R75) | Ordinary stanzas, which a peer without R28 may show twice: those it had received before the failure but after the last answered probe was sent | Not applicable |
+| State lost without the link failing | Not applicable | Such a peer sends no end notice. When it joins again, its request is recognised as a new join in the cases R16 lists; until then its occupants stay listed |
+| Collisions, kicks | The collision error is a standard presence error | A kick notice for a local occupant is not acted on (R41) |
+
+## Compatibility
+
+### Plugins and other callers (ADR-010)
+
+- `FMUCHandler` keeps its public methods with their signatures: `join`, `propagate`, `process`, `applyConfigurationChanges`, `startOutbound`, `stop`, `stopInbound`, `stopOutbound`, `abortOutboundJoinProgress`, the static helpers and `FMUC_ENABLED`. `join` and `propagate` now always return a completed future, since nothing waits for an echo.
+- The nested classes `FMUCHandler.OutboundJoin`, `OutboundJoinProgress`, `InboundJoin` and `OutboundJoinConfiguration`, and the getters that return them, stay as deprecated read-only views for one minor release. Their mutating methods are removed, which is an API change to list in the changelog.
+- `MUCOccupant.augmentOutboundStanzaWithFMUCData` stays, deprecated, and is no longer called.
+- Behaviour changes that a caller can see, with no delegate because the meaning changes: `MUCOccupant.send` does nothing for a remote occupant (R23); `MUCRoom.setFmucInboundNodes(null)` now permits no room (R3); `MUCRoom.kickOccupant` and the role methods throw `NotAllowedException` for a remote occupant (R40); `MUCEventDispatcher.messageReceived` now also fires for remote messages (R68).
+- Changes in shared group chat code that only take effect for a room with remote occupants: a room's maximum number of occupants no longer counts them (R79); the service's idle kick and idle ping skip them (R77); a federated message is delivered and stored with a `<stanza-id/>` of the local room (R28).
+- `MUCOccupant` gains the node an occupant is known through. `MUCRoom` gains methods that `FMUCHandler` needs to admit, update and remove a remote occupant, deliver a federated message and apply a federated subject.
+
+### Stored data and upgrade (ADR-011)
+
+No schema change and no data migration. Messages stored before this change carry no identity and are recognised by the second key of R28. One stored value changes meaning: a federated room whose permitted list is unset accepted every room and now accepts none. After an upgrade, a room that other rooms join stops accepting them until an administrator lists them; the refusal names the reason, and the Federation page shows it. This is an incompatible change under ADR-011 and needs a maintainer's explicit agreement (open question 1). A stored primary-replica mode stops the room federating (R5); no installation can have one unless it was written to the database by hand.
+
+### An older Openfire on the other side
+
+| Older Openfire is | What works | What does not |
+|---|---|---|
+| The joined node | Joining, messages, joins and leaves. It ignores the marker, `sync_stamp`, `<stop/>` (it reads `<left/>`) and `<history/>`. | It discards presence updates and has every defect in the Summary on its own side. It does not answer a stray stanza with an end notice, so after it restarts this server is not told, and the federation recovers only when an administrator stops it here or the joining room empties. It keeps a stale view when this server restarts, and then sends no answer to the new join. |
+| The joining node | The same. Its second presence for each join is read as an update (R18), which carries the user's real status. | It sends no marker. After it restarts, its join is recognised in the cases R16 lists (the same full address still listed, or a nickname held through it by someone else), or when the federation was already interrupted or ended (R56, R60); otherwise it is taken for one more occupant and gets no answer. A `<stop/>`-only notice from a joining node makes it log an exception; it is never the joining node's only signal (R51). |
+
+Both sides need this change for the federation to recover from a restart. FMUC is experimental and off by default, so no switch for the old behaviour is proposed.
+
+## Open questions for the maintainers
+
+Each has the default this document takes and the alternative.
+
+1. **An unset permitted list (R3).** Default: it permits no room, which is incompatible for existing federated rooms and needs agreement under ADR-011. Alternative: it permits every room, as the Javadoc says today, leaving every existing federated room open to any room on any server until an administrator acts; or add an explicit "any room" setting.
+2. **Should hold and repeat stay (R73 to R75)?** Default: built last, as a layer behind a switch that is off. It repairs a short failure without a join and recovers more than history holds, at the cost of the heaviest state in the design, and it overlaps with what Stream Management on server-to-server connections does when that is switched on (it is off by default, so FMUC has to work without it). The question for the maintainers is whether the layer earns its place beside Stream Management. Alternatives: leave it out and rely on the join (R56 to R63) plus Stream Management where enabled; or switch it on by default.
+3. **Repair by a join that occupants do not see (R57, R10, R15), and what the joining node sends back (R63).** Default: after a failure the other side stays listed, both sides apply the new join by difference, and the joining node sends the messages from its history that the joined node missed. Alternatives: remove and re-admit the other side's occupants at each failure, which is simpler and visible; send nothing back, as in the XEP, accepting the loss in that direction.
+4. **How long the other side stays listed while it cannot be reached (R59, R61).** Default: two minutes, with no notice to occupants before that (the reasoning is under "Settings"). Alternative: a longer or shorter timeout, or a room notice as soon as a federation is interrupted.
+5. **Kicks and bans across nodes (R40, R41).** Default: a node governs only its own occupants; a moderator cannot kick a remote occupant, and a kick announced by another node is not carried out, which departs from the XEP's SHOULD. Alternative: carry out a kick announced by a federated node and let local moderators kick remote occupants, which gives each node's moderators power over the other's users.
+6. **The announced role counts for voice and the subject (R29, R32).** Default: a remote occupant's message in a moderated room and a remote subject change are accepted according to the role its node announced. Alternatives: accept everything a federated node sends; or apply the local room's lists to remote users, under which most remote users could not change the subject of a room with default settings.
+7. **Nickname collisions (R24, R25, R80).** Default: the occupant announced second is refused, and its own node removes it; in a simultaneous join both are removed. Alternative: the joined node's occupant always wins.
+8. **An administrator's stop (R71).** Default: it ends the federation now and the joining node may re-establish it; removing the room from the permitted list is what keeps it out. Alternative: a stop that holds until an administrator lifts it, which needs stored state.
+9. **Primary-replica mode (R5).** Default: removed from the code, the enum constant kept. Alternative: keep the dormant code.
+10. **History that names a current occupant (R46).** Default: refused, so a node cannot use history to put words in the mouth of someone present, at the cost of dropping genuine history when a nickname has been reused. Alternative: accept history as the peer states it.
+11. **Clocks and the subject (R33, R34, R49).** Default: live subject changes are ordered by the time each was made, a change dated more than a minute ahead is refused, and at a join the joining node adopts the joined node's subject whatever the times say. Servers whose clocks differ by more than a minute can show different subjects between joins. Alternative: no ordering by time at all (the last change received wins, and the join settles it).
+12. **Message identity on the wire (R28).** Default: a new attribute, `origin_id`, on the `fmuc` element of each message. Alternative: rely on `<stanza-id/>` elements alone, which can be switched off and of which a message can carry several.
+13. **History naming a user of this server (R46).** Default: refused, with the cost stated in the rule. Alternative: accept it from a permitted node.
+14. **The room's maximum and remote occupants (R79).** Default: remote occupants are not counted towards the room's maximum number of occupants, and up to 1000 are admitted through one node. Alternative: count them as today, or count them up to a share of the maximum.
+15. **A stanza lost when a connection is replaced within the confirmation delay.** Default: not detected without Stream Management. Alternative: record the stream ID of the outgoing server session with each stanza sent and confirm only stanzas sent on the stream that carried the probe.
+
+## Traceability
+
+Every rule is proved by at least one test. Kinds: **unit** (in `xmppserver`, no server running); **two servers** (the FMUC tests of `openfire-integration-tests`, Openfire at both ends); **wire** (the same repository, Openfire against a scripted peer that sends and checks exact stanzas, playing a joining node, a joined node and a peer that implements only the published XEP); **soak** (random joins, leaves, messages, subject changes, breaks and restarts, after which both rooms must hold the same occupants, the same subject and the same messages, each once). Classes marked * are added by this work. Each test names the rules it proves, and a check fails the build of the tests if a rule here has none.
+
+| Rules | Unit | Two servers | Wire | Soak |
+|---|---|---|---|---|
+| R1 | `FMUCDisabledTest`*, `MUCRoomTest` | `FmucMessagingIT` (unfederated control), the default run of the repository | | |
+| R2 to R5 | `FMUCHandlerTest`* | `FmucAccessIT` | `FmucJoinedNodeWireIT`* | |
+| R76, R79 | `FMUCHandlerTest`*, `FMUCValidationTest`* | | `FmucJoiningNodeWireIT`* (live traffic, and an answer without end, during a join) | yes |
+| R77 | `FMUCHandlerTest`* | `FmucOccupantsIT` (with the idle kick and idle ping set) | | |
+| R78 | `FMUCHandlerTest`* | `FmucResilienceIT` (the joined room destroyed) | `FmucJoinedNodeWireIT`* | |
+| R6 to R14 | `FMUCHandlerTest`*, `FMUCFederationTest`*, `FMUCStanzasTest`* | `FmucOccupantsIT`, `FmucMessagingIT` | `FmucJoiningNodeWireIT`*, `FmucJoinedNodeWireIT`* | yes |
+| R15, R16 | `FMUCHandlerTest`* | `FmucResilienceIT` (restarts) | `FmucJoinedNodeWireIT`*, `FmucPublishedXepPeerIT`* | yes |
+| R17 to R23 | `FMUCHandlerTest`* | `FmucOccupantsIT`, `FmucResilienceIT` (dropped client) | `FmucJoiningNodeWireIT`*, `FmucJoinedNodeWireIT`* | yes |
+| R24, R25, R80 | `FMUCHandlerTest`* | `FmucOccupantsIT` | `FmucJoinedNodeWireIT`*, `FmucJoiningNodeWireIT`* | |
+| R26 to R29 | `FMUCHandlerTest`*, `FMUCStanzasTest`* | `FmucMessagingIT`, `FmucForgedSenderIT` | `FmucJoiningNodeWireIT`*, `FmucJoinedNodeWireIT`* | yes |
+| R30, R31 | `FMUCHandlerTest`* | `FmucMessagingIT` | `FmucJoinedNodeWireIT`* | |
+| R32 to R34 | `FMUCHandlerTest`*, `FMUCStanzasTest`* | `FmucOccupantsIT`, `FmucForgedSenderIT` | `FmucJoiningNodeWireIT`* | yes |
+| R35 to R37 | `FMUCHandlerTest`* | `FmucOccupantsIT`, `FmucHistoryIT` | `FmucJoiningNodeWireIT`*, `FmucJoinedNodeWireIT`* | |
+| R38 to R41 | `FMUCHandlerTest`*, `MUCRoomTest` | `FmucForgedSenderIT` | `FmucJoinedNodeWireIT`* | |
+| R42 to R49 | `FMUCValidationTest`*, `FMUCStanzasTest`* | `FmucForgedSenderIT`, `FmucAccessIT` | `FmucJoinedNodeWireIT`* | |
+| R50 to R53 | `FMUCHandlerTest`*, `FMUCFederationTest`* | `FmucResilienceIT` (switching off and on), `FmucOccupantsIT` | `FmucJoiningNodeWireIT`*, `FmucJoinedNodeWireIT`*, `FmucPublishedXepPeerIT`* | yes |
+| R54 to R61 | `FMUCFederationTest`*, `FMUCHandlerTest`* | `FmucResilienceIT` (break, silent failure) | `FmucJoiningNodeWireIT`*, `FmucJoinedNodeWireIT`* | yes |
+| R73 to R75 | `FMUCFederationTest`*, `FMUCHandlerTest`* | `FmucResilienceIT` (break, silent failure), run a second time with the layer switched on | `FmucJoiningNodeWireIT`*, `FmucJoinedNodeWireIT`* | yes, in a run with the layer on |
+| R62 to R65 | `FMUCHandlerTest`*, `FMUCFederationTest`* | `FmucResilienceIT` (restart, crash) | `FmucJoinedNodeWireIT`*, `FmucPublishedXepPeerIT`* | yes |
+| R66, R67 | `FMUCHandlerTest`* | Every FMUC class, run a second time with Stream Management on | | |
+| R68 | `FMUCHandlerTest`* | `FmucHistoryIT` | | |
+| R69 to R72 | `FMUCHandlerTest`*, `MUCPersistenceManagerTest` | `FmucAdminConsoleIT`*, `FmucForgedSenderIT` (no ERROR logged) | | |
+
+## Implementation order
+
+1. Restructure `FMUCHandler` without changing behaviour, shown by the existing tests giving the same results before and after.
+2. Presence updates, the stored subject and the message event (R18, R19, R32, R68).
+3. The federation life cycle: join, refusal, retry, the marker, ending, the permitted list, traffic during a join, limits, idle checks; primary-replica removed (R1 to R16, R50 to R53, R76, R77, R79).
+4. Detecting a failure, interrupting the federation and repairing it by a join (R54 to R61, R66, R67, R78).
+5. Timestamps, message identity, history, subject order and resynchronisation (R26 to R28, R33 to R37, R62 to R65).
+6. Single join presence, validation, standing, private messages (R17, R20 to R23, R29 to R31, R38 to R49).
+7. Nickname collisions (R24, R25, R80).
+8. Admin console, settings descriptions, logging (R69 to R72).
+9. Hold and repeat (R73 to R75), behind its switch.
+
+The steps are the sessions of the same number in the `session_status` map at the top of this document. The work stands at the end of any step from 2 onwards. Step 9 can be left out.
+
+## Critical files
+
+| File | Purpose |
+|---|---|
+| `xmppserver/src/main/java/org/jivesoftware/openfire/muc/spi/FMUCHandler.java` | Entry points for the room and the service; applies the rules |
+| `xmppserver/src/main/java/org/jivesoftware/openfire/muc/spi/` (new classes) | Wire format, federation state and link states, timers |
+| `xmppserver/src/main/java/org/jivesoftware/openfire/muc/MUCRoom.java`, `MUCOccupant.java` | Remote occupants, delivery of federated traffic, the node an occupant is known through |
+| `xmppserver/src/main/java/org/jivesoftware/openfire/muc/spi/MultiUserChatServiceImpl.java` | Hands FMUC stanzas, errors from a peer and probe answers to `FMUCHandler` |
+| `xmppserver/src/main/webapp/muc-room-federation.jsp`, `i18n/src/main/resources/openfire_i18n.properties` | Admin console page and its text |

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -117,6 +117,12 @@ public class MUCOccupant implements Cacheable, Externalizable {
      * The address of the person on the joining FMUC node, if the person joined through FMUC (otherwise null).
      */
     private JID reportedFmucJID;
+
+    /**
+     * The bare address of the FMUC node (a room that is federated with the room that this occupant is in) through
+     * which this occupant is known, or null when no node is recorded. This value is kept in memory only.
+     */
+    private transient JID fmucNode;
 
     /**
      * A cached value for the cache size of this instance.
@@ -390,6 +396,25 @@ public class MUCOccupant implements Cacheable, Externalizable {
      */
     public boolean isRemoteFmuc() {
         return getReportedFmucAddress() != null;
+    }
+
+    /**
+     * Returns the FMUC node (a room that is federated with the room that this occupant is in) through which this
+     * occupant is known.
+     *
+     * @return the bare address of the node, or null when no node is recorded for this occupant.
+     */
+    public JID getFmucNode() {
+        return fmucNode;
+    }
+
+    /**
+     * Records the FMUC node through which this occupant is known.
+     *
+     * @param fmucNode the bare address of the node, or null for none.
+     */
+    void setFmucNode( final JID fmucNode ) {
+        this.fmucNode = fmucNode;
     }
 
     private void setRoleAddress(JID jid) {

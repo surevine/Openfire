@@ -543,8 +543,17 @@ public class FMUCStanzasTest
             () -> assertEquals("Ben", parsed.nickname(), "the nickname must be the resource of the stanza's 'from' address"),
             () -> assertEquals(Role.moderator, parsed.role(), "the announced role must be read"),
             () -> assertEquals(Affiliation.owner, parsed.affiliation(), "the announced affiliation must be read"),
-            () -> assertEquals(Instant.parse("2026-11-28T10:15:30.410Z"), parsed.stamp(), "'sync_stamp' must be read"),
             () -> assertFalse(parsed.initial(), "a presence without the marker must not be read as carrying it"));
+    }
+
+    @Test
+    @Tag("fmuc-R49")
+    public void testParsesTheTimestampOfAPresence() {
+        final FMUCStanzas.Parsed parsed = parse("<presence from='orchard@rooms.north.example/Ben' to='harbour@talk.south.example'>"
+            + "<fmuc xmlns='" + FMUC_NS + "' from='ben@north.example/desk' sync_stamp='2026-11-28T10:15:30.410Z'/>"
+            + "<x xmlns='" + MUC_USER_NS + "'><item affiliation='owner' role='moderator'/></x></presence>");
+
+        assertEquals(Instant.parse("2026-11-28T10:15:30.410Z"), parsed.stamp(), "'sync_stamp' of a presence must be read");
     }
 
     @Test

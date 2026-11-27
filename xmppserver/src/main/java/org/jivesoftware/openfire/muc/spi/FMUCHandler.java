@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2020-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2020-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,9 +29,12 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.io.Serializable;
 import java.text.ParseException;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.locks.Lock;
+import java.util.function.Supplier;
 
 // TODO: monitor health of s2s connection, somehow?
 public class FMUCHandler
@@ -67,6 +70,11 @@ public class FMUCHandler
     public static final QName FMUC = QName.get("fmuc", "http://isode.com/protocol/fmuc");
 
     /**
+     * Sends stanzas through the packet router of the server.
+     */
+    private static final FMUCOutbox ROUTER_OUTBOX = stanza -> XMPPServer.getInstance().getPacketRouter().route(stanza);
+
+    /**
      * The room for which this handler operates.
      */
     private final MUCRoom room;
@@ -98,8 +106,120 @@ public class FMUCHandler
      */
     private Map<JID, InboundJoin> inboundJoins = new HashMap<>();
 
+    /**
+     * What this handler needs from the room for which it operates.
+     */
+    private final FMUCRoom fmucRoom;
+
+    /**
+     * Sends stanzas to other FMUC nodes.
+     */
+    private final FMUCOutbox outbox;
+
+    /**
+     * The source of the current time.
+     */
+    private final Clock clock;
+
+    /**
+     * The source of the durations and limits that govern federations.
+     */
+    private final Supplier<FMUCSettings> settings;
+
+    /**
+     * Runs the task that sends queued stanzas.
+     */
+    private final Executor executor;
+
+    /**
+     * Everything that FMUC remembers for the room.
+     */
+    private final FMUCState state = new FMUCState();
+
     public FMUCHandler(@Nonnull MUCRoom chatroom) {
         this.room = chatroom;
+        this.fmucRoom = new MUCRoomFMUCAdapter(chatroom);
+        this.outbox = ROUTER_OUTBOX;
+        this.clock = Clock.systemUTC();
+        this.settings = FMUCSettings::defaults;
+        this.executor = Runnable::run;
+    }
+
+    /**
+     * Creates a handler that operates on an abstraction of a room, sends through the given outbox and reads the given
+     * clock, which allows it to be used without a running server.
+     *
+     * @param room what the handler needs from the room for which it operates.
+     * @param outbox sends stanzas to other FMUC nodes.
+     * @param clock the source of the current time.
+     * @param settings the source of the durations and limits that govern federations.
+     * @param executor runs the task that sends queued stanzas.
+     */
+    FMUCHandler(@Nonnull FMUCRoom room, @Nonnull FMUCOutbox outbox, @Nonnull Clock clock, @Nonnull Supplier<FMUCSettings> settings, @Nonnull Executor executor) {
+        this.room = null;
+        this.fmucRoom = room;
+        this.outbox = outbox;
+        this.clock = clock;
+        this.settings = settings;
+        this.executor = executor;
+    }
+
+    /**
+     * Acts on every deadline of the federations of the room that has passed. To be invoked periodically, while
+     * holding the lock of the room.
+     *
+     * @param now the current time.
+     */
+    void tick(@Nonnull Instant now) {
+        throw new UnsupportedOperationException("Not implemented yet.");
+    }
+
+    /**
+     * Processes an error stanza that was returned by, or on behalf of, a room with which the local room is federated
+     * or federating.
+     *
+     * @param stanza the error stanza.
+     */
+    void processPeerError(@Nonnull Packet stanza) {
+        throw new UnsupportedOperationException("Not implemented yet.");
+    }
+
+    /**
+     * Processes the answer to a probe that the local room sent to a room with which it is federated.
+     *
+     * @param answer the answer (a result or an error).
+     */
+    void processProbeAnswer(@Nonnull IQ answer) {
+        throw new UnsupportedOperationException("Not implemented yet.");
+    }
+
+    /**
+     * Informs the handler that a ping addressed to the local room was received from the bare address of another room.
+     *
+     * @param from the address that sent the ping.
+     */
+    void probeReceived(@Nonnull JID from) {
+        throw new UnsupportedOperationException("Not implemented yet.");
+    }
+
+    /**
+     * Returns the federation in which the local room is the joining node.
+     *
+     * @return the outbound federation, or null when there is none.
+     */
+    @Nullable
+    FMUCFederation getOutboundFederation() {
+        return state.getOutbound();
+    }
+
+    /**
+     * Returns the federations in which the local room is the joined node.
+     *
+     * @return an unmodifiable view of the inbound federations.
+     */
+    @Nonnull
+    Collection<FMUCFederation> getInboundFederations() {
+        return state.getInbound();
     }
 
     /**

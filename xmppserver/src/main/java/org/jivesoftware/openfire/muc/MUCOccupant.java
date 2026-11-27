@@ -119,6 +119,12 @@ public class MUCOccupant implements Cacheable, Externalizable {
     private JID reportedFmucJID;
 
     /**
+     * The bare address of the FMUC node (a room that is federated with the room that this occupant is in) through
+     * which this occupant is known, or null when no node is recorded. This value is kept in memory only.
+     */
+    private transient JID fmucNode;
+
+    /**
      * A cached value for the cache size of this instance.
      */
     private transient int cacheSize;
@@ -398,6 +404,25 @@ public class MUCOccupant implements Cacheable, Externalizable {
      */
     public boolean isRemoteFmuc() {
         return getReportedFmucAddress() != null;
+    }
+
+    /**
+     * Returns the FMUC node (a room that is federated with the room that this occupant is in) through which this
+     * occupant is known.
+     *
+     * @return the bare address of the node, or null when no node is recorded for this occupant.
+     */
+    public JID getFmucNode() {
+        return fmucNode;
+    }
+
+    /**
+     * Records the FMUC node through which this occupant is known.
+     *
+     * @param fmucNode the bare address of the node, or null for none.
+     */
+    void setFmucNode( final JID fmucNode ) {
+        this.fmucNode = fmucNode;
     }
 
     private void setRoleAddress(JID jid) {

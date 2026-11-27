@@ -1852,6 +1852,7 @@ public class FMUCHandlerTest
     {
         @Test
         @Tag("fmuc-R18")
+        @Tag("fmuc-needs-R9")
         public void testAvailablePresenceFromAnAuthorWhoIsNotInTheRoomIsAJoin() {
             h.acceptJoinFrom(WEST, "Cy");
 
@@ -1869,6 +1870,7 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R18")
+        @Tag("fmuc-needs-R9")
         public void testAvailablePresenceFromAKnownAuthorIsAnUpdate() {
             final String cy = h.acceptJoinFrom(WEST, "Cy");
 
@@ -1885,6 +1887,7 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R18")
+        @Tag("fmuc-needs-R9")
         public void testUnavailablePresenceFromAKnownAuthorIsALeave() {
             final String cy = h.acceptJoinFrom(WEST, "Cy");
             h.receive(h.peerPresence(WEST, "Dee", DEE, ""));
@@ -1899,6 +1902,7 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R18")
+        @Tag("fmuc-needs-R9")
         public void testUnavailablePresenceFromAnAuthorWhoIsNotInTheRoomIsIgnored() {
             h.acceptJoinFrom(WEST, "Cy");
 
@@ -1909,6 +1913,7 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R18")
+        @Tag("fmuc-needs-R9")
         public void testPresenceThatChangesNothingIsNotShown() {
             final String cy = h.acceptJoinFrom(WEST, "Cy");
             final String presence = h.peerPresence(WEST, "Cy", cy, "<show>dnd</show><status>In a meeting</status>");
@@ -1924,6 +1929,7 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R19")
+        @Tag("fmuc-needs-R9")
         public void testChangeOfPresenceByALocalOccupantIsSentToAJoiningNode() {
             final MUCOccupant ada = h.localJoins("Ada");
             h.acceptJoinFrom(WEST, "Cy");
@@ -2314,6 +2320,7 @@ public class FMUCHandlerTest
     {
         @Test
         @Tag("fmuc-R68")
+        @Tag("fmuc-needs-R9")
         public void testMessageAcceptedFromANodeIsHandedToTheRoomOnce() {
             final String cy = h.acceptJoinFrom(WEST, "Cy");
 
@@ -2744,6 +2751,7 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R32")
+        @Tag("fmuc-needs-R9")
         public void testSubjectChangeOfARemoteModeratorIsStoredAsTheRoomsSubject() {
             westWithAParticipantAModeratorAndAVisitor();
             h.room.occupantsCanChangeSubject = false;
@@ -2759,6 +2767,7 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R32")
+        @Tag("fmuc-needs-R9")
         public void testSubjectChangeOfARemoteParticipantIsRefusedWhereOccupantsMayNotChangeTheSubject() {
             final String cy = westWithAParticipantAModeratorAndAVisitor();
             h.room.occupantsCanChangeSubject = false;
@@ -2772,6 +2781,7 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R32")
+        @Tag("fmuc-needs-R9")
         public void testSubjectChangeOfARemoteParticipantIsAcceptedWhereOccupantsMayChangeTheSubject() {
             final String cy = westWithAParticipantAModeratorAndAVisitor();
             h.room.occupantsCanChangeSubject = true;
@@ -2784,6 +2794,7 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R32")
+        @Tag("fmuc-needs-R9")
         public void testSubjectChangeOfARemoteVisitorIsRefused() {
             westWithAParticipantAModeratorAndAVisitor();
             h.room.occupantsCanChangeSubject = true;
@@ -2796,6 +2807,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R32")
         @Tag("fmuc-needs-R22")
+        @Tag("fmuc-needs-R9")
         public void testRefusedSubjectChangeIsNotPassedOn() {
             h.federateWithNorth();
             final String cy = westWithAParticipantAModeratorAndAVisitor();
@@ -3508,6 +3520,8 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R10")
         @Tag("fmuc-needs-R57")
+        @Tag("fmuc-needs-R55")
+        @Tag("fmuc-needs-R56")
         public void testJoinAfterAFailureIsAppliedByDifference() {
             northFailedWithBenAndCyListed();
             h.elapse(h.settings.get().retryInitial().plusSeconds(2));
@@ -3528,6 +3542,8 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R10")
         @Tag("fmuc-needs-R57")
+        @Tag("fmuc-needs-R55")
+        @Tag("fmuc-needs-R56")
         public void testJoinAfterAFailureUpdatesAnOccupantWhosePresenceChanged() {
             northFailedWithBenAndCyListed();
             h.elapse(h.settings.get().retryInitial().plusSeconds(2));
@@ -3544,6 +3560,8 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R57")
+        @Tag("fmuc-needs-R55")
+        @Tag("fmuc-needs-R56")
         public void testRefusalAfterAFailureRemovesTheOtherSidesOccupants() {
             northFailedWithBenAndCyListed();
             h.elapse(h.settings.get().retryInitial().plusSeconds(2));

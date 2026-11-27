@@ -211,6 +211,16 @@ interface FMUCRoom
      */
     void mergeHistory(List<Message> messages);
 
+    /**
+     * Returns the number of messages that the history of the room keeps. A room that keeps no history returns zero,
+     * and a room that keeps all messages returns Integer.MAX_VALUE.
+     *
+     * @return the largest number of messages that the history of the room holds.
+     */
+    default int getHistoryLimit() {
+        throw new UnsupportedOperationException("Not implemented.");
+    }
+
     // The methods below give FMUCHandler the operations of MUCRoom that it used before this interface existed. Each
     // behaves as the method of MUCRoom of the same name. They are default methods so that an implementation other
     // than MUCRoomFMUCAdapter need not provide them, and are removed as the methods above take over.

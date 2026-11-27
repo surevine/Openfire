@@ -1806,5 +1806,1312 @@ public class FMUCHandlerTest
         }
     }
 
+    // ================================================================================================================
+    // Presence (R17 to R23, R38, R41)
+    // ================================================================================================================
+
+    @Nested
+    public class Presences
+    {
+        @Test
+        @Tag("fmuc-R18")
+        public void testAvailablePresenceFromAnAuthorWhoIsNotInTheRoomIsAJoin() {
+            h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive(h.peerPresence(WEST, "Dee", DEE, "<show>away</show><status>On the train</status>"));
+
+            assertEquals(List.of("Dee"), nicknames(h.room.admitted), "an available presence from an author who is not in the room is a join");
+            final FMUCFakeRoom.Entry dee = h.room.admitted.get(0);
+            assertAll(
+                () -> assertEquals(WEST, dee.node, "the occupant is known through the node that announced it"),
+                () -> assertEquals(new JID(DEE), dee.user, "the occupant's real address is the one in 'fmuc from'"),
+                () -> assertEquals(Presence.Show.away, dee.presence.getShow(), "the occupant is admitted with the 'show' it joined with"),
+                () -> assertEquals("On the train", dee.presence.getStatus(), "the occupant is admitted with the 'status' it joined with"),
+                () -> assertFalse(dee.presence.toXML().contains(FMUC_NS), "the presence shown to local occupants carries no 'fmuc' payload"));
+        }
+
+        @Test
+        @Tag("fmuc-R18")
+        public void testAvailablePresenceFromAKnownAuthorIsAnUpdate() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive(h.peerPresence(WEST, "Cy", cy, "<show>dnd</show><status>In a meeting</status>"));
+
+            assertAll(
+                () -> assertTrue(h.room.admitted.isEmpty(), "an available presence from an author known through that node is an update, not a join: " + h.room.events),
+                () -> assertTrue(h.room.removed.isEmpty(), "an update removes nobody: " + h.room.events),
+                () -> assertEquals(List.of("Cy"), nicknames(h.room.updated), "the update is shown to local occupants"),
+                () -> assertEquals(Presence.Show.dnd, h.room.entry(h.room.occupant("Cy")).presence.getShow(), "the occupant has the new 'show'"),
+                () -> assertEquals("In a meeting", h.room.entry(h.room.occupant("Cy")).presence.getStatus(), "the occupant has the new 'status'"),
+                () -> assertFalse(h.room.entry(h.room.occupant("Cy")).presence.toXML().contains(FMUC_NS), "the presence shown to local occupants carries no 'fmuc' payload"));
+        }
+
+        @Test
+        @Tag("fmuc-R18")
+        public void testUnavailablePresenceFromAKnownAuthorIsALeave() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            h.receive(h.peerPresence(WEST, "Dee", DEE, ""));
+            h.forget();
+
+            h.receive(h.peerLeave(WEST, "Dee", DEE));
+
+            assertAll(
+                () -> assertEquals(List.of("Dee"), h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).collect(Collectors.toList()), "an unavailable presence from an occupant known through that node is a leave"),
+                () -> assertEquals(List.of("Cy"), h.room.nicknamesThrough(WEST), "the other occupant of the node stays"));
+        }
+
+        @Test
+        @Tag("fmuc-R18")
+        public void testUnavailablePresenceFromAnAuthorWhoIsNotInTheRoomIsIgnored() {
+            h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive(h.peerLeave(WEST, "Dee", DEE));
+
+            assertTrue(h.room.events.isEmpty(), "an unavailable presence from an author who is not an occupant known through that node is ignored: " + h.room.events);
+        }
+
+        @Test
+        @Tag("fmuc-R18")
+        public void testPresenceThatChangesNothingIsNotShown() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            final String presence = h.peerPresence(WEST, "Cy", cy, "<show>dnd</show><status>In a meeting</status>");
+            h.receive(presence);
+            h.forget();
+
+            h.receive(presence);
+            h.clock.advance(Duration.ofSeconds(5));
+            h.receive(h.peerPresence(WEST, "Cy", cy, "<show>dnd</show><status>In a meeting</status>"));
+
+            assertTrue(h.room.events.isEmpty(), "a presence with the same payloads, role, affiliation and nickname as the occupant already has is not shown to local occupants: receiving it twice has the effect of receiving it once: " + h.room.events);
+        }
+
+        @Test
+        @Tag("fmuc-R19")
+        public void testChangeOfPresenceByALocalOccupantIsSentToAJoiningNode() {
+            final MUCOccupant ada = h.localJoins("Ada");
+            h.acceptJoinFrom(WEST, "Cy");
+
+            h.localUpdates(ada, "<show>dnd</show><status>Busy</status>");
+
+            assertEquals(1, h.presencesTo(WEST).size(), "a change of presence by a contributed occupant is sent to a federated node, once: " + describe(h.sentTo(WEST)));
+            final Presence update = h.presencesTo(WEST).get(0);
+            assertAll(
+                () -> assertEquals(new JID(ROOM + "/Ada"), update.getFrom(), "the update comes from the occupant's address in the local room"),
+                () -> assertEquals(WEST, update.getTo(), "a joined node sends to the joining room's bare address"),
+                () -> assertNull(update.getType(), "the update is an available presence"),
+                () -> assertEquals(Presence.Show.dnd, update.getShow(), "the update carries the new 'show'"),
+                () -> assertEquals("Busy", update.getStatus(), "the update carries the new 'status'"),
+                () -> assertEquals(1, fmucs(update).size(), "the update carries one 'fmuc' element"),
+                () -> assertEquals(localUser("Ada").toString(), fmucAttribute(update, "from"), "the 'fmuc' element names the user's real address"));
+        }
+
+        @Test
+        @Tag("fmuc-R19")
+        @Tag("fmuc-needs-R10")
+        public void testChangeOfPresenceByALocalOccupantIsSentToTheJoinedNode() {
+            final MUCOccupant ada = h.federateWithNorth();
+
+            h.localUpdates(ada, "<show>xa</show><status>Gone for the day</status><c xmlns='http://jabber.org/protocol/caps' hash='sha-1' node='https://example.org/client' ver='abc'/>");
+
+            assertEquals(1, h.presencesTo(NORTH).size(), "a change of presence by a contributed occupant is sent to the joined node, once: " + describe(h.sentTo(NORTH)));
+            final Presence update = h.presencesTo(NORTH).get(0);
+            assertAll(
+                () -> assertEquals(new JID(ROOM + "/Ada"), update.getFrom(), "the update comes from the occupant's address in the local room"),
+                () -> assertEquals(new JID(NORTH + "/Ada"), update.getTo(), "a joining node sends to the occupant's nickname in the joined room"),
+                () -> assertEquals(Presence.Show.xa, update.getShow(), "the update carries the new 'show'"),
+                () -> assertEquals("Gone for the day", update.getStatus(), "the update carries the new 'status'"),
+                () -> assertNotNull(update.getChildElement("c", "http://jabber.org/protocol/caps"), "the update carries the other payloads of the presence"),
+                () -> assertEquals(localUser("Ada").toString(), fmucAttribute(update, "from"), "the 'fmuc' element names the user's real address"));
+        }
+
+        @Test
+        @Tag("fmuc-R17")
+        public void testJoinOfALocalUserIsSentToTheJoinedNodeOnceAsTheUsersOwnPresence() {
+            h.federateWithNorth();
+
+            h.localJoins("Bea", "<show>away</show><status>Set before joining</status>");
+
+            assertEquals(1, h.presencesTo(NORTH).size(), "a contributed occupant's join is sent to a federated node once: " + describe(h.sentTo(NORTH)));
+            final Presence join = h.presencesTo(NORTH).get(0);
+            assertAll(
+                () -> assertEquals(new JID(ROOM + "/Bea"), join.getFrom(), "the join comes from the occupant's address in the local room"),
+                () -> assertEquals(new JID(NORTH + "/Bea"), join.getTo(), "a joining node sends to the occupant's nickname in the joined room"),
+                () -> assertNull(join.getType(), "a join is an available presence"),
+                () -> assertEquals(Presence.Show.away, join.getShow(), "the join is the occupant's own presence, with the 'show' set before joining"),
+                () -> assertEquals("Set before joining", join.getStatus(), "the join is the occupant's own presence, with the 'status' set before joining"),
+                () -> assertNull(join.getChildElement("x", MUC_NS), "only a join request carries the 'muc' element"),
+                () -> assertNull(fmucAttribute(join, "initial"), "only a join request carries the first-join marker"),
+                () -> assertEquals(localUser("Bea").toString(), fmucAttribute(join, "from"), "the 'fmuc' element names the user's real address"),
+                () -> assertEquals("participant", item(join).attributeValue("role"), "the join states the occupant's role"));
+        }
+
+        @Test
+        @Tag("fmuc-R17")
+        public void testJoinOfALocalUserIsSentToAJoiningNodeOnce() {
+            h.acceptJoinFrom(WEST, "Cy");
+
+            h.localJoins("Bea", "<status>Set before joining</status>");
+
+            assertEquals(1, h.presencesTo(WEST).size(), "a contributed occupant's join is sent to a federated node once: " + describe(h.sentTo(WEST)));
+            assertAll(
+                () -> assertEquals(WEST, h.presencesTo(WEST).get(0).getTo(), "a joined node sends to the joining room's bare address"),
+                () -> assertEquals("Set before joining", h.presencesTo(WEST).get(0).getStatus(), "the join is the occupant's own presence"),
+                () -> assertNull(h.presencesTo(WEST).get(0).getChildElement("x", MUC_NS), "only a join request carries the 'muc' element"));
+        }
+
+        @Test
+        @Tag("fmuc-R20")
+        public void testNicknameChangeOfALocalOccupantIsSentAsTheTwoPresencesOfXep0045() {
+            final MUCOccupant ada = h.federateWithNorth();
+
+            h.localRenames(ada, "Countess");
+
+            final List<Presence> sent = h.presencesTo(NORTH);
+            assertEquals(2, sent.size(), "a contributed occupant's change of nickname is sent as two presences: " + describe(h.sentTo(NORTH)));
+            assertAll(
+                () -> assertEquals(new JID(ROOM + "/Ada"), sent.get(0).getFrom(), "the first presence comes from the old nickname"),
+                () -> assertEquals(Presence.Type.unavailable, sent.get(0).getType(), "the first presence is unavailable"),
+                () -> assertTrue(statusCodes(sent.get(0)).contains("303"), "the first presence carries status code 303"),
+                () -> assertEquals("Countess", item(sent.get(0)).attributeValue("nick"), "the first presence names the new nickname"),
+                () -> assertEquals(localUser("Ada").toString(), fmucAttribute(sent.get(0), "from"), "the 'fmuc' element names the user's real address"),
+                () -> assertEquals(new JID(ROOM + "/Countess"), sent.get(1).getFrom(), "the second presence comes from the new nickname"),
+                () -> assertNull(sent.get(1).getType(), "the second presence is available"),
+                () -> assertEquals(localUser("Ada").toString(), fmucAttribute(sent.get(1), "from"), "the 'fmuc' element names the user's real address"));
+        }
+
+        @Test
+        @Tag("fmuc-R20")
+        public void testUnavailablePresenceWithStatus303RenamesTheOccupant() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive("<presence type='unavailable' from='" + WEST + "/Cy' to='" + ROOM + "/Cy'>" + h.fmucElement(cy)
+                + "<x xmlns='" + MUC_USER_NS + "'><item affiliation='none' role='participant' nick='Cyrus'/><status code='303'/></x></presence>");
+            h.receive(h.peerPresence(WEST, "Cyrus", cy, ""));
+
+            assertAll(
+                () -> assertEquals(List.of("Cy -> Cyrus"), h.room.renamed, "an unavailable presence with status 303 and a new nickname renames the occupant"),
+                () -> assertTrue(h.room.removed.isEmpty(), "a nickname change is not a leave: " + h.room.events),
+                () -> assertTrue(h.room.admitted.isEmpty(), "the presence under the new nickname is not a join: " + h.room.events),
+                () -> assertEquals(List.of("Cyrus"), h.room.nicknamesThrough(WEST), "the occupant is listed under its new nickname"));
+        }
+
+        @Test
+        @Tag("fmuc-R20")
+        public void testAvailablePresenceUnderANewNicknameForAKnownAuthorIsARename() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive(h.peerPresence(WEST, "Cyrus", cy, ""));
+
+            assertAll(
+                () -> assertEquals(List.of("Cy -> Cyrus"), h.room.renamed, "an available presence under a new nickname for a known author is a rename"),
+                () -> assertTrue(h.room.admitted.isEmpty(), "it is not a second occupant: " + h.room.events),
+                () -> assertEquals(List.of("Cyrus"), h.room.nicknamesThrough(WEST), "the occupant is listed once, under its new nickname"));
+        }
+
+        @Test
+        @Tag("fmuc-R21")
+        public void testLeaveOfALocalOccupantIsSentAsAnUnavailablePresenceWithRoleNone() {
+            h.federateWithNorth();
+            h.acceptJoinFrom(WEST, "Cy");
+            final MUCOccupant bea = h.localJoins("Bea");
+            h.forget();
+
+            h.localLeaves(bea);
+
+            assertEquals(1, h.presencesTo(NORTH).size(), "a contributed occupant's leave is sent to the joined node, once: " + describe(h.sentTo(NORTH)));
+            assertEquals(1, h.presencesTo(WEST).size(), "a contributed occupant's leave is sent to a joining node, once: " + describe(h.sentTo(WEST)));
+            final Presence toNorth = h.presencesTo(NORTH).get(0);
+            final Presence toWest = h.presencesTo(WEST).get(0);
+            assertAll(
+                () -> assertEquals(Presence.Type.unavailable, toNorth.getType(), "a leave is an unavailable presence"),
+                () -> assertEquals("none", item(toNorth).attributeValue("role"), "a leave carries role 'none'"),
+                () -> assertEquals(new JID(ROOM + "/Bea"), toNorth.getFrom(), "the leave comes from the occupant's address in the local room"),
+                () -> assertEquals(new JID(NORTH + "/Bea"), toNorth.getTo(), "a joining node sends to the occupant's nickname in the joined room"),
+                () -> assertEquals(localUser("Bea").toString(), fmucAttribute(toNorth, "from"), "the 'fmuc' element names the user's real address"),
+                () -> assertEquals(Presence.Type.unavailable, toWest.getType(), "a leave is an unavailable presence"),
+                () -> assertEquals("none", item(toWest).attributeValue("role"), "a leave carries role 'none'"),
+                () -> assertEquals(WEST, toWest.getTo(), "a joined node sends to the joining room's bare address"));
+        }
+
+        @Test
+        @Tag("fmuc-R21")
+        public void testRemovalOfALocalOccupantByAModeratorIsSentAsALeave() {
+            h.federateWithNorth();
+            final MUCOccupant bea = h.localJoins("Bea");
+            h.forget();
+            final Presence kicked = bea.getPresence();
+            kicked.setType(Presence.Type.unavailable);
+            final Element x = kicked.getChildElement("x", MUC_USER_NS);
+            x.element("item").addAttribute("role", "none");
+            x.addElement("status").addAttribute("code", "307");
+
+            h.handler.propagate(kicked, bea);
+            h.room.removeSilently(bea);
+
+            assertEquals(1, h.presencesTo(NORTH).size(), "a contributed occupant's leave, whatever its cause, is sent to federated nodes: " + describe(h.sentTo(NORTH)));
+            assertAll(
+                () -> assertEquals(Presence.Type.unavailable, h.presencesTo(NORTH).get(0).getType(), "a leave is an unavailable presence"),
+                () -> assertEquals("none", item(h.presencesTo(NORTH).get(0)).attributeValue("role"), "a leave carries role 'none'"),
+                () -> assertEquals("Bea", nicknameOf(h.presencesTo(NORTH).get(0)), "the leave is that of the removed occupant"));
+        }
+
+        /**
+         * The room under test joined NORTH with Ada, and WEST (with Cy) and EAST (with Eve) joined it.
+         *
+         * @return the real address of Cy.
+         */
+        private String threeNodes() {
+            h.room.occupantsCanChangeSubject = true;
+            h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            h.acceptJoinFrom(EAST, "Eve");
+            return cy;
+        }
+
+        @Test
+        @Tag("fmuc-R22")
+        public void testPresenceAcceptedFromOneNodeIsSentToEveryOtherFederatedNodeAndNotBack() {
+            threeNodes();
+            final String presence = h.peerPresence(WEST, "Dee", DEE, "<status>Hello all</status>");
+            h.clock.advance(Duration.ofSeconds(5));
+
+            h.receive(presence);
+
+            assertEquals(1, h.presencesTo(NORTH).size(), "a presence accepted from one node is sent to the joined node: " + describe(h.sentTo(NORTH)));
+            assertEquals(1, h.presencesTo(EAST).size(), "a presence accepted from one node is sent to every other joining node: " + describe(h.sentTo(EAST)));
+            final Presence toNorth = h.presencesTo(NORTH).get(0);
+            final Presence toEast = h.presencesTo(EAST).get(0);
+            assertAll(
+                () -> assertTrue(h.stanzasTo(WEST).isEmpty(), "it is never sent to the node it came from: " + describe(h.sentTo(WEST))),
+                () -> assertEquals(new JID(ROOM + "/Dee"), toNorth.getFrom(), "it is sent from the occupant's address in the local room"),
+                () -> assertEquals(new JID(NORTH + "/Dee"), toNorth.getTo(), "a joining node sends to the occupant's nickname in the joined room"),
+                () -> assertEquals(DEE, fmucAttribute(toNorth, "from"), "its author is unchanged"),
+                () -> assertEquals("Hello all", toNorth.getStatus(), "its payload is unchanged"),
+                () -> assertEquals(EAST, toEast.getTo(), "a joined node sends to the joining room's bare address"),
+                () -> assertEquals(DEE, fmucAttribute(toEast, "from"), "its author is unchanged"),
+                () -> assertEquals(h.now(), Instant.parse(fmucAttribute(toNorth, "sync_stamp")), "its 'sync_stamp' is the passing node's own: the time this room accepted it"));
+        }
+
+        @Test
+        @Tag("fmuc-R22")
+        public void testLeaveAcceptedFromOneNodeIsPassedOn() {
+            final String cy = threeNodes();
+            h.receive(h.peerPresence(WEST, "Dee", DEE, ""));
+            h.forget();
+
+            h.receive(h.peerLeave(WEST, "Dee", DEE));
+
+            assertAll(
+                () -> assertEquals(1, h.presencesTo(NORTH).stream().filter(presence -> presence.getType() == Presence.Type.unavailable && "Dee".equals(nicknameOf(presence))).count(), "a leave accepted from one node is sent to the joined node: " + describe(h.sentTo(NORTH))),
+                () -> assertEquals(1, h.presencesTo(EAST).stream().filter(presence -> presence.getType() == Presence.Type.unavailable && "Dee".equals(nicknameOf(presence))).count(), "a leave accepted from one node is sent to every other joining node: " + describe(h.sentTo(EAST))),
+                () -> assertTrue(h.stanzasTo(WEST).isEmpty(), "it is never sent to the node it came from: " + describe(h.sentTo(WEST))));
+        }
+
+        @Test
+        @Tag("fmuc-R22")
+        public void testPresenceThatChangesNothingIsNotPassedOn() {
+            final String cy = threeNodes();
+            final String presence = h.peerPresence(WEST, "Cy", cy, "<show>dnd</show>");
+            h.receive(presence);
+            h.forget();
+
+            h.receive(presence);
+
+            assertTrue(h.sent().stream().noneMatch(stanza -> stanza instanceof Presence), "a presence that changes nothing is not passed on: " + describe(h.sent()));
+        }
+
+        @Test
+        @Tag("fmuc-R22")
+        public void testMessageAcceptedFromOneNodeIsPassedOnWithItsAuthorAndIdentityUnchanged() {
+            final String cy = threeNodes();
+            final String originId = UUID.randomUUID().toString();
+            final String message = h.peerMessage(WEST, "Cy", cy, "m-7", "Hello from the west", originId);
+            h.clock.advance(Duration.ofSeconds(5));
+
+            h.receive(message);
+
+            assertEquals(1, chatTo(NORTH).size(), "a message accepted from one node is sent to the joined node: " + describe(h.sentTo(NORTH)));
+            assertEquals(1, chatTo(EAST).size(), "a message accepted from one node is sent to every other joining node: " + describe(h.sentTo(EAST)));
+            final Message toNorth = chatTo(NORTH).get(0);
+            assertAll(
+                () -> assertTrue(h.stanzasTo(WEST).isEmpty(), "it is never sent to the node it came from: " + describe(h.sentTo(WEST))),
+                () -> assertEquals(new JID(ROOM + "/Cy"), toNorth.getFrom(), "it is sent from the author's occupant address in the local room"),
+                () -> assertEquals(NORTH, toNorth.getTo(), "a message goes to the peer room's bare address"),
+                () -> assertEquals(EAST, chatTo(EAST).get(0).getTo(), "a message goes to the peer room's bare address"),
+                () -> assertEquals("Hello from the west", toNorth.getBody(), "its body is unchanged"),
+                () -> assertEquals("m-7", toNorth.getID(), "its 'id' attribute is unchanged"),
+                () -> assertEquals(cy, fmucAttribute(toNorth, "from"), "its author is unchanged"),
+                () -> assertEquals(originId, fmucAttribute(toNorth, "origin_id"), "its identity is never changed when it is passed on"),
+                () -> assertEquals(originId, fmucAttribute(chatTo(EAST).get(0), "origin_id"), "its identity is never changed when it is passed on"),
+                () -> assertEquals(h.now(), Instant.parse(fmucAttribute(toNorth, "sync_stamp")), "its 'sync_stamp' is the passing node's own: the time this room accepted it"));
+        }
+
+        @Test
+        @Tag("fmuc-R22")
+        public void testMessageFromTheJoinedNodeIsPassedOnToEveryJoiningNode() {
+            threeNodes();
+            final String originId = UUID.randomUUID().toString();
+
+            h.receive(h.peerMessage(NORTH, "Ben", BEN, "m-8", "Hello from the north", originId));
+
+            assertAll(
+                () -> assertEquals(1, chatTo(WEST).size(), "a message accepted from the joined node is sent to every joining node: " + describe(h.sentTo(WEST))),
+                () -> assertEquals(1, chatTo(EAST).size(), "a message accepted from the joined node is sent to every joining node: " + describe(h.sentTo(EAST))),
+                () -> assertTrue(h.stanzasTo(NORTH).isEmpty(), "it is never sent to the node it came from: " + describe(h.sentTo(NORTH))),
+                () -> assertEquals(new JID(ROOM + "/Ben"), chatTo(WEST).get(0).getFrom(), "it is sent from the author's occupant address in the local room"),
+                () -> assertEquals(BEN, fmucAttribute(chatTo(WEST).get(0), "from"), "its author is unchanged"),
+                () -> assertEquals(originId, fmucAttribute(chatTo(WEST).get(0), "origin_id"), "its identity is unchanged"));
+        }
+
+        @Test
+        @Tag("fmuc-R22")
+        public void testSubjectChangeIsPassedOnWithTheTimeItWasMade() {
+            final String cy = threeNodes();
+            final Instant madeAt = h.now().plusMillis(250);
+            final String change = h.peerSubject(WEST, "Cy", cy, "A subject from the west", madeAt);
+            h.clock.advance(Duration.ofSeconds(5));
+
+            h.receive(change);
+
+            assertEquals(1, subjectsTo(NORTH).size(), "a subject change accepted from one node is sent to the joined node: " + describe(h.sentTo(NORTH)));
+            assertEquals(1, subjectsTo(EAST).size(), "a subject change accepted from one node is sent to every other joining node: " + describe(h.sentTo(EAST)));
+            assertAll(
+                () -> assertTrue(h.stanzasTo(WEST).isEmpty(), "it is never sent to the node it came from: " + describe(h.sentTo(WEST))),
+                () -> assertEquals("A subject from the west", subjectsTo(NORTH).get(0).getSubject(), "the subject is unchanged"),
+                () -> assertEquals(cy, fmucAttribute(subjectsTo(NORTH).get(0), "from"), "its author is unchanged"),
+                () -> assertEquals(madeAt, Instant.parse(fmucAttribute(subjectsTo(NORTH).get(0), "sync_stamp")), "the time of a subject change is kept unchanged when it is passed on"),
+                () -> assertEquals(madeAt, Instant.parse(fmucAttribute(subjectsTo(EAST).get(0), "sync_stamp")), "the time of a subject change is kept unchanged when it is passed on"));
+        }
+
+        @Test
+        @Tag("fmuc-R23")
+        public void testNothingIsSentStraightToTheRealAddressOfARemoteOccupant() {
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            final MUCOccupant ben = h.room.occupant("Ben");
+            org.mockito.Mockito.clearInvocations(FMUCTestHarness.router);
+
+            h.localUpdates(ada, "<show>away</show>");
+            h.localSays(ada, "m1", "Hello");
+            h.localWhispers(ada, ben, "A word in private");
+            h.localSetsSubject(ada, "New subject");
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-2", "Hello from the west", UUID.randomUUID().toString()));
+            h.receive(h.peerLeave(NORTH, "Ben", BEN));
+
+            final List<JID> rooms = List.of(NORTH, WEST);
+            assertAll(
+                () -> assertFalse(h.sent().isEmpty(), "scenario: stanzas must have been sent to the other rooms"),
+                () -> assertTrue(h.sent().stream().allMatch(stanza -> stanza.getTo() != null && rooms.contains(stanza.getTo().asBareJID())),
+                    "every stanza goes to a room: none goes to the real address of an occupant known through a node: " + describe(h.sent())),
+                () -> org.mockito.Mockito.verifyNoInteractions(FMUCTestHarness.router));
+        }
+
+        @Test
+        @Tag("fmuc-R38")
+        public void testRemoteOccupantIsShownWithTheRoleAndAffiliationItsNodeAnnounced() {
+            h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive(h.peerPresence(WEST, "Dee", DEE, "", "moderator", "admin"));
+
+            assertEquals(List.of("Dee"), nicknames(h.room.admitted), "scenario: Dee must be admitted");
+            assertAll(
+                () -> assertEquals(Role.moderator, h.room.admitted.get(0).role, "a remote occupant is shown with the role its node announced"),
+                () -> assertEquals(Affiliation.admin, h.room.admitted.get(0).affiliation, "a remote occupant is shown with the affiliation its node announced"));
+        }
+
+        @Test
+        @Tag("fmuc-R38")
+        public void testChangeOfRoleAnnouncedLaterIsShown() {
+            h.acceptJoinFrom(WEST, "Cy");
+            h.receive(h.peerPresence(WEST, "Dee", DEE, "", "participant", "none"));
+            h.forget();
+
+            h.receive(h.peerPresence(WEST, "Dee", DEE, "", "visitor", "member"));
+
+            assertEquals(List.of("Dee"), nicknames(h.room.updated), "a change of role or affiliation announced later is shown");
+            assertAll(
+                () -> assertEquals(Role.visitor, h.room.updated.get(0).role, "the occupant has the role that was announced"),
+                () -> assertEquals(Affiliation.member, h.room.updated.get(0).affiliation, "the occupant has the affiliation that was announced"));
+        }
+
+        @Test
+        @Tag("fmuc-R38")
+        public void testRealAddressReachesTheRoomOnlyWhenTheNodeIncludedItInTheItem() {
+            h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive("<presence from='" + WEST + "/Dee' to='" + ROOM + "/Dee'>" + h.fmucElement(DEE) + FMUCTestHarness.item("participant", "none", null) + "</presence>");
+            h.receive("<presence from='" + WEST + "/Fay' to='" + ROOM + "/Fay'>" + h.fmucElement("fay@west.example/laptop") + FMUCTestHarness.item("participant", "none", "fay@west.example/laptop") + "</presence>");
+
+            assertEquals(List.of("Dee", "Fay"), nicknames(h.room.admitted), "scenario: both occupants must be admitted");
+            final Presence withheld = h.room.admitted.get(0).presence;
+            final Presence shown = h.room.admitted.get(1).presence;
+            assertAll(
+                () -> assertEquals(new JID(DEE), h.room.admitted.get(0).user, "'fmuc from' always carries the real address between nodes"),
+                () -> assertFalse(withheld.toXML().contains("dee@west.example"), "a room that withheld its occupant's address must not have it revealed here: the presence that is shown must not carry it: " + withheld.toXML()),
+                () -> assertNotNull(item(shown), "the item that the node sent is kept on the presence that is shown"),
+                () -> assertEquals("fay@west.example/laptop", item(shown).attributeValue("jid"), "the real address is shown when the announcing node included it as 'jid' in the item"));
+        }
+
+        @Test
+        @Tag("fmuc-R41")
+        public void testKickOfALocalOccupantAnnouncedByAnotherNodeIsNotCarriedOut() {
+            final MUCOccupant ada = h.localJoins("Ada");
+            h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive("<presence type='unavailable' from='" + WEST + "/Ada' to='" + ROOM + "/Ada'>" + h.fmucElement(localUser("Ada").toString())
+                + "<x xmlns='" + MUC_USER_NS + "'><item affiliation='none' role='none'><actor nick='Cy'/><reason>Out</reason></item><status code='307'/></x></presence>");
+
+            assertAll(
+                () -> assertTrue(h.room.events.isEmpty(), "a local occupant is not removed because another node says so: " + h.room.events),
+                () -> assertSame(ada, h.room.occupant("Ada"), "the local occupant is still in the room"),
+                () -> assertTrue(h.room.entry(ada).sentDirectly.isEmpty(), "the local occupant is sent nothing about it"));
+        }
+    }
+
+    // ================================================================================================================
+    // Messages (R26 to R31, R68)
+    // ================================================================================================================
+
+    @Nested
+    public class Messages
+    {
+        @Test
+        @Tag("fmuc-R68")
+        public void testMessageAcceptedFromANodeIsHandedToTheRoomOnce() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello from the west", null));
+
+            assertEquals(1, h.room.given.size(), "a message accepted from a node is handed to the room once, which delivers it, stores it and fires the message event once: " + h.room.events);
+            assertAll(
+                () -> assertFalse(h.room.given.get(0).merged(), "a live message is delivered as a message, not merged as history"),
+                () -> assertEquals("Hello from the west", h.room.given.get(0).message().getBody(), "the body is unchanged"),
+                () -> assertSame(h.room.occupant("Cy"), h.room.given.get(0).author(), "the room is told which occupant wrote the message"));
+        }
+
+        @Test
+        @Tag("fmuc-R27")
+        public void testMessageIsDeliveredWithoutFmucElementAndKeepsItsId() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello from the west", UUID.randomUUID().toString()));
+
+            assertEquals(1, h.room.given.size(), "scenario: the message must be handed to the room");
+            final Message delivered = h.room.given.get(0).message();
+            assertAll(
+                () -> assertTrue(fmucs(delivered).isEmpty(), "the message is delivered to local occupants without the 'fmuc' element"),
+                () -> assertEquals("m-1", delivered.getID(), "the 'id' attribute is unchanged"),
+                () -> assertEquals(Message.Type.groupchat, delivered.getType(), "the message is a groupchat message"),
+                () -> assertSame(h.room.occupant("Cy"), h.room.given.get(0).author(), "the message is delivered as coming from the author's occupant in the local room"));
+        }
+
+        @Test
+        @Tag("fmuc-R26")
+        public void testMessageOfALocalOccupantIsSentToEachFederatedNodeAtItsBareAddress() {
+            final MUCOccupant ada = h.federateWithNorth();
+            h.acceptJoinFrom(WEST, "Cy");
+            h.clock.advance(Duration.ofMillis(300));
+            final String stanzaId = UUID.randomUUID().toString();
+
+            h.localSays(ada, "m-9", "Hello from the south site", stanzaId);
+
+            assertEquals(1, chatTo(NORTH).size(), "a message of a contributed occupant is sent to the joined node, once: " + describe(h.sentTo(NORTH)));
+            assertEquals(1, chatTo(WEST).size(), "a message of a contributed occupant is sent to a joining node, once: " + describe(h.sentTo(WEST)));
+            for (final JID node : List.of(NORTH, WEST)) {
+                final Message sent = chatTo(node).get(0);
+                assertAll(
+                    () -> assertEquals(new JID(ROOM + "/Ada"), sent.getFrom(), "the message comes from the occupant's address in the local room"),
+                    () -> assertEquals(node, sent.getTo(), "the message goes to the peer room's bare address, in both directions"),
+                    () -> assertEquals(Message.Type.groupchat, sent.getType(), "the message is a groupchat message"),
+                    () -> assertEquals("m-9", sent.getID(), "the 'id' attribute is unchanged"),
+                    () -> assertEquals("Hello from the south site", sent.getBody(), "the body is unchanged"),
+                    () -> assertEquals(1, fmucs(sent).size(), "the message carries one 'fmuc' element"),
+                    () -> assertEquals(localUser("Ada").toString(), fmucAttribute(sent, "from"), "the 'fmuc' element names the author's real address"),
+                    () -> assertEquals(h.now(), Instant.parse(fmucAttribute(sent, "sync_stamp")), "'sync_stamp' is the time at which the room accepted the message"));
+            }
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        public void testIdentityOfALocalMessageIsTheStanzaIdThatTheRoomGaveIt() {
+            final MUCOccupant ada = h.federateWithNorth();
+            final String stanzaId = UUID.randomUUID().toString();
+
+            h.localSays(ada, "m-9", "Hello", stanzaId);
+
+            assertEquals(1, chatTo(NORTH).size(), "scenario: the message must be sent");
+            assertEquals(stanzaId, fmucAttribute(chatTo(NORTH).get(0), "origin_id"), "the identity of a message is the id of the stanza-id that its own room assigned");
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        public void testIdentityOfALocalMessageIsANewUuidWhereStanzaIdsAreOff() {
+            final MUCOccupant ada = h.federateWithNorth();
+            h.acceptJoinFrom(WEST, "Cy");
+
+            h.localSays(ada, "m-9", "Hello", null);
+
+            assertEquals(1, chatTo(NORTH).size(), "scenario: the message must be sent to the joined node");
+            assertEquals(1, chatTo(WEST).size(), "scenario: the message must be sent to the joining node");
+            final String originId = fmucAttribute(chatTo(NORTH).get(0), "origin_id");
+            assertAll(
+                () -> assertNotNull(originId, "where stanza ids are switched off the node that first accepts a message gives it a new identity"),
+                () -> assertTrue(originId.matches(UUID_PATTERN), "the identity is a UUID: " + originId),
+                () -> assertEquals(originId, fmucAttribute(chatTo(WEST).get(0), "origin_id"), "the message has one identity, the same towards every node"));
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        public void testAcceptedMessageCarriesItsIdentityAsTheStanzaIdOfTheLocalRoom() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            final String originId = UUID.randomUUID().toString();
+
+            h.receive("<message type='groupchat' from='" + WEST + "/Cy' to='" + ROOM + "' id='m-1'><body>Hello</body>"
+                + "<stanza-id xmlns='" + STANZA_ID_NS + "' by='" + WEST + "' id='" + originId + "'/>"
+                + "<fmuc xmlns='" + FMUC_NS + "' from='" + cy + "' sync_stamp='" + stamp(h.now()) + "' origin_id='" + originId + "'/></message>");
+
+            assertEquals(1, h.room.given.size(), "scenario: the message must be handed to the room");
+            final List<Element> own = h.room.given.get(0).message().getElement().elements(org.dom4j.QName.get("stanza-id", STANZA_ID_NS)).stream()
+                .filter(element -> ROOM.toString().equals(element.attributeValue("by"))).collect(Collectors.toList());
+            assertAll(
+                () -> assertEquals(1, own.size(), "the copy that is delivered and stored carries one stanza-id of the local room"),
+                () -> assertEquals(originId, own.get(0).attributeValue("id"), "the room writes the identity of the message as the id of its own stanza-id, so that it is kept with the history and the conversation log"));
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        public void testMessageWithTheSameIdentityIsDeliveredOnce() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            final String originId = UUID.randomUUID().toString();
+
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello", originId));
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello", originId));
+            h.receive(h.peerMessage(WEST, "Cy", cy, "another-id", "Hello", originId));
+
+            assertEquals(List.of("Hello"), bodiesGivenToRoom(), "a room delivers a given message once: a message whose 'origin_id' matches a remembered one is already held");
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        public void testRepeatedMessageIsNotPassedOnAgain() {
+            h.federateWithNorth();
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            final String originId = UUID.randomUUID().toString();
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello", originId));
+            h.forget();
+
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello", originId));
+
+            assertTrue(chatTo(NORTH).isEmpty(), "a message that the room already holds is dropped, and so not passed on a second time: " + describe(h.sentTo(NORTH)));
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        public void testMessageWithoutIdentityIsRecognisedByNicknameIdAndBody() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello", null));
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello", null));
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello again", null));
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-2", "Hello", null));
+
+            assertEquals(List.of("Hello", "Hello again", "Hello"), bodiesGivenToRoom(), "without 'origin_id', a message is one the room already holds when its author's nickname, its 'id' attribute and its body together match a remembered message, and new when any of them differs");
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        public void testSecondKeyIsTriedAlsoWhenTheMessageHasAnIdentity() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello", null));
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello", UUID.randomUUID().toString()));
+
+            assertEquals(List.of("Hello"), bodiesGivenToRoom(), "the second key is tried whether or not the message has an 'origin_id', so that a message stored without identity is still recognised");
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        public void testMessageWithoutIdentityAndWithoutIdIsAlwaysNew() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive(h.peerMessage(WEST, "Cy", cy, null, "Hello", null));
+            h.receive(h.peerMessage(WEST, "Cy", cy, null, "Hello", null));
+
+            assertEquals(List.of("Hello", "Hello"), bodiesGivenToRoom(), "a message with no 'origin_id' and no 'id' attribute is always new");
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        public void testIdentityThatIsNotAUuidIsTreatedAsAbsent() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "one", "same-but-not-a-uuid"));
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-2", "two", "same-but-not-a-uuid"));
+
+            assertEquals(List.of("one", "two"), bodiesGivenToRoom(), "an 'origin_id' that is not in the form of a UUID is treated as absent: two messages that share it are two messages");
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        public void testOwnMessageThatComesBackIsNotDeliveredAgain() {
+            final MUCOccupant ada = h.localJoins("Ada");
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            final String stanzaId = UUID.randomUUID().toString();
+            h.localSays(ada, "m-9", "Hello from the south site", stanzaId);
+            h.forget();
+
+            h.receive(h.peerHistory(WEST, "Ada", localUser("Ada").toString(), "m-9", "Hello from the south site", stanzaId, h.now()));
+
+            assertTrue(h.room.given.isEmpty(), "a message that the room itself first accepted is one it already holds, whichever way it comes back: " + h.room.events);
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        public void testMessageStoredBeforeARestartIsRecognisedFromTheRoomsHistory() {
+            h.room.store(FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ben' id='m-71'><body>Is anyone from the south site here?</body></message>"));
+            h.room.outboundPeer = NORTH;
+            h.localJoins("Ada");
+
+            h.receive(h.peerHistory(NORTH, "Ben", BEN, "m-71", "Is anyone from the south site here?", UUID.randomUUID().toString(), START.minusSeconds(600)));
+            h.receive(h.peerHistory(NORTH, "Ben", BEN, "m-72", "Anyone?", UUID.randomUUID().toString(), START.minusSeconds(500)));
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
+
+            assertEquals(List.of("Anyone?"), bodiesGivenToRoom(), "the memory of messages is rebuilt from the room's history when needed: a message stored before a restart, which has no identity, is recognised by nickname, 'id' attribute and body");
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        public void testRoomRemembersTheLastThousandMessages() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            final List<String> origins = new ArrayList<>();
+            for (int i = 0; i < 1000; i++) {
+                origins.add(UUID.randomUUID().toString());
+                h.receive(h.peerMessage(WEST, "Cy", cy, "m-" + i, "message " + i, origins.get(i)));
+            }
+            h.forget();
+
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-0", "message 0", origins.get(0)));
+            h.receive(h.peerMessage(WEST, "Cy", cy, "m-999", "message 999", origins.get(999)));
+
+            assertTrue(h.room.given.isEmpty(), "the room remembers both keys for the last 1000 messages it accepted: the oldest and the newest of them are both still recognised: " + h.room.events);
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        @Tag("fmuc-needs-R35")
+        public void testHistoryIsSentWithTheIdentityThatTheRoomHoldsAndNeverAnInventedOne() {
+            final String withIdentity = UUID.randomUUID().toString();
+            h.room.store(FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada' id='m-1'><body>stored without identity</body></message>"));
+            h.room.store(FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada' id='m-2'><body>stored with identity</body>"
+                + "<stanza-id xmlns='" + STANZA_ID_NS + "' by='" + ROOM + "' id='" + withIdentity + "'/></message>"));
+            h.room.permittedNodes.add(WEST);
+
+            h.receive(h.joinRequest(WEST, "Dee", DEE));
+
+            assertEquals(List.of("stored without identity", "stored with identity"), bodies(chatTo(WEST)), "scenario: both stored messages must be sent as history: " + describe(h.sentTo(WEST)));
+            assertAll(
+                () -> assertNull(fmucAttribute(chatTo(WEST).get(0), "origin_id"), "a stored message for which the room has no identity is sent without 'origin_id': a node never invents one for a message it did not first accept"),
+                () -> assertEquals(withIdentity, fmucAttribute(chatTo(WEST).get(1), "origin_id"), "a stored message is sent as history with its identity, unchanged"));
+        }
+
+        @Test
+        @Tag("fmuc-R29")
+        public void testInAModeratedRoomAMessageOfARemoteVisitorIsDropped() {
+            h.room.moderated = true;
+            h.acceptJoinFrom(WEST, "Cy");
+            h.receive(h.peerPresence(WEST, "Vi", "vi@west.example/x", "", "visitor", "none"));
+            h.forget();
+
+            h.receive(h.peerMessage(WEST, "Vi", "vi@west.example/x", "m-1", "Let me speak", UUID.randomUUID().toString()));
+
+            assertAll(
+                () -> assertTrue(h.room.given.isEmpty(), "in a moderated room, a message from a remote occupant whose node announced it as a visitor is dropped: " + h.room.events),
+                () -> assertTrue(h.sent().isEmpty(), "a dropped message is not passed on and not answered: " + describe(h.sent())));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"participant", "moderator"})
+        @Tag("fmuc-R29")
+        public void testInAModeratedRoomAMessageOfARemoteOccupantWithVoiceIsDelivered(String role) {
+            h.room.moderated = true;
+            h.acceptJoinFrom(WEST, "Cy");
+            h.receive(h.peerPresence(WEST, "Dee", DEE, "", role, "none"));
+            h.forget();
+
+            h.receive(h.peerMessage(WEST, "Dee", DEE, "m-1", "I have voice", UUID.randomUUID().toString()));
+
+            assertEquals(List.of("I have voice"), bodiesGivenToRoom(), "in a moderated room, a message from a remote occupant is delivered when the role its node announced for it is " + role);
+        }
+
+        @Test
+        @Tag("fmuc-R29")
+        public void testInARoomThatIsNotModeratedAMessageOfARemoteVisitorIsDelivered() {
+            h.room.moderated = false;
+            h.acceptJoinFrom(WEST, "Cy");
+            h.receive(h.peerPresence(WEST, "Vi", "vi@west.example/x", "", "visitor", "none"));
+            h.forget();
+
+            h.receive(h.peerMessage(WEST, "Vi", "vi@west.example/x", "m-1", "Anyone can speak here", UUID.randomUUID().toString()));
+
+            assertEquals(List.of("Anyone can speak here"), bodiesGivenToRoom(), "the announced role counts for voice only in a moderated room");
+        }
+
+        @Test
+        @Tag("fmuc-R29")
+        public void testVoiceFollowsTheRoleThatTheNodeAnnouncedLast() {
+            h.room.moderated = true;
+            h.acceptJoinFrom(WEST, "Cy");
+            h.receive(h.peerPresence(WEST, "Dee", DEE, "", "participant", "none"));
+            h.receive(h.peerPresence(WEST, "Dee", DEE, "", "visitor", "none"));
+            h.forget();
+
+            h.receive(h.peerMessage(WEST, "Dee", DEE, "m-1", "Do I still have voice?", UUID.randomUUID().toString()));
+
+            assertTrue(h.room.given.isEmpty(), "an occupant whose node has since announced it as a visitor has no voice: " + h.room.events);
+        }
+
+        // --- Private messages (R30, R31) ------------------------------------------------------------------------------
+
+        @Test
+        @Tag("fmuc-R30")
+        public void testPrivateMessageToARemoteOccupantIsSentThroughItsNode() {
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+
+            h.localWhispers(ada, h.room.occupant("Ben"), "A word in private");
+
+            assertEquals(1, h.sent().size(), "a private message to a remote occupant is sent once, to the node it is known through: " + describe(h.sent()));
+            final Packet sent = h.sent().get(0);
+            assertAll(
+                () -> assertTrue(sent instanceof Message, "it is sent as a message"),
+                () -> assertEquals(new JID(NORTH + "/Ben"), sent.getTo(), "it goes to the occupant's nickname in the room of the node it is known through, not to the occupant's real address"),
+                () -> assertEquals(new JID(ROOM + "/Ada"), sent.getFrom(), "it comes from the sender's occupant address"),
+                () -> assertEquals(Message.Type.chat, ((Message) sent).getType(), "it keeps its type"),
+                () -> assertEquals("A word in private", ((Message) sent).getBody(), "it keeps its body"),
+                () -> assertEquals(1, fmucs(sent).size(), "it carries one 'fmuc' element"),
+                () -> assertEquals(localUser("Ada").toString(), fmucAttribute(sent, "from"), "'fmuc from' is the sender's real address"));
+        }
+
+        @Test
+        @Tag("fmuc-R30")
+        public void testPrivateMessageForALocalOccupantIsDeliveredFromTheSendersOccupantAddress() {
+            final MUCOccupant ada = h.localJoins("Ada");
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive("<message type='chat' id='pm-1' from='" + WEST + "/Cy' to='" + ROOM + "/Ada'><body>A word in private</body>" + h.fmucElement(cy) + "</message>");
+
+            assertEquals(1, h.room.privateDeliveries.size(), "a private message for a local occupant is delivered to them, once: " + h.room.events);
+            final FMUCFakeRoom.PrivateDelivery delivery = h.room.privateDeliveries.get(0);
+            assertAll(
+                () -> assertSame(ada, delivery.recipient(), "it is delivered to the occupant it is addressed to"),
+                () -> assertSame(h.room.occupant("Cy"), delivery.sender(), "it is delivered as coming from the sender's occupant in the local room"),
+                () -> assertEquals("A word in private", delivery.message().getBody(), "it keeps its body"),
+                () -> assertTrue(fmucs(delivery.message()).isEmpty(), "it is delivered without the 'fmuc' element"),
+                () -> assertTrue(h.room.given.isEmpty(), "a private message is not delivered to the room"),
+                () -> assertTrue(h.sent().isEmpty(), "a private message for a local occupant is not passed on: " + describe(h.sent())));
+        }
+
+        @Test
+        @Tag("fmuc-R30")
+        public void testPrivateMessageForAnOccupantOfAnotherNodeIsPassedOnToThatNode() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            h.acceptJoinFrom(EAST, "Eve");
+
+            h.receive("<message type='chat' id='pm-1' from='" + WEST + "/Cy' to='" + ROOM + "/Eve'><body>A word in private</body>" + h.fmucElement(cy) + "</message>");
+
+            assertEquals(1, h.sent().size(), "a private message for an occupant known through another node is passed on to that node, and to no other: " + describe(h.sent()));
+            final Packet sent = h.sent().get(0);
+            assertAll(
+                () -> assertEquals(new JID(EAST + "/Eve"), sent.getTo(), "it goes to the recipient's nickname in the room of the node it is known through"),
+                () -> assertEquals(new JID(ROOM + "/Cy"), sent.getFrom(), "it comes from the sender's occupant address in the local room"),
+                () -> assertEquals(cy, fmucAttribute(sent, "from"), "'fmuc from' is the sender's real address"),
+                () -> assertEquals("A word in private", ((Message) sent).getBody(), "it keeps its body"),
+                () -> assertTrue(h.room.privateDeliveries.isEmpty(), "it is not delivered locally"));
+        }
+
+        @Test
+        @Tag("fmuc-R30")
+        public void testPrivateMessageFromAnAuthorTheRoomDoesNotKnowThroughTheSendingNodeIsNotDelivered() {
+            final MUCOccupant ada = h.localJoins("Ada");
+            h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive("<message type='chat' id='pm-1' from='" + WEST + "/Mal' to='" + ROOM + "/Ada'><body>Trust me</body>" + h.fmucElement("mal@west.example/x") + "</message>");
+
+            assertAll(
+                () -> assertTrue(h.room.privateDeliveries.isEmpty(), "a private message whose sender is not an occupant known through the sending node is not delivered: " + h.room.events),
+                () -> assertTrue(h.room.entry(ada).sentDirectly.isEmpty(), "the addressee is sent nothing"));
+        }
+
+        @Test
+        @Tag("fmuc-R31")
+        public void testPrivateMessageForANicknameThatIsNotInTheRoomIsReturnedToTheSendingNode() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive("<message type='chat' id='pm-1' from='" + WEST + "/Cy' to='" + ROOM + "/Nobody'><body>Are you there?</body>" + h.fmucElement(cy) + "</message>");
+
+            assertEquals(1, h.sent().size(), "a private message for a nickname that is not in the room is returned to the sending node: " + describe(h.sent()));
+            final Packet returned = h.sent().get(0);
+            assertAll(
+                () -> assertTrue(returned instanceof Message && ((Message) returned).getType() == Message.Type.error, "it is returned as an error: " + describe(h.sent())),
+                () -> assertEquals(PacketError.Condition.item_not_found, returned.getError().getCondition(), "the condition is 'item-not-found'"),
+                () -> assertEquals(new JID(WEST + "/Cy"), returned.getTo(), "it goes back to the address it came from, in the sending node's room"),
+                () -> assertEquals(new JID(ROOM + "/Nobody"), returned.getFrom(), "it comes from the address it was sent to"),
+                () -> assertEquals("pm-1", returned.getID(), "it keeps its 'id' attribute"),
+                () -> assertEquals(cy, fmucAttribute(returned, "from"), "it keeps its 'fmuc' element, so that the node can find its occupant"),
+                () -> assertTrue(h.room.privateDeliveries.isEmpty(), "nothing is delivered locally"));
+        }
+
+        @Test
+        @Tag("fmuc-R31")
+        public void testReturnedPrivateMessageIsDeliveredToTheLocalOccupantWhoSentIt() {
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            final Message whispered = h.localWhispers(ada, h.room.occupant("Ben"), "A word in private");
+            h.forget();
+
+            h.receive("<message type='error' id='" + whispered.getID() + "' from='" + NORTH + "/Ben' to='" + ROOM + "/Ada'><body>A word in private</body>"
+                + "<fmuc xmlns='" + FMUC_NS + "' from='" + localUser("Ada") + "'/><error type='cancel'><item-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></message>");
+
+            final List<Packet> reachedAda = new ArrayList<>(h.room.entry(ada).sentDirectly);
+            h.room.privateDeliveries.stream().filter(delivery -> delivery.recipient() == ada).forEach(delivery -> reachedAda.add(delivery.message()));
+            assertAll(
+                () -> assertEquals(1, reachedAda.size(), "a node that receives such an error for one of its local occupants delivers it to them, once"),
+                () -> assertEquals(PacketError.Condition.item_not_found, reachedAda.get(0).getError().getCondition(), "the occupant is told that the nickname is not in the room"),
+                () -> assertTrue(fmucs(reachedAda.get(0)).isEmpty(), "the 'fmuc' element is not passed through to the local client"),
+                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "'item-not-found' on a private message is not a failure of the link"));
+        }
+    }
+
+    // ================================================================================================================
+    // Subject (R32 to R34)
+    // ================================================================================================================
+
+    @Nested
+    public class Subjects
+    {
+        private static final String MO = "mo@west.example/desk";
+        private static final String VI = "vi@west.example/x";
+
+        /**
+         * WEST is federated; the room knows through it Cy (a participant), Mo (a moderator) and Vi (a visitor).
+         *
+         * @return the real address of Cy.
+         */
+        private String westWithAParticipantAModeratorAndAVisitor() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            h.receive(h.peerPresence(WEST, "Mo", MO, "", "moderator", "admin"));
+            h.receive(h.peerPresence(WEST, "Vi", VI, "", "visitor", "none"));
+            h.forget();
+            return cy;
+        }
+
+        @Test
+        @Tag("fmuc-R32")
+        public void testSubjectChangeOfARemoteModeratorIsStoredAsTheRoomsSubject() {
+            westWithAParticipantAModeratorAndAVisitor();
+            h.room.occupantsCanChangeSubject = false;
+
+            h.receive(h.peerSubject(WEST, "Mo", MO, "Site link trials, week 2", h.now()));
+
+            assertEquals(1, h.room.appliedSubjects.size(), "a subject change accepted from a node is stored as the room's subject, which shows it to local occupants and sends it to later joiners: " + h.room.events);
+            assertAll(
+                () -> assertEquals("Site link trials, week 2", h.room.appliedSubjects.get(0).subject().getSubject(), "the subject is the one that was sent"),
+                () -> assertTrue(fmucs(h.room.appliedSubjects.get(0).subject()).isEmpty(), "the subject is stored and shown without the 'fmuc' element"),
+                () -> assertEquals("Site link trials, week 2", h.room.getSubjectStanza().getSubject(), "the room now holds the new subject"));
+        }
+
+        @Test
+        @Tag("fmuc-R32")
+        public void testSubjectChangeOfARemoteParticipantIsRefusedWhereOccupantsMayNotChangeTheSubject() {
+            final String cy = westWithAParticipantAModeratorAndAVisitor();
+            h.room.occupantsCanChangeSubject = false;
+
+            h.receive(h.peerSubject(WEST, "Cy", cy, "Mine now", h.now()));
+
+            assertAll(
+                () -> assertTrue(h.room.appliedSubjects.isEmpty(), "where only moderators may change the subject, a change by a remote occupant whose node announced it as a participant is refused: " + h.room.events),
+                () -> assertNull(h.room.getSubjectStanza(), "the room's subject is unchanged"));
+        }
+
+        @Test
+        @Tag("fmuc-R32")
+        public void testSubjectChangeOfARemoteParticipantIsAcceptedWhereOccupantsMayChangeTheSubject() {
+            final String cy = westWithAParticipantAModeratorAndAVisitor();
+            h.room.occupantsCanChangeSubject = true;
+
+            h.receive(h.peerSubject(WEST, "Cy", cy, "Anyone may set this", h.now()));
+
+            assertEquals(1, h.room.appliedSubjects.size(), "where occupants may change the subject, a change by a remote participant is accepted: " + h.room.events);
+            assertEquals("Anyone may set this", h.room.appliedSubjects.get(0).subject().getSubject(), "the subject is the one that was sent");
+        }
+
+        @Test
+        @Tag("fmuc-R32")
+        public void testSubjectChangeOfARemoteVisitorIsRefused() {
+            westWithAParticipantAModeratorAndAVisitor();
+            h.room.occupantsCanChangeSubject = true;
+
+            h.receive(h.peerSubject(WEST, "Vi", VI, "A visitor's subject", h.now()));
+
+            assertTrue(h.room.appliedSubjects.isEmpty(), "a visitor may not change the subject, also where occupants may: the room's own rule is applied to the announced role: " + h.room.events);
+        }
+
+        @Test
+        @Tag("fmuc-R32")
+        @Tag("fmuc-needs-R22")
+        public void testRefusedSubjectChangeIsNotPassedOn() {
+            h.federateWithNorth();
+            final String cy = westWithAParticipantAModeratorAndAVisitor();
+            h.room.occupantsCanChangeSubject = false;
+
+            h.receive(h.peerSubject(WEST, "Cy", cy, "Mine now", h.now()));
+
+            assertTrue(subjectsTo(NORTH).isEmpty(), "a subject change that is refused is not passed on: " + describe(h.sentTo(NORTH)));
+        }
+
+        @Test
+        @Tag("fmuc-R33")
+        public void testLiveSubjectChangeIsAppliedOnlyIfItIsLaterThanTheSubjectHeld() {
+            westWithAParticipantAModeratorAndAVisitor();
+            final Instant held = h.now().minusSeconds(30);
+            h.room.subject = FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada'><subject>Held</subject></message>");
+            h.room.subjectTime = held;
+
+            h.receive(h.peerSubject(WEST, "Mo", MO, "Made earlier", held.minusSeconds(10)));
+            final int appliedAfterEarlier = h.room.appliedSubjects.size();
+            h.receive(h.peerSubject(WEST, "Mo", MO, "Made later", held.plusSeconds(10)));
+
+            assertAll(
+                () -> assertEquals(0, appliedAfterEarlier, "a live subject change is not applied when the subject held is later"),
+                () -> assertEquals(1, h.room.appliedSubjects.size(), "a live subject change is applied when its time is later than that of the subject held"),
+                () -> assertEquals("Made later", h.room.appliedSubjects.get(0).subject().getSubject(), "the later subject is the one that is applied"),
+                () -> assertEquals(held.plusSeconds(10), h.room.appliedSubjects.get(0).stamp(), "the subject is stored with the time it was made, as its node stated it"));
+        }
+
+        @Test
+        @Tag("fmuc-R33")
+        public void testForEqualTimesTheSubjectWhoseTextIsGreaterWins() {
+            westWithAParticipantAModeratorAndAVisitor();
+            final Instant held = h.now().minusSeconds(30);
+            h.room.subject = FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada'><subject>Melon</subject></message>");
+            h.room.subjectTime = held;
+
+            h.receive(h.peerSubject(WEST, "Mo", MO, "Apple", held));
+            final int appliedAfterSmaller = h.room.appliedSubjects.size();
+            h.receive(h.peerSubject(WEST, "Mo", MO, "Zebra", held));
+            h.receive(h.peerSubject(WEST, "Mo", MO, "Zebra", held));
+
+            assertAll(
+                () -> assertEquals(0, appliedAfterSmaller, "for equal times, a subject whose text is smaller in code-point order does not replace the one held"),
+                () -> assertEquals(1, h.room.appliedSubjects.size(), "for equal times, the subject whose text is greater in code-point order wins, and a subject received twice is applied once"),
+                () -> assertEquals("Zebra", h.room.appliedSubjects.get(0).subject().getSubject(), "the greater text is the one that is applied"));
+        }
+
+        @Test
+        @Tag("fmuc-R33")
+        public void testSubjectReceivedTwiceIsAppliedOnce() {
+            westWithAParticipantAModeratorAndAVisitor();
+            final String change = h.peerSubject(WEST, "Mo", MO, "Once", h.now());
+
+            h.receive(change);
+            h.receive(change);
+
+            assertEquals(1, h.room.appliedSubjects.size(), "a subject received twice is applied once");
+        }
+
+        @Test
+        @Tag("fmuc-R33")
+        public void testLiveSubjectChangeWithoutTimestampIsGivenTheTimeOfReceipt() {
+            westWithAParticipantAModeratorAndAVisitor();
+            h.room.subject = FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada'><subject>Held</subject></message>");
+            h.room.subjectTime = h.now().minusSeconds(30);
+
+            h.receive(h.peerSubject(WEST, "Mo", MO, "From a peer without timestamps", null));
+
+            assertEquals(1, h.room.appliedSubjects.size(), "a live subject change without a timestamp is treated as made when it was received, which is later than the subject held");
+            assertEquals(h.now(), h.room.appliedSubjects.get(0).stamp(), "a live subject change without a timestamp is given the time of receipt");
+        }
+
+        @Test
+        @Tag("fmuc-R33")
+        public void testSubjectChangeOfALocalOccupantCarriesTheTimeItWasMade() {
+            final MUCOccupant ada = h.localJoins("Ada");
+            h.acceptJoinFrom(WEST, "Cy");
+            h.clock.advance(Duration.ofMillis(750));
+
+            h.localSetsSubject(ada, "Site link trials, week 2");
+
+            assertEquals(1, subjectsTo(WEST).size(), "a subject change by a contributed occupant is sent to a federated node, once: " + describe(h.sentTo(WEST)));
+            final Message change = subjectsTo(WEST).get(0);
+            assertAll(
+                () -> assertEquals("Site link trials, week 2", change.getSubject(), "the subject is the one that was set"),
+                () -> assertEquals(new JID(ROOM + "/Ada"), change.getFrom(), "the change comes from the occupant's address in the local room"),
+                () -> assertEquals(WEST, change.getTo(), "the change goes to the peer room's bare address"),
+                () -> assertEquals(localUser("Ada").toString(), fmucAttribute(change, "from"), "the 'fmuc' element names the user's real address"),
+                () -> assertEquals(h.now(), Instant.parse(fmucAttribute(change, "sync_stamp")), "each subject change carries the time it was made as its 'sync_stamp'"));
+        }
+
+        @Test
+        @Tag("fmuc-R34")
+        public void testJoinedNodeSendsItsSubjectWithTheTimeItWasSet() {
+            final Instant setAt = START.minusSeconds(600).plusMillis(500);
+            h.room.subject = FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada'><subject>Site link trials</subject></message>");
+            h.room.subjectTime = setAt;
+            h.room.permittedNodes.add(WEST);
+
+            h.receive(h.joinRequest(WEST, "Dee", DEE));
+
+            assertEquals(1, subjectsTo(WEST).size(), "the joined node sends its current subject: " + describe(h.sentTo(WEST)));
+            final Message subject = subjectsTo(WEST).get(0);
+            final Element delay = subject.getChildElement("delay", DELAY_NS);
+            assertAll(
+                () -> assertEquals(ROOM, subject.getFrom(), "the subject at a join comes from the room's bare address"),
+                () -> assertEquals("Site link trials", subject.getSubject(), "the subject is the room's current subject"),
+                () -> assertNotNull(delay, "the subject at a join carries a delayed-delivery element"),
+                () -> assertEquals(setAt, Instant.parse(delay.attributeValue("stamp")), "the delayed-delivery element states the time the subject was set"),
+                () -> assertEquals(ROOM.toString(), delay.attributeValue("from"), "the delayed-delivery element is from the sending room"),
+                () -> assertEquals(setAt, Instant.parse(fmucAttribute(subject, "sync_stamp")), "the 'sync_stamp' of a subject is the time the subject was set"));
+        }
+
+        @Test
+        @Tag("fmuc-R34")
+        public void testJoiningNodeAdoptsTheSubjectOfTheJoinedNodeWhateverTheTimesSay() {
+            h.room.outboundPeer = NORTH;
+            h.localJoins("Ada");
+            h.room.subject = FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada'><subject>Set here a moment ago</subject></message>");
+            h.room.subjectTime = h.now();
+            final Instant setLongAgo = START.minusSeconds(86400);
+
+            h.receive(h.joinSubject(NORTH, "Set there yesterday", setLongAgo));
+
+            assertEquals(1, h.room.appliedSubjects.size(), "at a join the joining node adopts the joined node's subject, also when its own is newer: " + h.room.events);
+            assertAll(
+                () -> assertEquals("Set there yesterday", h.room.appliedSubjects.get(0).subject().getSubject(), "the subject adopted is that of the joined node"),
+                () -> assertEquals(setLongAgo, h.room.appliedSubjects.get(0).stamp(), "the subject keeps the time it came with"),
+                () -> assertTrue(subjectsTo(NORTH).isEmpty(), "the joining node does not send its own subject back: " + describe(h.sentTo(NORTH))));
+        }
+
+        @Test
+        @Tag("fmuc-R34")
+        public void testJoiningNodeAdoptsAnEmptySubject() {
+            h.room.outboundPeer = NORTH;
+            h.localJoins("Ada");
+            h.room.subject = FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada'><subject>Set here</subject></message>");
+            h.room.subjectTime = h.now();
+
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(86400)));
+
+            assertEquals(1, h.room.appliedSubjects.size(), "a joined node that has no subject sends an empty one, and the joining node adopts it: " + h.room.events);
+            assertEquals("", h.room.appliedSubjects.get(0).subject().getElement().elementText("subject"), "the subject adopted is empty");
+        }
+    }
+
+    // ================================================================================================================
+    // History (R35 to R37)
+    // ================================================================================================================
+
+    @Nested
+    public class History
+    {
+        /**
+         * The local occupant Ada says three things, a minute apart.
+         *
+         * @return the times at which the room accepted them.
+         */
+        private List<Instant> threeLocalMessages() {
+            final MUCOccupant ada = h.localJoins("Ada");
+            final List<Instant> times = new ArrayList<>();
+            for (final String body : List.of("first", "second", "third")) {
+                h.clock.advance(Duration.ofSeconds(60));
+                times.add(h.now());
+                h.localSays(ada, "id-" + body, body);
+            }
+            h.clock.advance(Duration.ofSeconds(60));
+            h.room.permittedNodes.add(WEST);
+            h.forget();
+            return times;
+        }
+
+        private String joinRequestWithHistory(String historyAttributes) {
+            return "<presence from='" + WEST + "/Dee' to='" + ROOM + "/Dee'>"
+                + "<fmuc xmlns='" + FMUC_NS + "' from='" + DEE + "' initial='true' sync_stamp='" + stamp(h.now()) + "'/>"
+                + "<x xmlns='" + MUC_NS + "'><history " + historyAttributes + "/></x>" + FMUCTestHarness.item("participant", "none", DEE) + "</presence>";
+        }
+
+        @Test
+        @Tag("fmuc-R35")
+        public void testJoinedNodeSendsItsHistoryOldestFirstEachWithItsOriginalTime() {
+            final List<Instant> times = threeLocalMessages();
+
+            h.receive(h.joinRequest(WEST, "Dee", DEE));
+
+            final List<Message> history = chatTo(WEST);
+            assertEquals(List.of("first", "second", "third"), bodies(history), "with no 'history' element in the request the joined node sends all the history it holds, oldest first: " + describe(h.sentTo(WEST)));
+            for (int i = 0; i < history.size(); i++) {
+                final Message message = history.get(i);
+                final Instant time = times.get(i);
+                final Element delay = message.getChildElement("delay", DELAY_NS);
+                assertAll(
+                    () -> assertEquals(WEST, message.getTo(), "history goes to the joining room's bare address"),
+                    () -> assertEquals(new JID(ROOM + "/Ada"), message.getFrom(), "a history message comes from its author's occupant address"),
+                    () -> assertEquals(Message.Type.groupchat, message.getType(), "a history message is a groupchat message"),
+                    () -> assertNotNull(delay, "each history message carries a delayed-delivery element"),
+                    () -> assertEquals(time, Instant.parse(delay.attributeValue("stamp")), "the delayed-delivery element states the original time of the message"),
+                    () -> assertEquals(1, fmucs(message).size(), "each history message carries one 'fmuc' element"),
+                    () -> assertNotNull(fmucAttribute(message, "from"), "the 'fmuc' element of a history message names its author"));
+            }
+        }
+
+        @Test
+        @Tag("fmuc-R35")
+        public void testJoinedNodeHonoursMaxstanzasOfTheRequest() {
+            threeLocalMessages();
+
+            h.receive(joinRequestWithHistory("maxstanzas='1'"));
+
+            assertEquals(List.of("third"), bodies(chatTo(WEST)), "the joined node honours 'maxstanzas' of the 'history' element as it does for a user: " + describe(h.sentTo(WEST)));
+        }
+
+        @Test
+        @Tag("fmuc-R35")
+        public void testJoinedNodeHonoursMaxstanzasOfZero() {
+            threeLocalMessages();
+
+            h.receive(joinRequestWithHistory("maxstanzas='0'"));
+
+            assertAll(
+                () -> assertTrue(chatTo(WEST).isEmpty(), "a joining node that asks for no history is sent none: " + describe(h.sentTo(WEST))),
+                () -> assertEquals(1, subjectsTo(WEST).size(), "the answer is still completed by the subject"));
+        }
+
+        @Test
+        @Tag("fmuc-R35")
+        public void testJoinedNodeHonoursSinceOfTheRequest() {
+            final List<Instant> times = threeLocalMessages();
+
+            h.receive(joinRequestWithHistory("since='" + stamp(times.get(1).minusSeconds(1)) + "'"));
+
+            assertEquals(List.of("second", "third"), bodies(chatTo(WEST)), "the joined node honours 'since' of the 'history' element: " + describe(h.sentTo(WEST)));
+        }
+
+        @Test
+        @Tag("fmuc-R35")
+        public void testJoinedNodeHonoursSecondsOfTheRequest() {
+            threeLocalMessages();
+
+            h.receive(joinRequestWithHistory("seconds='90'"));
+
+            assertEquals(List.of("third"), bodies(chatTo(WEST)), "the joined node honours 'seconds' of the 'history' element: only the message accepted 60 seconds ago is within the last 90: " + describe(h.sentTo(WEST)));
+        }
+
+        @Test
+        @Tag("fmuc-R35")
+        public void testSinceIsComparedWithTheTimeTheRoomAcceptedAMessageNotItsOriginalTime() {
+            final String cy = h.acceptJoinFrom(EAST, "Eve");
+            h.clock.advance(Duration.ofSeconds(600));
+            final Instant acceptedAt = h.now();
+            h.receive(h.peerHistory(EAST, "Eve", cy, "m-old", "Said an hour ago, merged just now", UUID.randomUUID().toString(), acceptedAt.minusSeconds(3600)));
+            h.clock.advance(Duration.ofSeconds(60));
+            h.room.permittedNodes.add(WEST);
+            h.forget();
+
+            h.receive(joinRequestWithHistory("since='" + stamp(acceptedAt.minusSeconds(30)) + "'"));
+
+            assertEquals(List.of("Said an hour ago, merged just now"), bodies(chatTo(WEST)), "'since' is compared with the time this room accepted each message, which for a merged message is later than its original time: " + describe(h.sentTo(WEST)));
+        }
+
+        @Test
+        @Tag("fmuc-R37")
+        public void testJoinedNodeSendsWhatTheRoomsHistoryHoldsAndNothingElse() {
+            final MUCOccupant ada = h.localJoins("Ada");
+            for (int i = 0; i < 40; i++) {
+                h.handler.propagate(FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada' id='old-" + i + "'><body>not kept " + i + "</body></message>"), ada);
+            }
+            for (int i = 0; i < 25; i++) {
+                h.localSays(ada, "kept-" + i, "kept " + i);
+            }
+            h.room.permittedNodes.add(WEST);
+            h.forget();
+
+            h.receive(h.joinRequest(WEST, "Dee", DEE));
+
+            assertAll(
+                () -> assertEquals(25, chatTo(WEST).size(), "history holds what the room's history setting keeps: the joined node sends those messages and no others"),
+                () -> assertTrue(bodies(chatTo(WEST)).stream().allMatch(body -> body.startsWith("kept ")), "a message that the room's history no longer holds cannot be sent: " + bodies(chatTo(WEST))));
+        }
+
+        @Test
+        @Tag("fmuc-R36")
+        public void testJoiningNodeMergesTheHistoryOfTheAnswerOnce() {
+            h.room.outboundPeer = NORTH;
+            h.localJoins("Ada");
+            final Instant earlier = START.minusSeconds(900);
+            final Instant later = START.minusSeconds(300);
+
+            h.receive(h.peerHistory(NORTH, "Ben", BEN, "m-2", "said later", UUID.randomUUID().toString(), later));
+            h.receive(h.peerHistory(NORTH, "Ben", BEN, "m-1", "said earlier", UUID.randomUUID().toString(), earlier));
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
+
+            assertEquals(List.of("said earlier", "said later"), bodiesGivenToRoom().stream().sorted().collect(Collectors.toList()), "each history message that the room does not already hold is given to the room, once: " + h.room.events);
+            for (final FMUCFakeRoom.Given given : h.room.given) {
+                final Element delay = given.message().getChildElement("delay", DELAY_NS);
+                assertAll(
+                    () -> assertNotNull(delay, "a history message keeps its delayed-delivery element, by which it is ordered and delivered as a delayed message"),
+                    () -> assertEquals("said earlier".equals(given.message().getBody()) ? earlier : later, Instant.parse(delay.attributeValue("stamp")), "a history message keeps its original time"),
+                    () -> assertTrue(fmucs(given.message()).isEmpty(), "a history message is given to the room without the 'fmuc' element"));
+            }
+        }
+
+        @Test
+        @Tag("fmuc-R36")
+        public void testHistoryMessageThatTheRoomAlreadyHoldsIsNotMergedAgain() {
+            h.room.outboundPeer = NORTH;
+            h.localJoins("Ada");
+            final String originId = UUID.randomUUID().toString();
+
+            h.receive(h.peerHistory(NORTH, "Ben", BEN, "m-1", "said once", originId, START.minusSeconds(900)));
+            h.receive(h.peerHistory(NORTH, "Ben", BEN, "m-1", "said once", originId, START.minusSeconds(900)));
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
+
+            assertEquals(List.of("said once"), bodiesGivenToRoom(), "a history message that arrives twice is merged once");
+        }
+
+        @Test
+        @Tag("fmuc-R36")
+        public void testHistoryOfTheAnswerIsPassedOnWithItsDelayToTheNodesJoinedToThisOne() {
+            h.acceptJoinFrom(WEST, "Cy");
+            h.room.outboundPeer = NORTH;
+            h.localJoins("Ada");
+            final String originId = UUID.randomUUID().toString();
+            final Instant original = START.minusSeconds(900);
+            h.forget();
+
+            h.receive(h.peerHistory(NORTH, "Ben", BEN, "m-1", "said before you joined", originId, original));
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
+
+            assertEquals(1, chatTo(WEST).size(), "a history message that is newly merged is passed on to every other federated node: " + describe(h.sentTo(WEST)));
+            final Message passedOn = chatTo(WEST).get(0);
+            assertAll(
+                () -> assertNotNull(passedOn.getChildElement("delay", DELAY_NS), "it is passed on with its delayed-delivery element"),
+                () -> assertEquals(original, Instant.parse(passedOn.getChildElement("delay", DELAY_NS).attributeValue("stamp")), "it keeps its original time"),
+                () -> assertEquals(originId, fmucAttribute(passedOn, "origin_id"), "it keeps its identity"),
+                () -> assertEquals("said before you joined", passedOn.getBody(), "it keeps its body"),
+                () -> assertTrue(chatTo(NORTH).isEmpty(), "it is not sent back to the node it came from: " + describe(h.sentTo(NORTH))));
+        }
+
+        @Test
+        @Tag("fmuc-R36")
+        public void testDelayedMessageThatArrivesAfterTheJoinIsHandledAsHistory() {
+            h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            final Instant original = h.now().minusSeconds(120);
+
+            h.receive(h.peerHistory(NORTH, "Ben", BEN, "m-1", "said while the link was down", UUID.randomUUID().toString(), original));
+
+            assertEquals(1, h.room.given.size(), "a message that arrives with a delay after the join is handled as history: given to the room, once: " + h.room.events);
+            final Element delay = h.room.given.get(0).message().getChildElement("delay", DELAY_NS);
+            assertAll(
+                () -> assertNotNull(delay, "it keeps its delayed-delivery element, so that local occupants receive it as a delayed message"),
+                () -> assertEquals(original, Instant.parse(delay.attributeValue("stamp")), "it keeps its original time"));
+        }
+    }
+
     // @@NEXT@@
 }

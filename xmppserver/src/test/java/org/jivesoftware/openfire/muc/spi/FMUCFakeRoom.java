@@ -44,7 +44,9 @@ import static org.mockito.Mockito.mock;
  * A room for unit tests of {@link FMUCHandler}: it holds settings, occupants, a subject and history that a test sets,
  * does what the handler asks of it, and records every request in the order received.
  *
- * It does what the contract of {@link FMUCRoom} says and nothing else: it applies no rule of its own. An occupant is a
+ * It does what the contract of {@link FMUCRoom} says and nothing else: it applies no rule of its own, except that it
+ * honours a request for limited history as a room does ('since' and 'seconds' against the time at which it accepted
+ * each message, and 'maxstanzas'), whether the handler passes the request on or limits the history itself. An occupant is a
  * Mockito mock of {@link MUCOccupant} that answers from a record held here, so that the room can record the node
  * through which a remote occupant is known without access to the package-private setter of that class.
  *
@@ -121,7 +123,15 @@ final class FMUCFakeRoom implements FMUCRoom
 
     Message subject;
     Instant subjectTime;
+    /**
+     * The history of the room, oldest first. Add to it with {@link #store(Message)}.
+     */
     final List<Message> history = new ArrayList<>();
+
+    /**
+     * For each message in the history, the time at which the room accepted it.
+     */
+    private final List<Instant> historyAcceptedAt = new ArrayList<>();
 
     private final List<Entry> entries = new ArrayList<>();
     private final Map<MUCOccupant, Entry> byOccupant = new IdentityHashMap<>();
@@ -176,6 +186,7 @@ final class FMUCFakeRoom implements FMUCRoom
                 .addAttribute("from", jid.toBareJID());
         }
         history.add(copy);
+        historyAcceptedAt.add(clock.instant());
     }
 
     Entry entry(MUCOccupant occupant) {
@@ -376,14 +387,29 @@ final class FMUCFakeRoom implements FMUCRoom
     public List<Message> getHistory(HistoryRequest requestOrNull) {
         historyReads++;
         historyRequests.add(requestOrNull);
-        return history.stream().map(Message::createCopy).collect(Collectors.toList());
+        final List<Message> result = new ArrayList<>();
+        for (int i = 0; i < history.size(); i++) {
+            // 'since' and 'seconds' are compared with the time at which the room accepted each message.
+            final Instant acceptedAt = historyAcceptedAt.get(i);
+            if (requestOrNull != null && requestOrNull.getSince() != null && acceptedAt.isBefore(requestOrNull.getSince().toInstant())) {
+                continue;
+            }
+            if (requestOrNull != null && requestOrNull.getSeconds() >= 0 && acceptedAt.isBefore(clock.instant().minusSeconds(requestOrNull.getSeconds()))) {
+                continue;
+            }
+            result.add(history.get(i).createCopy());
+        }
+        if (requestOrNull != null && requestOrNull.getMaxStanzas() >= 0 && result.size() > requestOrNull.getMaxStanzas()) {
+            return new ArrayList<>(result.subList(result.size() - requestOrNull.getMaxStanzas(), result.size()));
+        }
+        return result;
     }
 
     @Override
     public void mergeHistory(List<Message> messages) {
         for (final Message message : messages) {
             given.add(new Given(message.createCopy(), true, null));
-            history.add(message.createCopy());
+            store(message);
             events.add("merge " + message.getBody());
         }
     }

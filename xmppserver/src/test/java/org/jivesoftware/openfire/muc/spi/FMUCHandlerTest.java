@@ -1181,9 +1181,11 @@ public class FMUCHandlerTest
             h.receive(h.joinRequest(WEST, "Cy", "cy@west.example/phone"));
             h.forget();
 
-            h.elapse(h.settings.get().linkTimeout().minusSeconds(3));
+            // The node answers the room's probes, so the federation is never interrupted: the wait is for the link
+            // timeout that counts from the request, and for nothing else.
+            elapseAnsweringProbes(WEST, h.settings.get().linkTimeout().minusSeconds(3));
             final List<String> early = h.room.nicknamesThrough(WEST);
-            h.elapse(Duration.ofSeconds(6));
+            elapseAnsweringProbes(WEST, Duration.ofSeconds(6));
 
             assertAll(
                 () -> assertEquals(List.of("Cy", "Dee"), early, "if no message, subject change or probe arrives, nothing is removed before the link timeout has passed since the request"),
@@ -1195,10 +1197,11 @@ public class FMUCHandlerTest
         public void testFurtherRequestDoesNotRestartTheCount() {
             westIsFederatedWithCyAndDee();
             h.receive(h.joinRequest(WEST, "Cy", "cy@west.example/phone"));
-            h.elapse(h.settings.get().linkTimeout().dividedBy(2));
+            // The node answers the room's probes throughout, so the federation is never interrupted.
+            elapseAnsweringProbes(WEST, h.settings.get().linkTimeout().dividedBy(2));
             h.receive(h.joinRequest(WEST, "Cy", "cy@west.example/phone"));
 
-            h.elapse(h.settings.get().linkTimeout().dividedBy(2).plusSeconds(3));
+            elapseAnsweringProbes(WEST, h.settings.get().linkTimeout().dividedBy(2).plusSeconds(3));
 
             assertEquals(List.of("Cy"), h.room.nicknamesThrough(WEST), "the link timeout counts from the first request: a further request must not keep an occupant that is never announced again listed for longer");
         }
@@ -3159,6 +3162,21 @@ public class FMUCHandlerTest
             h.answerProbe(probe);
         }
         h.forget();
+    }
+
+    /**
+     * Lets time pass as the harness does, and answers every probe that is sent to a node within the second in which
+     * it was sent, so that the link to that node stays confirmed however long the test waits.
+     */
+    private void elapseAnsweringProbes(JID node, Duration duration) {
+        final Instant end = h.now().plus(duration);
+        while (h.now().isBefore(end)) {
+            h.elapse(Duration.ofSeconds(1));
+            for (final IQ probe : h.probesTo(node)) {
+                h.answerProbe(probe);
+            }
+            h.outbox.sent.removeIf(FMUCTestHarness::isProbe);
+        }
     }
 
     @Nested

@@ -1107,7 +1107,9 @@ public class FMUCHandler
      */
     private void processFromOutboundPeer( @Nonnull final FMUCFederation outbound, @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
     {
-        outbound.received( clock.instant(), timestampToHandBack( parsed ) );
+        // The timestamp that is handed back as 'since' (R62) advances only with a stanza that is applied: one that is
+        // dropped while Waiting, or held in an answer that is then discarded, must be sent again by the next join.
+        outbound.received( clock.instant(), null );
         switch ( outbound.getPhase() ) {
             case JOINING:
                 processDuringJoin( outbound, stanza, parsed );
@@ -1116,6 +1118,7 @@ public class FMUCHandler
                 if ( parsed.kind() == FMUCStanzas.Kind.JOIN_REQUEST ) {
                     refuse( parsed.peer(), "This room is configured to join " + parsed.peer() + ", so it does not accept a join from that room." );
                 } else if ( parsed.kind() != FMUCStanzas.Kind.REJECT ) {
+                    outbound.received( clock.instant(), timestampToHandBack( parsed ) );
                     processLiveTraffic( outbound, stanza, parsed );
                 }
                 break;
@@ -1295,6 +1298,7 @@ public class FMUCHandler
             }
             announced.add( parsed.author() );
             announce( peer, presence, parsed );
+            outbound.received( clock.instant(), timestampToHandBack( parsed ) );
         }
         for ( final MUCOccupant occupant : occupantsThrough( peer ) ) {
             if ( !announced.contains( occupant.getUserAddress() ) ) {
@@ -1302,7 +1306,11 @@ public class FMUCHandler
             }
         }
 
-        // History is not merged yet: the room keeps its own.
+        // History is not merged yet: the room keeps its own. Its timestamps count as received, since the answer that
+        // holds it was taken (R62): the history it holds need not be sent again.
+        for ( final Message message : pending.history ) {
+            outbound.received( clock.instant(), timestampToHandBack( FMUCStanzas.parse( message, clock.instant() ) ) );
+        }
         applyJoinSubject( peer, subject );
         catchUp( outbound, pending );
 
@@ -1311,7 +1319,9 @@ public class FMUCHandler
             if ( outbound.getPhase() != FMUCFederation.Phase.FEDERATED ) {
                 break;
             }
-            processLiveTraffic( outbound, held, FMUCStanzas.parse( held, clock.instant() ) );
+            final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( held, clock.instant() );
+            outbound.received( clock.instant(), timestampToHandBack( parsed ) );
+            processLiveTraffic( outbound, held, parsed );
         }
     }
 

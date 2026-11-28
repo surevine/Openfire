@@ -517,14 +517,30 @@ final class FMUCStanzas
     }
 
     /**
-     * Reads a XEP-0082 date and time, returning null when the value is missing or cannot be parsed (R49).
+     * The earliest time that a timestamp from another node may state: the start of the epoch.
+     */
+    private static final Instant EARLIEST_TIMESTAMP = Instant.EPOCH;
+
+    /**
+     * The latest time that a timestamp from another node may state: the last second that XEP-0082 (four-digit years)
+     * and {@link Date} can both express.
+     */
+    private static final Instant LATEST_TIMESTAMP = Instant.parse("9999-12-31T23:59:59Z");
+
+    /**
+     * Reads a XEP-0082 date and time, returning null when the value is missing, cannot be parsed, or states a time
+     * outside the years 1970 to 9999, which no honest node sends and which a date cannot hold (R43, R49).
      */
     private static Instant readInstant(final String value) {
         if (value == null || value.isEmpty()) {
             return null;
         }
         try {
-            return OffsetDateTime.parse(value, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toInstant();
+            final Instant instant = OffsetDateTime.parse(value, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toInstant();
+            if (instant.isBefore(EARLIEST_TIMESTAMP) || instant.isAfter(LATEST_TIMESTAMP)) {
+                return null;
+            }
+            return instant;
         } catch (DateTimeParseException e) {
             return null;
         }

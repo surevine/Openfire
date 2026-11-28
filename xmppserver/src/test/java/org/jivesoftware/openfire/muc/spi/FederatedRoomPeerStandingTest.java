@@ -306,4 +306,33 @@ public class FederatedRoomPeerStandingTest
             () -> assertTrue(h.room.subject.getElement().element(org.dom4j.QName.get("x", "http://jabber.org/protocol/muc#user")) == null, "a payload the peer added is not adopted with it: " + h.room.subject.toXML()),
             () -> assertTrue(h.room.subject.getThread() == null, "a thread the peer added is not adopted with it: " + h.room.subject.toXML()));
     }
+
+    @Test
+    public void testTimestampBeyondWhatADateHoldsIsTreatedAsAbsent() {
+        // Arrange
+        final String cy = h.acceptJoinFrom(WEST, "Cy");
+        final String presence = h.peerPresence(WEST, "Cy", cy, "<status>Far</status>")
+            .replaceFirst("sync_stamp='[^']*'", "sync_stamp='+300000000-01-01T00:00:00Z'");
+
+        // Act
+        final FMUCStanzas.Parsed parsed = FMUCStanzas.parse(FMUCTestHarness.presence(presence), h.now());
+
+        // Assert
+        assertAll(
+            () -> assertTrue(presence.contains("+300000000"), "scenario: the presence must carry the far timestamp: " + presence),
+            () -> assertTrue(parsed.stamp() == null, "a timestamp outside the years a date can hold is treated as absent (R49)"));
+    }
+
+    @Test
+    public void testTimestampFarAheadIsNotKeptAsTheLatestReceived() {
+        // Arrange
+        final FMUCFederation federation = new FMUCFederation(WEST, FMUCFederation.Role.JOINED);
+
+        // Act
+        federation.received(h.now(), h.now().minusSeconds(10));
+        federation.received(h.now(), h.now().plus(java.time.Duration.ofDays(365)));
+
+        // Assert
+        assertEquals(h.now().minusSeconds(10), federation.getLatestStamp(), "a timestamp more than a minute ahead is not kept as the latest, which every later join would ask for history since");
+    }
 }

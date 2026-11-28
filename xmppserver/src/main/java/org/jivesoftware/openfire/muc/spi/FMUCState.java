@@ -28,8 +28,9 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Everything that FMUC remembers for one room: the federation with the room that it joins (if any) and the
- * federations with the rooms that join it.
+ * Everything that FMUC remembers for one room: the federation with the room that it joins (if any), the federations
+ * with the rooms that join it, and the answer to a join request that is in progress. The occupants known through each
+ * room are not kept here: they are the room's own occupants, each of which records the node through which it is known.
  *
  * The state is kept in memory only. It is one value object per room so that a later change can share it between
  * cluster nodes.
@@ -41,37 +42,6 @@ import java.util.Map;
 final class FMUCState implements Serializable
 {
     private static final long serialVersionUID = 1L;
-
-    // The five fields below are the state of FMUCHandler as it was before FMUCState existed, moved here unchanged.
-    // They hold futures and stanzas, which is why they are transient and why FMUCHandler reads and writes them
-    // directly. They are replaced by the federations below as the behaviour of FMUCHandler is reworked.
-
-    /**
-     * Indicates if FMUC functionality has been started.
-     */
-    transient boolean isStarted;
-
-    /**
-     * State that indicates if the local room has been configured to actively start joining a remote room.
-     */
-    transient FMUCHandler.OutboundJoinConfiguration outboundJoinConfiguration;
-
-    /**
-     * Tracks state while the outbound join is being set up.
-     */
-    transient FMUCHandler.OutboundJoinProgress outboundJoinProgress;
-
-    /**
-     * The address of the remote rooms that the local room has connected to (in which the remote room has taken the
-     * role of 'joined FMUC node' while the local room has taken the role of the 'joining FMUC node').
-     */
-    transient FMUCHandler.OutboundJoin outboundJoin;
-
-    /**
-     * The addresses of the remote rooms that have connected to the local room (in which the remote rooms have taken the
-     * role of 'joining FMUC nodes' while the local room has taken the role of the 'joined FMUC node').
-     */
-    transient Map<JID, FMUCHandler.InboundJoin> inboundJoins = new HashMap<>();
 
     /**
      * The answer to the join request that is in progress, kept aside until it is complete (R10), or null when no join

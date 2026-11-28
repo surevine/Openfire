@@ -209,8 +209,9 @@ public class FMUCHandler
     static final int MAX_HELD_DURING_JOIN = 100;
 
     /**
-     * The largest number of history messages that the answer to a join request may hold when the room keeps all its
-     * history (R79): the number of messages whose identity a room remembers (R28).
+     * The largest number of history messages that a room asks for in a join request and that the answer to it may make
+     * the room hold, when the room keeps all its history (R7, R79): the number of messages whose identity a room
+     * remembers (R28).
      */
     static final int MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT = 1000;
 
@@ -1167,8 +1168,9 @@ public class FMUCHandler
         // minute; one that has none (a first join, a peer without timestamps, or after a restart) asks for all of it.
         final Instant latest = outbound.getLatestStamp();
         final Instant since = latest == null ? null : latest.minus( SINCE_MARGIN );
+        // R7: every request asks for no more history than the room keeps, in the way XEP-0045 limits a user's history.
         final Presence request = FMUCStanzas.joinRequest( occupant.getOccupantJID(), new JID( peer.getNode(), peer.getDomain(), occupant.getNickname() ),
-            own, occupant.getUserAddress(), now, since, !room.isSemiAnonymous() );
+            own, occupant.getUserAddress(), now, since, historyInAnswer(), !room.isSemiAnonymous() );
 
         state.pending = new FMUCState.PendingAnswer( occupant.getUserAddress(), occupant.getNickname() );
         outbound.joinRequested( now, settings.get() );
@@ -1301,17 +1303,18 @@ public class FMUCHandler
                 break;
             case MESSAGE:
                 if ( parsed.delayed() ) {
-                    final int keeps = room.getHistoryLimit();
-                    if ( keeps <= 0 ) {
+                    final int limit = historyInAnswer();
+                    if ( limit <= 0 ) {
                         // A room that keeps no history has no use for the answer's history: it is dropped, so that
                         // an honest peer's answer does not fail the join every time.
                         Log.trace( "(room: '{}'): Dropping a history message of the answer of '{}': the room keeps no history.", room.getJID(), parsed.peer() );
                         break;
                     }
-                    final int limit = keeps == Integer.MAX_VALUE ? MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT : keeps;
                     pending.history.add( (Message) stanza );
                     if ( pending.history.size() > limit ) {
-                        discardAnswer( outbound, "the answer held more history than this room keeps" );
+                        // R79: history beyond what the room keeps (from a peer that ignored the limit of R7) is not a
+                        // failure: the oldest is discarded, so that the answer never holds more than the room keeps.
+                        dropOldest( pending.history );
                     }
                 } else {
                     hold( outbound, pending, stanza );
@@ -1331,6 +1334,42 @@ public class FMUCHandler
                 Log.debug( "(room: '{}'): Ignoring a stanza from '{}' while a join is in progress: {}", room.getJID(), parsed.peer(), stanza.toXML() );
                 break;
         }
+    }
+
+    /**
+     * Returns the number of history messages that the room asks for in a join request (R7), which is also the most that
+     * the answer to it may make the room hold (R79): the number that the room's history keeps, at most
+     * {@link #MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT} when it keeps all, and zero when it keeps none.
+     *
+     * @return the number of history messages.
+     */
+    private int historyInAnswer()
+    {
+        final int keeps = room.getHistoryLimit();
+        if ( keeps <= 0 ) {
+            return 0;
+        }
+        return Math.min( keeps, MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT );
+    }
+
+    /**
+     * Removes from history held for an answer the message with the earliest original time (the first of those, when
+     * several share it, or one without a time that can be read).
+     *
+     * @param history the history held for an answer, in order of arrival; not empty.
+     */
+    private static void dropOldest( @Nonnull final List<Message> history )
+    {
+        int oldest = 0;
+        Instant oldestTime = FMUCStanzas.delayStamp( history.get( 0 ) );
+        for ( int i = 1; i < history.size() && oldestTime != null; i++ ) {
+            final Instant time = FMUCStanzas.delayStamp( history.get( i ) );
+            if ( time == null || time.isBefore( oldestTime ) ) {
+                oldest = i;
+                oldestTime = time;
+            }
+        }
+        history.remove( oldest );
     }
 
     /**

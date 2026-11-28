@@ -613,6 +613,24 @@ final class FMUCStanzas
      * @return the join request.
      */
     static Presence joinRequest(JID fromOccupant, JID toOccupant, Presence own, JID realAddress, Instant stamp, Instant sinceOrNull, boolean includeRealJid) {
+        return joinRequest(fromOccupant, toOccupant, own, realAddress, stamp, sinceOrNull, null, includeRealJid);
+    }
+
+    /**
+     * Builds the presence with which a joining node asks to federate, as {@link #joinRequest(JID, JID, Presence, JID,
+     * Instant, Instant, boolean)} does, with a limit on the number of history messages that it asks for (R7).
+     *
+     * @param fromOccupant the address of the occupant in the local room.
+     * @param toOccupant the address of the same nickname in the peer room.
+     * @param own the occupant's own presence.
+     * @param realAddress the real address of the occupant.
+     * @param stamp the time at which the local room accepted the presence.
+     * @param sinceOrNull the time since which history is requested, or null for no 'since'.
+     * @param maxStanzasOrNull the largest number of history messages requested, or null for no 'maxstanzas'.
+     * @param includeRealJid true when the real address may be included in the 'muc#user' item.
+     * @return the join request.
+     */
+    static Presence joinRequest(JID fromOccupant, JID toOccupant, Presence own, JID realAddress, Instant stamp, Instant sinceOrNull, Integer maxStanzasOrNull, boolean includeRealJid) {
         final Presence request = strip(own);
         request.setType(null);
         request.setFrom(fromOccupant);
@@ -634,8 +652,14 @@ final class FMUCStanzas
         }
 
         final Element muc = request.getElement().addElement(QName.get("x", MUC_NAMESPACE));
-        if (sinceOrNull != null) {
-            muc.addElement("history").addAttribute("since", XMPPDateTimeFormat.format(Date.from(sinceOrNull)));
+        if (sinceOrNull != null || maxStanzasOrNull != null) {
+            final Element history = muc.addElement("history");
+            if (maxStanzasOrNull != null) {
+                history.addAttribute("maxstanzas", Integer.toString(maxStanzasOrNull));
+            }
+            if (sinceOrNull != null) {
+                history.addAttribute("since", XMPPDateTimeFormat.format(Date.from(sinceOrNull)));
+            }
         }
 
         final Element item = request.getElement().addElement(QName.get("x", MUC_USER_NAMESPACE)).addElement("item");

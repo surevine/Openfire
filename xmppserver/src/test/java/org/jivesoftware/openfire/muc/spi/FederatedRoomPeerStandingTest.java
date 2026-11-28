@@ -240,4 +240,20 @@ public class FederatedRoomPeerStandingTest
             () -> assertEquals("Fixed for ten years", h.room.subject.getSubject(), "the joining node adopts the joined node's subject whatever the times say (R34)"),
             () -> assertEquals(h.now(), h.room.subjectTime, "a subject dated more than a minute ahead is kept with the time it arrived, so that later live changes are not refused for good"));
     }
+
+    @Test
+    public void testSecondKeyOfAMessageDoesNotGrowWithItsBody() {
+        // Arrange
+        final String large = "x".repeat(100_000);
+        final Message one = FMUCTestHarness.message("<message type='groupchat' from='" + WEST + "/Cy' id='m-1'><body>" + large + "</body></message>");
+        final Message other = FMUCTestHarness.message("<message type='groupchat' from='" + WEST + "/Cy' id='m-1'><body>" + large + "y</body></message>");
+
+        // Act
+        final String key = FMUCStanzas.fallbackKey(one).orElseThrow();
+
+        // Assert
+        assertAll(
+            () -> assertEquals(64, key.length(), "the second key is a digest of fixed size, so remembering 1000 messages does not keep 1000 bodies"),
+            () -> assertTrue(!key.equals(FMUCStanzas.fallbackKey(other).orElseThrow()), "a different body gives a different key"));
+    }
 }

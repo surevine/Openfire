@@ -31,6 +31,9 @@ import org.xmpp.packet.PacketError;
 import org.xmpp.packet.Presence;
 
 import javax.annotation.Nonnull;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -38,6 +41,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Date;
+import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
@@ -820,7 +824,8 @@ final class FMUCStanzas
 
     /**
      * Returns the second key by which a message is recognised: the nickname of its author, its 'id' attribute and
-     * its body together.
+     * its body together, as a SHA-256 digest in hexadecimal, so that remembering a message (R28) costs the same
+     * whatever the size of its body.
      *
      * @param message the message.
      * @return the key, or empty when the message has no 'id' attribute.
@@ -833,8 +838,21 @@ final class FMUCStanzas
         final String id = message.getID();
         final String body = message.getBody() == null ? "" : message.getBody();
         // Each part is preceded by its length, so that no two different triples give the same key.
-        return Optional.of(nickname.length() + ":" + nickname + "|" + id.length() + ":" + id + "|" + body);
+        final String triple = nickname.length() + ":" + nickname + "|" + id.length() + ":" + id + "|" + body.length() + ":" + body;
+        try {
+            final byte[] digest = MessageDigest.getInstance(FALLBACK_KEY_DIGEST).digest(triple.getBytes(StandardCharsets.UTF_8));
+            return Optional.of(HexFormat.of().formatHex(digest));
+        } catch (NoSuchAlgorithmException e) {
+            // Every Java platform provides SHA-256; should one not, the message is not recognised by this key.
+            Log.debug("{} is not available; a message is not remembered by its second key.", FALLBACK_KEY_DIGEST, e);
+            return Optional.empty();
+        }
     }
+
+    /**
+     * The digest of the second key of a message (R28).
+     */
+    private static final String FALLBACK_KEY_DIGEST = "SHA-256";
 
     /**
      * Returns the identity that a room gave a message as the 'id' of its own stanza-id (XEP-0359), when that is in the

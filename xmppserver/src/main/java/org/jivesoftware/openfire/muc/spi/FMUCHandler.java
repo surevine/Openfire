@@ -999,11 +999,7 @@ public class FMUCHandler
         if ( peer == null || candidate.getNickname() == null || peer.equals( candidate.getFmucNode() ) ) {
             return;
         }
-        FMUCFederation outbound = state.getOutbound();
-        if ( outbound == null || !outbound.getPeer().equals( peer ) ) {
-            outbound = new FMUCFederation( peer, FMUCFederation.Role.JOINING );
-            state.setOutbound( outbound );
-        }
+        final FMUCFederation outbound = outboundFederationWith( peer );
         if ( outbound.getPhase() == FMUCFederation.Phase.NOT_FEDERATED ) {
             sendJoinRequest( outbound, candidate );
         }
@@ -1019,11 +1015,7 @@ public class FMUCHandler
         if ( peer == null ) {
             return;
         }
-        FMUCFederation outbound = state.getOutbound();
-        if ( outbound == null ) {
-            outbound = new FMUCFederation( peer, FMUCFederation.Role.JOINING );
-            state.setOutbound( outbound );
-        }
+        final FMUCFederation outbound = outboundFederationWith( peer );
         final FMUCFederation.Phase phase = outbound.getPhase();
         if ( phase != FMUCFederation.Phase.NOT_FEDERATED && phase != FMUCFederation.Phase.WAITING ) {
             return;
@@ -1035,6 +1027,32 @@ public class FMUCHandler
     }
 
     /**
+     * Returns the federation with the room's outbound peer, creating one that is Not federated when there is none. A
+     * federation with another room, left from before the outbound peer was changed without the handler being told, is
+     * first ended as a change of the outbound peer ends it (R51): its peer is sent the leaves and an end notice, and its
+     * occupants are removed.
+     *
+     * @param peer the bare address of the outbound peer.
+     * @return the federation with that peer.
+     */
+    @Nonnull
+    private FMUCFederation outboundFederationWith( @Nonnull final JID peer )
+    {
+        FMUCFederation outbound = state.getOutbound();
+        if ( outbound != null && !outbound.getPeer().equals( peer ) ) {
+            if ( outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
+                endOutbound( outbound, "the outbound peer was changed to " + peer, false );
+            }
+            outbound = null;
+        }
+        if ( outbound == null ) {
+            outbound = new FMUCFederation( peer, FMUCFederation.Role.JOINING );
+            state.setOutbound( outbound );
+        }
+        return outbound;
+    }
+
+    /**
      * Acts on a retry that is due (R14): sends a new join request for an occupant that is still present, or ends the
      * federation when the room has none left.
      *
@@ -1042,6 +1060,18 @@ public class FMUCHandler
      */
     private void retryJoin( @Nonnull final FMUCFederation outbound )
     {
+        final JID desired = desiredOutboundPeer();
+        if ( !outbound.getPeer().equals( desired ) ) {
+            // The outbound peer was changed or cleared and the handler not yet told: end the federation with the old
+            // peer (R51), and join the new one, if any, at once.
+            if ( desired == null ) {
+                endOutbound( outbound, "the outbound peer was cleared", false );
+                state.setOutbound( null );
+            } else {
+                attemptOutbound();
+            }
+            return;
+        }
         final List<MUCOccupant> contributed = contributedTo( outbound.getPeer() );
         if ( contributed.isEmpty() ) {
             outbound.ended( "no occupant is left to federate", false, false, clock.instant(), settings.get() );

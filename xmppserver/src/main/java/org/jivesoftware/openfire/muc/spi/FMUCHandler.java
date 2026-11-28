@@ -48,6 +48,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
@@ -728,6 +729,124 @@ public class FMUCHandler
     @Nonnull
     Collection<FMUCFederation> getInboundFederations() {
         return state.getInbound();
+    }
+
+    /**
+     * Returns what the admin console shows of each federation of the room that is under way (R71): the federation with
+     * the room that this room joins first, then those with the rooms that joined it, in order of their address. A
+     * federation that is Not federated is left out, so an empty list means that the room has no ongoing federation.
+     *
+     * @return a snapshot of the state of each ongoing federation.
+     */
+    @Nonnull
+    public synchronized List<FederationStatus> getFederationStatus()
+    {
+        final Instant now = clock.instant();
+        final List<FederationStatus> result = new ArrayList<>();
+        final FMUCFederation outbound = state.getOutbound();
+        if ( outbound != null && outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
+            result.add( FederationStatus.of( outbound, occupantsThrough( outbound.getPeer() ).size(), now ) );
+        }
+        state.getInbound().stream()
+            .filter( inbound -> inbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED )
+            .sorted( Comparator.comparing( inbound -> inbound.getPeer().toString() ) )
+            .forEach( inbound -> result.add( FederationStatus.of( inbound, occupantsThrough( inbound.getPeer() ).size(), now ) ) );
+        return result;
+    }
+
+    /**
+     * A read-only snapshot of one federation of a room, as the admin console shows it (R71).
+     */
+    public static final class FederationStatus implements Serializable
+    {
+        private static final long serialVersionUID = 1L;
+
+        private final JID peer;
+        private final boolean outbound;
+        private final String state;
+        private final Long secondsSinceLastReceived;
+        private final String lastCause;
+        private final Long secondsUntilNextAttempt;
+        private final int occupants;
+
+        private FederationStatus( @Nonnull final JID peer, final boolean outbound, @Nonnull final String state, @Nullable final Long secondsSinceLastReceived, @Nullable final String lastCause, @Nullable final Long secondsUntilNextAttempt, final int occupants )
+        {
+            this.peer = peer;
+            this.outbound = outbound;
+            this.state = state;
+            this.secondsSinceLastReceived = secondsSinceLastReceived;
+            this.lastCause = lastCause;
+            this.secondsUntilNextAttempt = secondsUntilNextAttempt;
+            this.occupants = occupants;
+        }
+
+        static FederationStatus of( @Nonnull final FMUCFederation federation, final int occupants, @Nonnull final Instant now )
+        {
+            final Instant lastReceived = federation.getLastReceived();
+            final Instant nextAttempt = federation.getPhase() == FMUCFederation.Phase.WAITING ? federation.getNextAttempt() : null;
+            return new FederationStatus(
+                federation.getPeer(),
+                federation.getRole() == FMUCFederation.Role.JOINING,
+                federation.getPhase().name().toLowerCase( Locale.ROOT ),
+                lastReceived == null ? null : Math.max( 0, Duration.between( lastReceived, now ).getSeconds() ),
+                federation.getLastCause(),
+                nextAttempt == null ? null : Math.max( 0, Duration.between( now, nextAttempt ).getSeconds() ),
+                occupants );
+        }
+
+        /**
+         * @return the bare address of the other room.
+         */
+        @Nonnull
+        public JID getPeer() {
+            return peer;
+        }
+
+        /**
+         * @return true when this room joins the other room (its outbound peer); false when the other room joined this one.
+         */
+        public boolean isOutbound() {
+            return outbound;
+        }
+
+        /**
+         * @return the state from the profile's model, in lower case: joining, federated, waiting or interrupted.
+         */
+        @Nonnull
+        public String getState() {
+            return state;
+        }
+
+        /**
+         * @return how many seconds ago anything was last received from the other room, or null when nothing was.
+         */
+        @Nullable
+        public Long getSecondsSinceLastReceived() {
+            return secondsSinceLastReceived;
+        }
+
+        /**
+         * @return the reason for the last change of state, or null when there is none.
+         */
+        @Nullable
+        public String getLastCause() {
+            return lastCause;
+        }
+
+        /**
+         * @return in how many seconds this room next asks to join the other room, or null when no attempt is scheduled.
+         */
+        @Nullable
+        public Long getSecondsUntilNextAttempt() {
+            return secondsUntilNextAttempt;
+        }
+
+        /**
+         * @return how many occupants the room knows through the other room.
+         */
+        public int getOccupants() {
+            return occupants;
+        }
     }
 
     /**

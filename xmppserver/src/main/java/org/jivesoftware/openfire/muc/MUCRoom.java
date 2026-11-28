@@ -821,14 +821,13 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                 // Create a new occupant for this user in this room.
                 joiningOccupant = new MUCOccupant(this, nickname, role, affiliation, realAddress, presence);
 
-                // See if we need to join a federated room. Note that this can be blocking!
-                final Future<?> join = fmucHandler.join(joiningOccupant);
+                // See if we need to join a federated room. The user is admitted at once, whatever the state of the
+                // federation (FMUC never makes a local join wait).
                 try
                 {
-                    // FIXME make this properly asynchronous, instead of blocking the thread!
-                    join.get(5, TimeUnit.MINUTES);
+                    fmucHandler.join(joiningOccupant);
                 }
-                catch ( InterruptedException | ExecutionException | TimeoutException e )
+                catch ( RuntimeException e )
                 {
                     Log.error( "An exception occurred while processing FMUC join for user '{}' in room '{}'", joiningOccupant.getUserAddress(), this.getJID(), e);
                 }

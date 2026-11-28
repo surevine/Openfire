@@ -294,6 +294,9 @@ public class FMUCHandler
         }
 
         for ( final FMUCFederation inbound : new ArrayList<>( state.getInbound() ) ) {
+            if ( inbound.isConfirmationDue( now ) ) {
+                removeUnconfirmed( inbound );
+            }
             for ( final FMUCFederation.Action action : inbound.tick( now, s ) ) {
                 if ( action instanceof FMUCFederation.Lost ) {
                     Log.info( "(room: '{}'): The link timeout passed without '{}' joining again. Its occupants are removed.", room.getJID(), inbound.getPeer() );
@@ -1186,7 +1189,13 @@ public class FMUCHandler
     }
 
     /**
-     * Processes a presence with the 'muc' element from a node that is already Federated.
+     * Processes a join request from a node that is already Federated (R15, R16).
+     *
+     * A request with the first-join marker resets what the room holds for that node. A request without it is read in
+     * this order: when its author awaits confirmation after a reset, it confirms and updates that occupant; when its
+     * author's full address is a confirmed occupant known through the node, or its nickname is held through the node
+     * by an occupant with another bare address, the node has lost its state and is joining again, which is a reset;
+     * otherwise it is one more occupant joining, which is what older servers send for every occupant.
      *
      * @param inbound the federation with the joining node.
      * @param request the presence.
@@ -1194,7 +1203,76 @@ public class FMUCHandler
      */
     private void processJoinRequestFromFederatedNode( @Nonnull final FMUCFederation inbound, @Nonnull final Presence request, @Nonnull final FMUCStanzas.Parsed parsed )
     {
-        announce( inbound.getPeer(), request, parsed );
+        final JID node = inbound.getPeer();
+        final JID author = parsed.author();
+        if ( parsed.initial() ) {
+            reset( inbound, request, parsed );
+            return;
+        }
+        if ( inbound.isAwaitingConfirmation( author ) ) {
+            inbound.confirmed( author );
+            announce( node, request, parsed );
+            return;
+        }
+        final boolean knownByFullAddress = occupantThrough( node, author ) != null;
+        final boolean nicknameHeldByAnother = occupantsThrough( node ).stream()
+            .anyMatch( occupant -> parsed.nickname().equals( occupant.getNickname() ) && !author.asBareJID().equals( occupant.getUserAddress().asBareJID() ) );
+        if ( knownByFullAddress || nicknameHeldByAnother ) {
+            reset( inbound, request, parsed );
+            return;
+        }
+        announce( node, request, parsed );
+    }
+
+    /**
+     * Handles a join request from a node that the room already knows as a new join (R15): the occupants known through
+     * the node await confirmation, the node is sent the answer of R9, and the request's occupant is confirmed and
+     * admitted or updated. An occupant that the node does not announce again is removed when its first message,
+     * subject change or probe arrives, or when the link timeout has passed (counted from the failure that interrupted
+     * the federation or, if there was none, from the first request), so that the room's occupants see only real
+     * changes.
+     *
+     * @param inbound the federation with the joining node.
+     * @param request the join request.
+     * @param parsed the join request as parsed.
+     */
+    private void reset( @Nonnull final FMUCFederation inbound, @Nonnull final Presence request, @Nonnull final FMUCStanzas.Parsed parsed )
+    {
+        final JID node = inbound.getPeer();
+        final JID author = parsed.author();
+        final Instant now = clock.instant();
+        inbound.resetRequested( addressesThrough( node ), now, settings.get() );
+        inbound.joinCompleted( now );
+        Log.info( "(room: '{}'): The room '{}' joined this room again, for occupant '{}'. What the room knows of it is replaced by what it announces.", room.getJID(), node, parsed.nickname() );
+
+        sendAnswer( inbound, parsed.history() );
+
+        inbound.confirmed( author );
+        for ( final MUCOccupant stale : occupantsThrough( node ) ) {
+            // The node now gives this nickname to another user: the occupant that held it is gone.
+            if ( parsed.nickname().equals( stale.getNickname() ) && !author.asBareJID().equals( stale.getUserAddress().asBareJID() ) && inbound.isAwaitingConfirmation( stale.getUserAddress() ) ) {
+                inbound.confirmed( stale.getUserAddress() );
+                room.removeRemoteOccupant( stale, null );
+            }
+        }
+        announce( node, request, parsed );
+    }
+
+    /**
+     * Ends a reset (R15): removes the occupants known through the node that it did not announce again.
+     *
+     * @param inbound the federation with the joining node.
+     */
+    private void removeUnconfirmed( @Nonnull final FMUCFederation inbound )
+    {
+        final JID node = inbound.getPeer();
+        for ( final JID address : inbound.endConfirmation() ) {
+            final MUCOccupant occupant = occupantThrough( node, address );
+            if ( occupant != null ) {
+                Log.debug( "(room: '{}'): Removing '{}', which '{}' did not announce again after it joined again.", room.getJID(), address, node );
+                room.removeRemoteOccupant( occupant, null );
+            }
+        }
     }
 
     // ================================================================================================================
@@ -1214,15 +1292,25 @@ public class FMUCHandler
         switch ( parsed.kind() ) {
             case PRESENCE_AVAILABLE:
             case JOIN_REQUEST:
+                // An occupant that is announced again after a reset is confirmed (R15).
+                federation.confirmed( parsed.author() );
                 announce( node, (Presence) stanza, parsed );
                 break;
             case PRESENCE_UNAVAILABLE:
+                federation.confirmed( parsed.author() );
                 occupantLeft( federation, parsed );
                 break;
             case MESSAGE:
+                // A node sends its messages only after its presences, so anything it did not announce by now is gone (R15).
+                if ( federation.isConfirming() ) {
+                    removeUnconfirmed( federation );
+                }
                 deliverMessage( node, (Message) stanza, parsed );
                 break;
             case SUBJECT:
+                if ( federation.isConfirming() ) {
+                    removeUnconfirmed( federation );
+                }
                 applySubjectChange( node, (Message) stanza, parsed );
                 break;
             default:

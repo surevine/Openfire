@@ -2088,7 +2088,7 @@ public class FMUCHandler
         if ( from == null || from.getResource() == null || sender.getUserAddress() == null ) {
             return;
         }
-        final Instant now = clock.instant();
+        final Instant now = stampFor( stanza );
 
         final FMUCFederation outbound = state.getOutbound();
         if ( outbound != null && outbound.getPhase() == FMUCFederation.Phase.FEDERATED && !outbound.getPeer().equals( sender.getFmucNode() ) ) {
@@ -2105,6 +2105,26 @@ public class FMUCHandler
                 sendVia( inbound, enriched );
             }
         }
+    }
+
+    /**
+     * Returns the timestamp that a stanza of an occupant carries when it is sent or passed on to another node. A
+     * presence or message carries the time at which this room accepted it, which is now, also when it is passed on
+     * (R22, R62). A subject change carries the time at which the subject was set, which the room stored with it and
+     * which is kept unchanged when the change is passed on (R33).
+     *
+     * @param stanza the stanza, as the room broadcasts it.
+     * @return the timestamp to send.
+     */
+    @Nonnull
+    private Instant stampFor( @Nonnull final Packet stanza )
+    {
+        final Instant now = clock.instant();
+        if ( stanza instanceof Message && ((Message) stanza).getBody() == null && stanza.getElement().element( "subject" ) != null ) {
+            final Instant setAt = room.getSubjectTime();
+            return setAt == null ? now : setAt;
+        }
+        return now;
     }
 
     /**

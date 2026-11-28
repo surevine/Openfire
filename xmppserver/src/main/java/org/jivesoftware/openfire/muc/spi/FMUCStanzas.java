@@ -579,6 +579,21 @@ final class FMUCStanzas
         return delay == null ? null : readDelayInstant(delay.attributeValue("stamp"));
     }
 
+    /**
+     * Returns the time at which a room accepted a message of its own history, as far as the message itself tells it:
+     * the time of its last delayed-delivery element. A message that the room stored carries one, the time it was
+     * stored; one reloaded from the conversation log after a restart carries the delay elements of the stanza that was
+     * logged (for history merged from another node, its original time) followed by the one that the reload adds, which
+     * states the time it was logged, that is, accepted.
+     *
+     * @param stored a message of the room's history.
+     * @return the time, or null when the message has no delayed-delivery element whose time can be read.
+     */
+    static Instant acceptedStamp(@Nonnull final Message stored) {
+        final List<Element> delays = stored.getElement().elements(QName.get("delay", DELAY_NAMESPACE));
+        return delays.isEmpty() ? delayStamp(stored) : readDelayInstant(delays.get(delays.size() - 1).attributeValue("stamp"));
+    }
+
     private static String readOriginId(@Nonnull final Element fmuc) {
         final String value = fmuc.attributeValue("origin_id");
         return value != null && UUID_FORM.matcher(value).matches() ? value : null;

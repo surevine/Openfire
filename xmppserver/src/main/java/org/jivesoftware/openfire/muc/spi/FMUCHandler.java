@@ -483,9 +483,42 @@ public class FMUCHandler
         if ( federation == null ) {
             return false;
         }
-        // Detecting a failure from a returned error is not done yet: the error is only logged.
-        Log.debug( "(room: '{}'): Ignoring an error returned by '{}': {}", room.getJID(), stanza.getFrom(), stanza.toXML() );
+        final PacketError.Condition condition = conditionOf( stanza );
+        if ( condition == null || !( LINK_FAILURES.contains( condition ) || DELIVERY_FAILURES.contains( condition ) ) ) {
+            // Any other error is not a failure of the link (R55): it is logged and changes nothing.
+            Log.debug( "(room: '{}'): An error returned by '{}' is not a failure of the link, and changes nothing: {}", room.getJID(), stanza.getFrom(), stanza.toXML() );
+            return true;
+        }
+        linkFailed( federation, "a " + stanza.getElement().getName() + " came back with the error '" + condition.toXMPP() + "'" );
+        updateTicker();
         return true;
+    }
+
+    /**
+     * Acts on a failure of the link to a peer (R55). While the request is the only thing sent (Joining), the join has
+     * failed and the room is Waiting (R13). A Federated federation is interrupted (R56): nothing more is sent to the
+     * peer, its occupants stay listed (R57), a joining room joins again after the retry interval and a joined room
+     * waits to be joined. No end notice is sent because of a failure. In any other phase the failure changes nothing.
+     *
+     * @param federation the federation with the peer.
+     * @param cause the failure.
+     */
+    private void linkFailed( @Nonnull final FMUCFederation federation, @Nonnull final String cause )
+    {
+        final Instant now = clock.instant();
+        if ( federation.getRole() == FMUCFederation.Role.JOINING && federation.getPhase() == FMUCFederation.Phase.JOINING ) {
+            state.pending = null;
+            federation.joinFailed( cause, now, settings.get() );
+            Log.info( "(room: '{}'): The join request to '{}' failed: {}. The room tries again later.", room.getJID(), federation.getPeer(), cause );
+            return;
+        }
+        final List<FMUCFederation.Action> actions = federation.failure( cause, now, settings.get() );
+        if ( actions.isEmpty() ) {
+            Log.debug( "(room: '{}'): The link to '{}' failed again ({}), while it is {}.", room.getJID(), federation.getPeer(), cause, federation.getPhase() );
+        }
+        for ( final FMUCFederation.Action action : actions ) {
+            actOnLinkAction( federation, action );
+        }
     }
 
     /**
@@ -512,7 +545,12 @@ public class FMUCHandler
             return true;
         }
         final PacketError.Condition condition = answer.getType() == IQ.Type.error ? conditionOf( answer ) : null;
-        if ( condition != null && ( LINK_FAILURES.contains( condition ) || condition == PacketError.Condition.item_not_found ) ) {
+        if ( condition != null && LINK_FAILURES.contains( condition ) ) {
+            linkFailed( federation, "a probe came back with the error '" + condition.toXMPP() + "'" );
+            updateTicker();
+            return true;
+        }
+        if ( condition == PacketError.Condition.item_not_found ) {
             Log.debug( "(room: '{}'): Ignoring an answer to a probe from '{}' with the condition {}.", room.getJID(), answer.getFrom(), condition );
             return true;
         }
@@ -826,6 +864,11 @@ public class FMUCHandler
             processFromOutboundPeer( outbound, stanza, parsed );
         } else if ( inbound != null && inbound.getPhase() == FMUCFederation.Phase.FEDERATED ) {
             processFromJoiningNode( inbound, stanza, parsed );
+        } else if ( inbound != null && inbound.getPhase() == FMUCFederation.Phase.INTERRUPTED && parsed.kind() == FMUCStanzas.Kind.JOIN_REQUEST ) {
+            processJoinRequestFromInterruptedNode( inbound, (Presence) stanza, parsed );
+        } else if ( inbound != null && inbound.getPhase() == FMUCFederation.Phase.INTERRUPTED && parsed.kind() == FMUCStanzas.Kind.END_NOTICE ) {
+            // The node ends a federation that a failure interrupted here: its occupants are removed (R52).
+            endNoticeReceived( inbound );
         } else {
             processFromRoomThatIsNotFederated( stanza, parsed );
         }
@@ -1573,6 +1616,27 @@ public class FMUCHandler
             return;
         }
         announce( node, request, parsed );
+    }
+
+    /**
+     * Processes a join request from a node whose federation is Interrupted: the node is joining again after the
+     * failure, with or without the first-join marker. What the room knows of it is replaced by difference (R15), so
+     * that the room's occupants see only real changes; the occupants that it does not announce again are removed by
+     * the deadline that counts from the failure.
+     *
+     * @param inbound the interrupted federation with the joining node.
+     * @param request the join request.
+     * @param parsed the join request as parsed.
+     */
+    private void processJoinRequestFromInterruptedNode( @Nonnull final FMUCFederation inbound, @Nonnull final Presence request, @Nonnull final FMUCStanzas.Parsed parsed )
+    {
+        final String reason = refusalReason( parsed.peer() );
+        if ( reason != null ) {
+            refuse( parsed.peer(), reason );
+            return;
+        }
+        inbound.received( clock.instant(), parsed.stamp() );
+        reset( inbound, request, parsed );
     }
 
     /**

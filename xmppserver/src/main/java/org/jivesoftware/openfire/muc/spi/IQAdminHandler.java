@@ -303,6 +303,11 @@ public class IQAdminHandler {
                     }
 
                     for (JID jid : jids) {
+                        // The role of an occupant known through another node of a federated room (XEP-0289) is
+                        // governed by that node: a request to change it, or to kick the occupant, is refused (R40).
+                        if (!hasAffiliation && room.isKnownOnlyThroughFmuc(jid)) {
+                            throw new NotAllowedException();
+                        }
                         switch (target) {
                             case "moderator":
                                 // Add the user as a moderator of the room based on the full JID

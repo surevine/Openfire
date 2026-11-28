@@ -643,6 +643,22 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     }
 
     /**
+     * Returns whether every occupant of the room with the bare address of a user is known through another node of a
+     * federated room (XEP-0289), and there is at least one. The role of such an occupant is the one its node announced:
+     * it is not changed, and the occupant is not kicked, from this room (R40).
+     *
+     * @param userAddress the (real) address of the user, full or bare.
+     * @return true when the user is in the room only through another node.
+     */
+    public boolean isKnownOnlyThroughFmuc(@Nonnull final JID userAddress)
+    {
+        final List<MUCOccupant> matching = occupants.stream()
+            .filter(occupant -> occupant.getUserAddress().asBareJID().equals(userAddress.asBareJID()))
+            .collect(Collectors.toList());
+        return !matching.isEmpty() && matching.stream().allMatch(MUCOccupant::isRemoteFmuc);
+    }
+
+    /**
      * Attempts to find a nickname for a user.
      *
      * This method will first check if there's an occupant that matches the provided user address. If none is found,
@@ -836,7 +852,9 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             } else {
                 // Grab the existing one.
                 Log.debug( "Skip adding user '{}' as an occupant of room '{}' using nickname '{}', as it already is. Updating occupancy with its latest presence information.", realAddress, this.getJID(), nickname );
-                joiningOccupant = getOccupantByFullJID(realAddress);
+                joiningOccupant = occupants.stream()
+                    .filter(occupant -> !occupant.isRemoteFmuc() && occupant.getUserAddress().equals(realAddress))
+                    .findFirst().orElseThrow();
                 joiningOccupant.setPresence(presence); // OF-1581: Use the latest presence information.
             }
         }
@@ -926,8 +944,9 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
 
     public boolean alreadyJoinedWithThisNick(@Nonnull final JID realJID, @Nonnull final String nickname)
     {
+        // An occupant known through another node of a federated room (XEP-0289) is not the user joining here directly.
         return occupants.stream()
-            .anyMatch(occupant -> occupant.getUserAddress().equals(realJID) && occupant.getNickname().equalsIgnoreCase(nickname));
+            .anyMatch(occupant -> !occupant.isRemoteFmuc() && occupant.getUserAddress().equals(realJID) && occupant.getNickname().equalsIgnoreCase(nickname));
     }
 
     /**
@@ -2218,6 +2237,12 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         // Collect all the updated presences of these roles
         for (final MUCOccupant occupant : occupants)
         {
+            // The role of an occupant known through another node of a federated room (XEP-0289) is the one its node
+            // announced, and is not changed here (R40).
+            if (occupant.isRemoteFmuc()) {
+                continue;
+            }
+
             // Update the presence with the new role
             occupant.setRole(newRole);
 
@@ -2673,6 +2698,12 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             throw new ForbiddenException();
         }
 
+        // An occupant known through another node of a federated room (XEP-0289) is governed by that node: its role is
+        // not changed here, and it is not kicked from here (R40).
+        if (isKnownOnlyThroughFmuc(userAddress)) {
+            throw new NotAllowedException();
+        }
+
         // A moderator SHOULD NOT be allowed to revoke moderation privileges from someone with a higher affiliation than
         // themselves (i.e., an unaffiliated moderator SHOULD NOT be allowed to revoke moderation privileges from an
         // admin or an owner, and an admin SHOULD NOT be allowed to revoke moderation privileges from an owner).
@@ -2800,6 +2831,11 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                 occupants = getOccupantsByBareJID(occupantJID);
                 // Collect all the updated presences of these roles
                 for (final MUCOccupant occupant : occupants) {
+                    // The affiliation lists are stored and applied to local occupants. An occupant known through
+                    // another node of a federated room (XEP-0289) is neither removed nor relabelled (R40).
+                    if (occupant.isRemoteFmuc()) {
+                        continue;
+                    }
                     // Update the presence with the new affiliation and role
                     occupant.setAffiliation(newAffiliation);
                     occupant.setRole(newRole);
@@ -3280,6 +3316,12 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             throw new ForbiddenException();
         }
 
+        // An occupant known through another node of a federated room (XEP-0289) is governed by that node: its role is
+        // not changed here, and it is not kicked from here (R40).
+        if (isKnownOnlyThroughFmuc(targetUserAddress)) {
+            throw new NotAllowedException();
+        }
+
         // A moderator SHOULD NOT be allowed to revoke moderation privileges from someone with a higher affiliation than
         // themselves (i.e., an unaffiliated moderator SHOULD NOT be allowed to revoke moderation privileges from an
         // admin or an owner, and an admin SHOULD NOT be allowed to revoke moderation privileges from an owner).
@@ -3322,6 +3364,12 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     {
         if (Affiliation.admin != actorAffiliation && Affiliation.owner != actorAffiliation && Role.moderator != actorRole) {
             throw new ForbiddenException();
+        }
+
+        // An occupant known through another node of a federated room (XEP-0289) is governed by that node: its role is
+        // not changed here, and it is not kicked from here (R40).
+        if (isKnownOnlyThroughFmuc(targetUserAddress)) {
+            throw new NotAllowedException();
         }
 
         // A moderator SHOULD NOT be allowed to revoke moderation privileges from someone with a higher affiliation than

@@ -330,15 +330,20 @@ public class FMUCHandler
      * Acts on every deadline of the federations of the room that has passed. To be invoked periodically, while
      * holding the lock of the room.
      *
-     * A room for which FMUC is off keeps no federation: should one be left (FMUC was switched off without the handler
-     * being told), it is dropped without anything being sent (R1), so that no deadline is left.
+     * A room for which FMUC is off keeps no federation: should one be left (FMUC was switched off and the handler was
+     * not yet told, which happens when the ticker reaches the room before the listener of the switch does), it is ended
+     * as a switch-off ends it (R51): the peers are sent the leaves and end notices, the occupants known through them are
+     * removed, and no state or deadline is left (R1).
      *
      * @param now the current time.
      * @return true when anything changed, so that the room needs to be synchronised with the cluster.
      */
     synchronized boolean tick(@Nonnull Instant now) {
         if ( !isEnabled() ) {
-            final boolean changed = dropAllSilently();
+            final boolean changed = hasFederations();
+            if ( changed ) {
+                endAll( "federation was switched off" );
+            }
             updateTicker();
             return changed;
         }
@@ -426,32 +431,13 @@ public class FMUCHandler
     }
 
     /**
-     * Drops every federation of a room for which FMUC is off, without sending anything, and removes the occupants
-     * known through them.
+     * Returns whether the room holds any federation, in any phase.
      *
-     * @return true when there was anything to drop.
+     * @return true when there is an outbound or an inbound federation.
      */
-    private boolean dropAllSilently()
+    private boolean hasFederations()
     {
-        final FMUCFederation outbound = state.getOutbound();
-        final List<JID> peers = new ArrayList<>();
-        for ( final FMUCFederation inbound : new ArrayList<>( state.getInbound() ) ) {
-            state.removeInbound( inbound.getPeer() );
-            peers.add( inbound.getPeer() );
-        }
-        if ( outbound != null ) {
-            state.setOutbound( null );
-            peers.add( outbound.getPeer() );
-        }
-        state.pending = null;
-        if ( peers.isEmpty() ) {
-            return false;
-        }
-        Log.info( "(room: '{}'): FMUC is off for the room. Its federations with {} are dropped.", room.getJID(), peers );
-        for ( final JID peer : peers ) {
-            removeOccupantsThrough( peer, null );
-        }
-        return true;
+        return state.getOutbound() != null || !state.getInbound().isEmpty();
     }
 
     /**

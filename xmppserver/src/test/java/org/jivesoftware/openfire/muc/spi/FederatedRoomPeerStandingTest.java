@@ -256,4 +256,19 @@ public class FederatedRoomPeerStandingTest
             () -> assertEquals(64, key.length(), "the second key is a digest of fixed size, so remembering 1000 messages does not keep 1000 bodies"),
             () -> assertTrue(!key.equals(FMUCStanzas.fallbackKey(other).orElseThrow()), "a different body gives a different key"));
     }
+
+    @Test
+    public void testNodeCannotSpoilTheSecondKeyOfAnotherNodesOccupant() {
+        // Arrange: Mallory of WEST sends a message under the nickname of Eve of EAST.
+        final String mallory = h.acceptJoinFrom(WEST, "Mallory");
+        final String eve = h.acceptJoinFrom(org.jivesoftware.openfire.muc.spi.FMUCTestHarness.EAST, "Eve");
+        h.receive(h.peerMessage(WEST, "Eve", mallory, "purple7", "yes", null));
+        h.forget();
+
+        // Act: Eve sends her own message with that id and body.
+        h.receive(h.peerMessage(org.jivesoftware.openfire.muc.spi.FMUCTestHarness.EAST, "Eve", eve, "purple7", "yes", null));
+
+        // Assert
+        assertEquals(1, h.room.given.size(), "a node's message is remembered under its author's nickname in this room, so it cannot make another node's occupant's message look like one the room already holds: " + h.room.events);
+    }
 }

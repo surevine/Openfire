@@ -203,6 +203,12 @@ public class FMUCHandler
     static final int MAX_HELD_DURING_JOIN = 100;
 
     /**
+     * The largest number of history messages that the answer to a join request may hold when the room keeps all its
+     * history (R79): the number of messages whose identity a room remembers (R28).
+     */
+    static final int MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT = 1000;
+
+    /**
      * The largest number of characters of text supplied by another node (the reason of a refusal) that is logged or
      * kept.
      */
@@ -975,8 +981,16 @@ public class FMUCHandler
                 break;
             case MESSAGE:
                 if ( parsed.delayed() ) {
+                    final int keeps = room.getHistoryLimit();
+                    if ( keeps <= 0 ) {
+                        // A room that keeps no history has no use for the answer's history: it is dropped, so that
+                        // an honest peer's answer does not fail the join every time.
+                        Log.trace( "(room: '{}'): Dropping a history message of the answer of '{}': the room keeps no history.", room.getJID(), parsed.peer() );
+                        break;
+                    }
+                    final int limit = keeps == Integer.MAX_VALUE ? MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT : keeps;
                     pending.history.add( (Message) stanza );
-                    if ( pending.history.size() > room.getHistoryLimit() ) {
+                    if ( pending.history.size() > limit ) {
                         discardAnswer( outbound, "the answer held more history than this room keeps" );
                     }
                 } else {

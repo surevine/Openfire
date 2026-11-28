@@ -21,11 +21,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.UUID;
 
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.FMUC_NS;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.MUC_NS;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.NORTH;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.ROOM;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.START;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.WEST;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -109,5 +111,36 @@ public class FederatedRoomPeerInputTest
             () -> assertFalse(cause.contains("\n") || cause.contains("\r"), "the reason that a peer gave must not bring line breaks into the log or the admin console: " + cause),
             () -> assertTrue(cause.length() < 300, "the reason that a peer gave must be cut short, but was " + cause.length() + " characters long"),
             () -> assertTrue(cause.contains("Refused."), "the start of the reason is kept: " + cause));
+    }
+
+    @Test
+    public void testHistoryOfAnAnswerToARoomThatKeepsNoneDoesNotFailTheJoin() {
+        // Arrange
+        h.room.historyLimit = 0;
+        h.room.outboundPeer = NORTH;
+        h.localJoins("Ada");
+
+        // Act
+        h.receive(h.peerHistory(NORTH, "Ben", "ben@north.example/desk", "old-1", "Said earlier", UUID.randomUUID().toString(), START.minusSeconds(600)));
+        h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
+
+        // Assert
+        assertEquals(FMUCFederation.Phase.FEDERATED, h.handler.getOutboundFederation().getPhase(), "a room that keeps no history drops the answer's history and completes the join");
+    }
+
+    @Test
+    public void testHistoryOfAnAnswerToARoomThatKeepsAllIsStillLimited() {
+        // Arrange
+        h.room.historyLimit = Integer.MAX_VALUE;
+        h.room.outboundPeer = NORTH;
+        h.localJoins("Ada");
+
+        // Act
+        for (int i = 0; i <= FMUCHandler.MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT; i++) {
+            h.receive(h.peerHistory(NORTH, "Ben", "ben@north.example/desk", "old-" + i, "history " + i, UUID.randomUUID().toString(), START.minusSeconds(7200 - i)));
+        }
+
+        // Assert
+        assertEquals(FMUCFederation.Phase.WAITING, h.handler.getOutboundFederation().getPhase(), "an answer that holds more history than the cap fails the join, also when the room keeps all its history");
     }
 }

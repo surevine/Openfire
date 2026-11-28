@@ -1899,7 +1899,10 @@ public class FMUCHandler
         if ( othersRemain ) {
             return;
         }
-        if ( outbound.getPhase() != FMUCFederation.Phase.FEDERATED ) {
+        // A Federated peer was sent the leave. With hold and repeat, a link that is Unconfirmed held the leave instead,
+        // and ending the federation discards it, so the peer is sent an end notice, as one that is not Federated is (R50,
+        // R51).
+        if ( outbound.getPhase() != FMUCFederation.Phase.FEDERATED || outbound.getLink() == FMUCFederation.Link.UNCONFIRMED ) {
             send( FMUCStanzas.endNotice( room.getJID(), peer, false ) );
         }
         state.pending = null;

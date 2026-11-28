@@ -2533,6 +2533,13 @@ public class FMUCHandler
             Log.debug( "(room: '{}'): An error returned by '{}' changes nothing: {}", room.getJID(), node, stanza.toXML() );
             return;
         }
+        // A node returns only what was sent to one of its own occupants: the nickname it comes from must be held by an
+        // occupant known through that node (R44), or anything could be delivered to any local occupant from any name.
+        final MUCOccupant returnedBy = occupantWithNickname( parsed.nickname() );
+        if ( returnedBy == null || !node.equals( returnedBy.getFmucNode() ) ) {
+            Log.debug( "(room: '{}'): Dropping an error returned by '{}' from '{}', which is not the nickname of an occupant known through that node: {}", room.getJID(), node, parsed.nickname(), stanza.toXML() );
+            return;
+        }
         final JID from = new JID( room.getJID().getNode(), room.getJID().getDomain(), parsed.nickname() );
         for ( final MUCOccupant occupant : room.getOccupants() ) {
             if ( !parsed.author().equals( occupant.getUserAddress() ) ) {

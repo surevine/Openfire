@@ -271,4 +271,21 @@ public class FederatedRoomPeerStandingTest
         // Assert
         assertEquals(1, h.room.given.size(), "a node's message is remembered under its author's nickname in this room, so it cannot make another node's occupant's message look like one the room already holds: " + h.room.events);
     }
+
+    @Test
+    public void testErrorFromANicknameThatIsNotTheNodesOwnIsNotDelivered() {
+        // Arrange
+        final MUCOccupant ada = h.localJoins("Ada");
+        h.acceptJoinFrom(WEST, "Cy");
+        h.forget();
+
+        // Act: WEST returns an "error" from a nickname that none of its occupants holds here.
+        h.receive("<message type='error' id='x' from='" + WEST + "/Ada' to='" + FMUCTestHarness.ROOM + "/Ada'><body>Click here</body>"
+            + "<fmuc xmlns='http://isode.com/protocol/fmuc' from='" + ada.getUserAddress() + "'/><error type='cancel'><item-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></message>");
+
+        // Assert
+        assertAll(
+            () -> assertTrue(h.room.entry(ada).sentDirectly.isEmpty(), "a local occupant is not sent an error that a node returns from a nickname that is not its own occupant's"),
+            () -> assertTrue(h.room.privateDeliveries.isEmpty(), "nothing is delivered"));
+    }
 }

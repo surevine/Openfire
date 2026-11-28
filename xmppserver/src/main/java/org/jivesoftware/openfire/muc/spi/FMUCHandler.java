@@ -856,6 +856,11 @@ public class FMUCHandler
                 if ( leave ) {
                     afterLeave( sender );
                 }
+            } else if ( stanza instanceof Message && ((Message) stanza).getType() == Message.Type.groupchat
+                && ((Message) stanza).getBody() == null && stanza.getElement().element( "subject" ) == null ) {
+                // A groupchat message with neither body nor subject (a chat state, a marker) is not one of the forms of
+                // the wire format: a peer of this profile drops it as malformed (R43), so it is not sent at all.
+                Log.trace( "(room: '{}'): Not propagating a groupchat message without body or subject: {}", room.getJID(), stanza.toXML() );
             } else if ( stanza instanceof Message && ((Message) stanza).getType() == Message.Type.groupchat ) {
                 final Message message = (Message) stanza;
                 String identity = null;

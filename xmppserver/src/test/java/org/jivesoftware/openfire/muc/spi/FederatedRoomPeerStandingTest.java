@@ -335,4 +335,40 @@ public class FederatedRoomPeerStandingTest
         // Assert
         assertEquals(h.now().minusSeconds(10), federation.getLatestStamp(), "a timestamp more than a minute ahead is not kept as the latest, which every later join would ask for history since");
     }
+
+    @Test
+    public void testHistoryNamingAnOccupantAddressOnAServiceOfThisServerIsRefused() {
+        // Arrange
+        final org.jivesoftware.openfire.XMPPServer server = org.jivesoftware.openfire.XMPPServer.getInstance();
+        final JID onOurService = new JID("lobby@conference." + Fixtures.XMPP_DOMAIN + "/Alice");
+        doReturn(true).when(server).matchesComponent(onOurService);
+        try {
+            h.acceptJoinFrom(WEST, "Cy");
+            h.forget();
+
+            // Act
+            h.receive(h.peerHistory(WEST, "Alice", onOurService.toString(), "m-1", "Words for Alice", java.util.UUID.randomUUID().toString(), h.now().minusSeconds(60)));
+
+            // Assert
+            assertTrue(h.room.given.isEmpty(), "history whose author is an address on a service of this server is refused (R46): " + h.room.events);
+        } finally {
+            doReturn(false).when(server).matchesComponent(onOurService);
+        }
+    }
+
+    @Test
+    public void testHistoryUnderANicknameReservedForAMemberIsRefused() {
+        // Arrange
+        final FMUCFakeRoom room = spy(new FMUCFakeRoom(FMUCTestHarness.ROOM, h.clock));
+        doReturn(true).when(room).isNicknameReserved("Alice");
+        final FMUCHandler handler = new FMUCHandler(room, h.outbox, h.clock, h.settings::get, Runnable::run);
+        room.permittedNodes.add(WEST);
+        handler.process(FMUCTestHarness.presence(h.joinRequest(WEST, "Cy", "cy@west.example/phone")));
+
+        // Act
+        handler.process(FMUCTestHarness.message(h.peerHistory(WEST, "Alice", "alice@west.example/x", "m-1", "Not the member", java.util.UUID.randomUUID().toString(), h.now().minusSeconds(60))));
+
+        // Assert
+        assertTrue(room.given.isEmpty(), "history under a nickname that a member of this room has reserved is refused (R46): " + room.events);
+    }
 }

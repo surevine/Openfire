@@ -971,17 +971,24 @@ public class FMUCHandler
         final JID peer = parsed.peer();
         final FMUCFederation outbound = state.getOutbound();
         final FMUCFederation inbound = state.getInbound( peer );
-        if ( outbound != null && outbound.getPeer().equals( peer ) && outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
-            processFromOutboundPeer( outbound, stanza, parsed );
-        } else if ( inbound != null && inbound.getPhase() == FMUCFederation.Phase.FEDERATED ) {
-            processFromJoiningNode( inbound, stanza, parsed );
-        } else if ( inbound != null && inbound.getPhase() == FMUCFederation.Phase.INTERRUPTED && parsed.kind() == FMUCStanzas.Kind.JOIN_REQUEST ) {
-            processJoinRequestFromInterruptedNode( inbound, (Presence) stanza, parsed );
-        } else if ( inbound != null && inbound.getPhase() == FMUCFederation.Phase.INTERRUPTED && parsed.kind() == FMUCStanzas.Kind.END_NOTICE ) {
-            // The node ends a federation that a failure interrupted here: its occupants are removed (R52).
-            endNoticeReceived( inbound );
-        } else {
-            processFromRoomThatIsNotFederated( stanza, parsed );
+        try {
+            if ( outbound != null && outbound.getPeer().equals( peer ) && outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
+                processFromOutboundPeer( outbound, stanza, parsed );
+            } else if ( inbound != null && inbound.getPhase() == FMUCFederation.Phase.FEDERATED ) {
+                processFromJoiningNode( inbound, stanza, parsed );
+            } else if ( inbound != null && inbound.getPhase() == FMUCFederation.Phase.INTERRUPTED && parsed.kind() == FMUCStanzas.Kind.JOIN_REQUEST ) {
+                processJoinRequestFromInterruptedNode( inbound, (Presence) stanza, parsed );
+            } else if ( inbound != null && inbound.getPhase() == FMUCFederation.Phase.INTERRUPTED && parsed.kind() == FMUCStanzas.Kind.END_NOTICE ) {
+                // The node ends a federation that a failure interrupted here: its occupants are removed (R52).
+                endNoticeReceived( inbound );
+            } else {
+                processFromRoomThatIsNotFederated( stanza, parsed );
+            }
+        } catch ( final RuntimeException e ) {
+            // What another server sends must not end in an ERROR line with a stack trace for each stanza (R43, R72): a
+            // stanza that could not be handled is dropped, and the fault is in the log for a developer.
+            Log.warn( "(room: '{}'): Dropping a stanza from '{}' that could not be handled: {}", room.getJID(), peer, e.toString() );
+            Log.debug( "(room: '{}'): The stanza that could not be handled: {}", room.getJID(), stanza.toXML(), e );
         }
         updateTicker();
     }

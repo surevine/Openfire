@@ -950,6 +950,8 @@ public class FMUCHandler
 
                         outbox.send( leaveFMUCSet );
                     }
+                } else if ( isJoin && isPresenceUpdate( (Presence) stanza, remoteFMUCNode, author, senderOccupantData ) ) {
+                    applyRemotePresenceUpdate( (Presence) stanza, senderOccupantData );
                 } else if ( isJoin ) {
                     Log.trace("(room: '{}'): Occupant '{}' joined room on remote FMUC peer '{}'", room.getJID(), author, remoteMUC );
                     remoteFMUCNode.addOccupant(author);
@@ -975,6 +977,83 @@ public class FMUCHandler
 
             room.send( stripped, senderOccupantData );
         }
+    }
+
+    /**
+     * Decides whether an available presence received from a federated node is an update of an occupant that the room
+     * already knows through that node, rather than a join (R18).
+     *
+     * A presence that carries the 'muc' element that marks a join request is left to the join handling, as is a
+     * presence under another nickname than the one the occupant has (a nickname change, R20).
+     *
+     * @param presence the available presence that was received.
+     * @param remoteFMUCNode the node that sent it.
+     * @param author the user that the presence is about, as named by the 'fmuc' element.
+     * @param occupant the occupant of the room that has the author's address, or null.
+     * @return true when the presence updates an occupant known through the node.
+     */
+    private boolean isPresenceUpdate( @Nonnull final Presence presence, @Nonnull final RemoteFMUCNode remoteFMUCNode, @Nonnull final JID author, @Nullable final MUCOccupant occupant )
+    {
+        return occupant != null
+            && occupant.isRemoteFmuc()
+            && remoteFMUCNode.getOccupants().contains( author )
+            && occupant.getNickname() != null
+            && occupant.getNickname().equals( presence.getFrom().getResource() )
+            && presence.getElement().element( QName.get( "x", "http://jabber.org/protocol/muc" ) ) == null;
+    }
+
+    /**
+     * Applies a presence update that a federated node sent for one of the occupants that the room knows through it
+     * (R18). An update that changes nothing (the same payloads, role and affiliation) is neither shown to local
+     * occupants nor passed on, so that receiving the same presence twice has the effect of receiving it once.
+     *
+     * @param presence the presence that was received.
+     * @param occupant the occupant that it updates.
+     */
+    private void applyRemotePresenceUpdate( @Nonnull final Presence presence, @Nonnull final MUCOccupant occupant )
+    {
+        final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( presence, clock.instant() );
+        if ( parsed.kind() != FMUCStanzas.Kind.PRESENCE_AVAILABLE ) {
+            Log.debug( "(room: '{}'): Ignoring a presence update for '{}' that cannot be read ({}): {}", room.getJID(), occupant.getUserAddress(), parsed.malformedReason(), presence.toXML() );
+            return;
+        }
+
+        final Presence stripped = createCopyWithoutFMUC( presence );
+        if ( parsed.role() == occupant.getRole() && parsed.affiliation() == occupant.getAffiliation() && samePayloads( occupant.getPresence(), stripped ) ) {
+            Log.trace( "(room: '{}'): Presence update of '{}' from remote FMUC peer '{}' changes nothing. Ignoring it.", room.getJID(), occupant.getUserAddress(), parsed.peer() );
+            return;
+        }
+
+        Log.trace( "(room: '{}'): Occupant '{}' updated their presence on remote FMUC peer '{}'.", room.getJID(), occupant.getUserAddress(), parsed.peer() );
+        room.updateRemoteOccupant( occupant, parsed.role(), parsed.affiliation(), stripped );
+    }
+
+    /**
+     * Compares what two presences of one occupant say, ignoring what the room adds itself (the 'muc#user' item and the
+     * occupant identifier) and the FMUC and join payloads.
+     *
+     * @param current the presence that the occupant has.
+     * @param received the presence that was received.
+     * @return true when both have the same type and the same other child elements, in the same order.
+     */
+    private static boolean samePayloads( @Nonnull final Presence current, @Nonnull final Presence received )
+    {
+        return current.getType() == received.getType() && payloads( current ).equals( payloads( received ) );
+    }
+
+    private static List<String> payloads( @Nonnull final Presence presence )
+    {
+        final List<String> result = new LinkedList<>();
+        for ( final Element child : presence.getElement().elements() ) {
+            final String namespace = child.getNamespaceURI();
+            final boolean addedByRoom = ( "x".equals( child.getName() ) && ( "http://jabber.org/protocol/muc#user".equals( namespace ) || "http://jabber.org/protocol/muc".equals( namespace ) ) )
+                || ( "occupant-id".equals( child.getName() ) && "urn:xmpp:occupant-id:0".equals( namespace ) )
+                || FMUC.equals( child.getQName() );
+            if ( !addedByRoom ) {
+                result.add( child.asXML() );
+            }
+        }
+        return result;
     }
 
     private void finishOutboundJoin()

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software, 2016-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2016-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -1290,6 +1290,38 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                     setEmptyDate(new Date());
                 }
             });
+    }
+
+    /**
+     * Applies a presence update that another node of a federated room (XEP-0289) announced for one of the occupants
+     * known through it: the occupant takes the new presence, role and affiliation, and the update is broadcast as an
+     * update of an occupant's presence is.
+     *
+     * Only FMUC calls this, and only for a remote occupant; a local occupant is refused.
+     *
+     * @param occupant the remote occupant (cannot be {@code null}).
+     * @param role the role that the other node announced for the occupant (cannot be {@code null}).
+     * @param affiliation the affiliation that the other node announced for the occupant (cannot be {@code null}).
+     * @param presence the new presence, without FMUC payload (cannot be {@code null}).
+     * @return a future that completes when the update has been broadcast.
+     * @throws IllegalArgumentException when the occupant is not a remote occupant.
+     */
+    public CompletableFuture<Void> updateRemoteOccupant(@Nonnull final MUCOccupant occupant, @Nonnull final Role role, @Nonnull final Affiliation affiliation, @Nonnull final Presence presence)
+    {
+        if (!occupant.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can be updated by one: " + occupant);
+        }
+
+        // Keep the occupant identifier that this room assigned, whatever the other node sent.
+        final Presence updated = presence.createCopy();
+        updated.getElement().elements(QName.get("occupant-id", "urn:xmpp:occupant-id:0")).forEach(updated.getElement()::remove);
+        updated.getElement().addElement("occupant-id", "urn:xmpp:occupant-id:0").addAttribute("id", occupant.getOccupantId());
+
+        occupant.setPresence(updated);
+        occupant.setRole(role);
+        occupant.setAffiliation(affiliation);
+
+        return broadcastPresence(occupant.getPresence(), false, occupant);
     }
 
     /**

@@ -105,7 +105,7 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
 
     @Override
     public void updateRemoteOccupant(MUCOccupant occupant, Role role, Affiliation affiliation, Presence presence) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        room.updateRemoteOccupant(occupant, role, affiliation, presence);
     }
 
     @Override

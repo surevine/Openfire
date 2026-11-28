@@ -1394,6 +1394,71 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     }
 
     /**
+     * Renames an occupant that is known through another node of a federated room (XEP-0289), as that node announced,
+     * and shows the change to the occupants of the room as the two presences of XEP-0045 7.6.
+     *
+     * Only FMUC calls this, and only for a remote occupant; a local occupant is refused. FMUC has checked that no other
+     * occupant holds the new nickname.
+     *
+     * @param occupant the remote occupant (cannot be {@code null}).
+     * @param newNickname the nickname it takes (cannot be {@code null}).
+     * @param presence its presence under the new nickname, without FMUC payload (cannot be {@code null}).
+     * @throws IllegalArgumentException when the occupant is not a remote occupant.
+     */
+    public void renameRemoteOccupant(@Nonnull final MUCOccupant occupant, @Nonnull final String newNickname, @Nonnull final Presence presence)
+    {
+        if (!occupant.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can be renamed by one: " + occupant);
+        }
+        final String oldNickname = occupant.getNickname();
+
+        // Unavailable under the old nickname, naming the new one, with status code 303.
+        final Presence leaving = occupant.getPresence(); // This returns a copy. Modifications will not be applied to the original.
+        leaving.setType(Presence.Type.unavailable);
+        leaving.setStatus(null);
+        final Element frag = leaving.getChildElement("x", "http://jabber.org/protocol/muc#user");
+        frag.element("item").addAttribute("nick", newNickname);
+        frag.addElement("status").addAttribute("code", "303");
+        broadcastPresence(leaving, false, occupant);
+
+        // Keep the occupant identifier that this room assigned, whatever the other node sent.
+        final Presence updated = presence.createCopy();
+        updated.getElement().elements(QName.get("occupant-id", "urn:xmpp:occupant-id:0")).forEach(updated.getElement()::remove);
+        updated.getElement().addElement("occupant-id", "urn:xmpp:occupant-id:0").addAttribute("id", occupant.getOccupantId());
+        occupant.setPresence(updated);
+        occupant.changeNickname(newNickname);
+        MUCEventDispatcher.nicknameChanged(getSelfRepresentation().getOccupantJID(), occupant.getUserAddress(), oldNickname, newNickname);
+
+        // Available under the new nickname.
+        broadcastPresence(occupant.getPresence(), false, occupant);
+    }
+
+    /**
+     * Delivers to a local occupant a private message that an occupant known through another node of a federated room
+     * (XEP-0289) sent, as coming from that occupant's address in this room, and announces it to the listeners for room
+     * events as a private message between occupants is.
+     *
+     * Only FMUC calls this. The sender must be a remote occupant and the recipient a local one.
+     *
+     * @param message the private message, without FMUC payload (cannot be {@code null}).
+     * @param sender the remote occupant that sent it (cannot be {@code null}).
+     * @param recipient the local occupant that it is for (cannot be {@code null}).
+     * @throws IllegalArgumentException when the sender is not a remote occupant or the recipient is one.
+     */
+    public void deliverFederatedPrivateMessage(@Nonnull final Message message, @Nonnull final MUCOccupant sender, @Nonnull final MUCOccupant recipient)
+    {
+        if (!sender.isRemoteFmuc() || recipient.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only a private message from a remote occupant to a local occupant can be delivered for FMUC: from " + sender + " to " + recipient);
+        }
+        final Message stanza = message.createCopy();
+        stanza.setFrom(sender.getOccupantJID());
+        // Sending changes the 'to' address: the listeners are given an unchanged copy (OF-2163).
+        final Message immutable = stanza.createCopy();
+        recipient.send(stanza);
+        MUCEventDispatcher.privateMessageRecieved(recipient.getUserAddress(), sender.getUserAddress(), immutable);
+    }
+
+    /**
      * Stores the subject with which another node of a federated room (XEP-0289) completes its answer to a join
      * request, and shows it to the occupants of the room. The subject is attributed to the room itself, as the other
      * node sends it from its bare address, and is not sent back to that node.
@@ -1748,6 +1813,20 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         // the stanza don't get the 'real' address from the recipient.
         final Packet immutable = stanza.createCopy();
 
+        // An occupant known through another node of a federated room (XEP-0289) is never sent anything at its real
+        // address. An IQ addressed to it is answered with 'service-unavailable' and is not relayed (R31).
+        if (stanza instanceof IQ && occupants.stream().anyMatch(MUCOccupant::isRemoteFmuc)) {
+            if (((IQ) packet).isRequest()) {
+                final IQ reply = IQ.createResultIQ((IQ) packet);
+                if (((IQ) packet).getChildElement() != null) {
+                    reply.setChildElement(((IQ) packet).getChildElement().createCopy());
+                }
+                reply.setError(PacketError.Condition.service_unavailable);
+                XMPPServer.getInstance().getPacketRouter().route(reply);
+            }
+            return;
+        }
+
         // If this is a VCard request, then the intended recipient's home server (possibly not this instance of Openfire) needs
         // to answer on behalf of the intended recipient. See {@link MultiUserChatServiceImpl#processVCardResponse(IQ)} for details.
         if (IQMUCvCardHandler.PROPERTY_ENABLED.getValue() && stanza instanceof IQ && ((IQ)stanza).getType() == IQ.Type.get) {
@@ -1765,6 +1844,17 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
 
         // Forward it to each occupant.
         for (final MUCOccupant occupant : occupants) {
+            if (occupant.isRemoteFmuc()) {
+                // An occupant known through another node of a federated room (XEP-0289) is reached through that node,
+                // never at its real address (R23, R30). Only a message is sent that way; anything else is not relayed.
+                if (stanza instanceof Message) {
+                    final Message toNode = (Message) immutable.createCopy();
+                    toNode.setTo(occupant.getOccupantJID());
+                    fmucHandler.propagate(toNode, sender);
+                    MUCEventDispatcher.privateMessageRecieved(occupant.getUserAddress(), sender.getUserAddress(), (Message) immutable);
+                }
+                continue;
+            }
             occupant.send(stanza); // Use the stanza copy to send data. The 'to' address of this object will be changed by sending it.
             if (stanza instanceof Message) {
                 // Use an unmodified copy of the stanza (with the original 'to' address) when invoking event listeners (OF-2163)
@@ -2830,9 +2920,9 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
 
     /**
      * Applies a subject change that another node of a federated room (XEP-0289) accepted from one of the occupants
-     * known through it. The change is stored as the room's subject, shown to the occupants, passed on and announced to
-     * the listeners for room events, as a local subject change is. Whether the occupant may change the subject is
-     * decided by the caller, from the role that the other node announced.
+     * known through it. The change is stored as the room's subject, shown to the occupants and announced to the
+     * listeners for room events, as a local subject change is; FMUC passes it on to the other nodes itself. Whether the
+     * occupant may change the subject is decided by the caller, from the role that the other node announced.
      *
      * Only FMUC calls this, and only for a remote occupant; a local occupant is refused.
      *

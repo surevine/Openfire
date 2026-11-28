@@ -4048,6 +4048,8 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R66")
+        @Tag("fmuc-needs-R28")
+        @Tag("fmuc-needs-R33")
         public void testStanzasThatTheServerToServerLayerSendsAgainAreAbsorbed() {
             // Arrange
             final String cy = h.acceptJoinFrom(WEST, "Cy");

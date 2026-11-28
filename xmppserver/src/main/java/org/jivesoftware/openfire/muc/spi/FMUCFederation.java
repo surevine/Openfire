@@ -26,6 +26,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * The relationship between the local room and one other room over one FMUC link: the role of the local room, the
@@ -198,6 +199,23 @@ final class FMUCFederation implements Serializable
     private Instant confirmationDeadline;
 
     /**
+     * The identifier of the probe that awaits its answer, or null when none does (R54).
+     */
+    private String pendingProbeId;
+
+    /**
+     * When the probe that awaits its answer was sent, or null when none does.
+     */
+    private Instant pendingProbeSentAt;
+
+    /**
+     * When the first stanza was sent that no probe covers yet: one sent after the last probe was sent, or after the
+     * federation was last established. Null when there is none. A probe is due once the confirmation delay has passed
+     * since then (R54).
+     */
+    private Instant firstUncoveredSentAt;
+
+    /**
      * Creates a federation that is not federated.
      *
      * @param peer the address of the other room.
@@ -311,10 +329,39 @@ final class FMUCFederation implements Serializable
     /**
      * Returns whether any deadline is set, so that the federation needs to be told the time.
      *
-     * @return true when a join, retry, link or confirmation deadline is set.
+     * A Federated federation always has one: its link is probed when it has been idle for the probe interval (R58).
+     *
+     * @return true when the federation is Federated, or a join, retry, link or confirmation deadline is set.
      */
     boolean hasDeadline() {
-        return joinDeadline != null || nextAttempt != null || linkDeadline != null || confirmationDeadline != null;
+        return phase == Phase.FEDERATED || joinDeadline != null || nextAttempt != null || linkDeadline != null || confirmationDeadline != null;
+    }
+
+    /**
+     * Returns whether a probe with the given identifier awaits its answer.
+     *
+     * @param id a stanza identifier.
+     * @return true when a probe with that identifier was sent, has not been answered, and has not timed out.
+     */
+    boolean isProbePending(String id) {
+        return pendingProbeId != null && pendingProbeId.equals(id);
+    }
+
+    /**
+     * Clears the bookkeeping of probes: no probe awaits an answer and no stanza awaits a probe.
+     */
+    private void clearProbes() {
+        pendingProbeId = null;
+        pendingProbeSentAt = null;
+        firstUncoveredSentAt = null;
+    }
+
+    /**
+     * Clears the link deadline: the occupants of the peer were removed for another reason (a refusal), so there is
+     * nothing left to remove when the link timeout passes.
+     */
+    void clearLinkDeadline() {
+        linkDeadline = null;
     }
 
     /**
@@ -327,6 +374,7 @@ final class FMUCFederation implements Serializable
         phase = Phase.JOINING;
         joinDeadline = now.plus(s.joinTimeout());
         nextAttempt = null;
+        clearProbes();
     }
 
     /**
@@ -345,6 +393,7 @@ final class FMUCFederation implements Serializable
         nextAttempt = null;
         linkDeadline = null;
         lastConfirmed = now;
+        clearProbes();
         return before;
     }
 
@@ -381,6 +430,7 @@ final class FMUCFederation implements Serializable
         lastCause = cause;
         joinDeadline = null;
         clearConfirmation();
+        clearProbes();
         if (retry && role == Role.JOINING) {
             phase = Phase.WAITING;
             retryInterval = s.retryInitial();
@@ -405,12 +455,20 @@ final class FMUCFederation implements Serializable
      * @param stanza the stanza.
      * @param now the current time.
      * @param s the settings.
+     * While Federated the stanza is sent, and the link awaits confirmation: a probe follows once the confirmation delay
+     * has passed since the first stanza that no probe covers (R54). Otherwise nothing is sent (R56), and nothing is
+     * kept for sending again.
+     *
      * @return the actions to carry out: a Send while federated, otherwise nothing.
      */
     List<Action> stanzaToSend(Packet stanza, Instant now, FMUCSettings s) {
         if (phase != Phase.FEDERATED) {
             return List.of();
         }
+        if (firstUncoveredSentAt == null) {
+            firstUncoveredSentAt = now;
+        }
+        link = Link.CONFIRMING;
         return List.of(new Send(stanza.toXML()));
     }
 
@@ -432,31 +490,46 @@ final class FMUCFederation implements Serializable
      * Records that the peer answered a probe. The time last confirmed becomes the time at which that probe was sent.
      * An answer with an unknown identifier, or one that arrives after the probe timed out, is ignored.
      *
+     * The answer is also something received from the peer, so the idle count starts again (R58). The link stays
+     * awaiting confirmation when stanzas were sent after the probe; the next probe covers them.
+     *
      * @param id the stanza identifier of the answer.
      * @param now the current time.
      * @param s the settings.
-     * @return the actions to carry out.
+     * @return the actions to carry out (none without hold and repeat).
      */
     List<Action> probeAnswered(String id, Instant now, FMUCSettings s) {
-        // No probe is sent yet, so no answer can match one.
+        if (!isProbePending(id)) {
+            return List.of();
+        }
+        lastConfirmed = pendingProbeSentAt;
+        lastReceived = now;
+        pendingProbeId = null;
+        pendingProbeSentAt = null;
+        link = firstUncoveredSentAt == null ? Link.CONFIRMED : Link.CONFIRMING;
         return List.of();
     }
 
     /**
-     * Records a failure of the link.
+     * Records a failure of the link (R55). A Federated federation is interrupted (R56): the joining side becomes
+     * Waiting and joins again after the initial retry interval, the joined side becomes Interrupted and waits to be
+     * joined. The link deadline is set, so that the peer's occupants stay listed until the link timeout has passed
+     * since this failure (R57, R59). A failure in any other phase changes nothing: in particular a further failure of
+     * the same outage does not move the link deadline.
      *
      * @param cause the reason for the failure.
      * @param now the current time.
      * @param s the settings.
-     * @return the actions to carry out.
+     * @return the actions to carry out: Interrupted when the federation was Federated, otherwise nothing.
      */
     List<Action> failure(String cause, Instant now, FMUCSettings s) {
-        if (linkDeadline == null && phase != Phase.NOT_FEDERATED) {
-            linkDeadline = now.plus(s.linkTimeout());
-        }
         if (phase != Phase.FEDERATED) {
             return List.of();
         }
+        if (linkDeadline == null) {
+            linkDeadline = now.plus(s.linkTimeout());
+        }
+        clearProbes();
         lastCause = cause;
         if (role == Role.JOINING) {
             phase = Phase.WAITING;
@@ -475,12 +548,30 @@ final class FMUCFederation implements Serializable
      * A join that timed out leaves the federation Waiting. A retry that is due clears the scheduled attempt: the
      * caller sends a join request and calls {@link #joinRequested(Instant, FMUCSettings)}, or ends the federation.
      *
+     * While Federated: a probe that was not answered within the probe timeout is a failure (R55); otherwise, when no
+     * probe awaits its answer, a probe is due once the confirmation delay has passed since the first stanza that no
+     * probe covers (R54), or once nothing has been received from the peer, nor confirmed by it, for the probe interval
+     * (R58). The caller sends the probe; the federation records it as sent at this time.
+     *
      * @param now the current time.
      * @param s the settings.
      * @return the actions to carry out.
      */
     List<Action> tick(Instant now, FMUCSettings s) {
         final List<Action> actions = new ArrayList<>();
+        if (phase == Phase.FEDERATED) {
+            if (pendingProbeId != null) {
+                if (!now.isBefore(pendingProbeSentAt.plus(s.probeTimeout()))) {
+                    actions.addAll(failure("a probe was not answered within the probe timeout", now, s));
+                }
+            } else if (isProbeDue(now, s)) {
+                pendingProbeId = FMUCStanzas.PROBE_ID_PREFIX + UUID.randomUUID();
+                pendingProbeSentAt = now;
+                // The probe covers everything sent before it.
+                firstUncoveredSentAt = null;
+                actions.add(new SendProbe(pendingProbeId));
+            }
+        }
         if (phase == Phase.JOINING && joinDeadline != null && !now.isBefore(joinDeadline)) {
             actions.add(new JoinTimedOut());
             joinFailed("no complete answer within the join timeout", now, s);
@@ -499,6 +590,26 @@ final class FMUCFederation implements Serializable
             actions.add(new Lost(cause));
         }
         return actions;
+    }
+
+    /**
+     * Returns whether a probe is due, when none awaits its answer: the confirmation delay has passed since the first
+     * stanza that no probe covers (R54), or nothing has been received from the peer, nor confirmed by it, for the probe
+     * interval (R58).
+     *
+     * @param now the current time.
+     * @param s the settings.
+     * @return true when a probe is to be sent.
+     */
+    private boolean isProbeDue(Instant now, FMUCSettings s) {
+        if (firstUncoveredSentAt != null && !now.isBefore(firstUncoveredSentAt.plus(s.confirmDelay()))) {
+            return true;
+        }
+        Instant lastHeard = lastReceived;
+        if (lastConfirmed != null && (lastHeard == null || lastConfirmed.isAfter(lastHeard))) {
+            lastHeard = lastConfirmed;
+        }
+        return lastHeard != null && !now.isBefore(lastHeard.plus(s.probeInterval()));
     }
 
     // --- The first-join marker (R15) --------------------------------------------------------------------------------

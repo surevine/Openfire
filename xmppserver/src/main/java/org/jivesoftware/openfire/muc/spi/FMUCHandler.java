@@ -30,6 +30,7 @@ import org.xmpp.packet.IQ;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
+import org.xmpp.packet.PacketError;
 import org.xmpp.packet.Presence;
 
 import javax.annotation.Nonnull;
@@ -42,6 +43,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
@@ -215,6 +217,22 @@ public class FMUCHandler
     private static final int MAX_PEER_TEXT_LENGTH = 200;
 
     /**
+     * The error conditions with which a stanza of any kind, a probe included, comes back when the server cannot deliver
+     * it to the other server: a failure of the link (R55).
+     */
+    private static final Set<PacketError.Condition> LINK_FAILURES = EnumSet.of(
+        PacketError.Condition.remote_server_not_found,
+        PacketError.Condition.remote_server_timeout );
+
+    /**
+     * The further error conditions that are a failure of the link when a presence or message comes back with them
+     * (R55).
+     */
+    private static final Set<PacketError.Condition> DELIVERY_FAILURES = EnumSet.of(
+        PacketError.Condition.service_unavailable,
+        PacketError.Condition.recipient_unavailable );
+
+    /**
      * Sends stanzas through the packet router of the server.
      */
     private static final FMUCOutbox ROUTER_OUTBOX = stanza -> XMPPServer.getInstance().getPacketRouter().route(stanza);
@@ -348,6 +366,8 @@ public class FMUCHandler
                 } else if ( action instanceof FMUCFederation.Lost ) {
                     Log.info( "(room: '{}'): The link timeout passed without the federation with '{}' being re-established. Its occupants are removed.", room.getJID(), outbound.getPeer() );
                     removeOccupantsThrough( outbound.getPeer(), STATUS_REMOVED_BY_FAILURE );
+                } else {
+                    actOnLinkAction( outbound, action );
                 }
             }
         }
@@ -364,11 +384,45 @@ public class FMUCHandler
                     Log.info( "(room: '{}'): The link timeout passed without '{}' joining again. Its occupants are removed.", room.getJID(), inbound.getPeer() );
                     state.removeInbound( inbound.getPeer() );
                     removeOccupantsThrough( inbound.getPeer(), STATUS_REMOVED_BY_FAILURE );
+                } else {
+                    actOnLinkAction( inbound, action );
                 }
             }
         }
         updateTicker();
         return changed;
+    }
+
+    /**
+     * Carries out an action about the link of a federation: sends a probe (R54, R58), or records that the federation
+     * was interrupted (R56).
+     *
+     * @param federation the federation that returned the action.
+     * @param action the action.
+     */
+    private void actOnLinkAction( @Nonnull final FMUCFederation federation, @Nonnull final FMUCFederation.Action action )
+    {
+        if ( action instanceof FMUCFederation.SendProbe ) {
+            Log.trace( "(room: '{}'): Probing the link to '{}'.", room.getJID(), federation.getPeer() );
+            send( FMUCStanzas.probe( room.getJID(), federation.getPeer(), ((FMUCFederation.SendProbe) action).id() ) );
+        } else if ( action instanceof FMUCFederation.Interrupted ) {
+            logInterrupted( federation, ((FMUCFederation.Interrupted) action).cause() );
+        }
+    }
+
+    /**
+     * Logs that a federation was interrupted (R56, R72).
+     *
+     * @param federation the federation.
+     * @param cause the failure that interrupted it.
+     */
+    private void logInterrupted( @Nonnull final FMUCFederation federation, @Nonnull final String cause )
+    {
+        if ( federation.getRole() == FMUCFederation.Role.JOINING ) {
+            Log.info( "(room: '{}'): The link to '{}' failed: {}. Nothing more is sent to it, its occupants stay listed, and the room joins it again.", room.getJID(), federation.getPeer(), cause );
+        } else {
+            Log.info( "(room: '{}'): The link to '{}' failed: {}. Nothing more is sent to it, its occupants stay listed, and the room waits for it to join again.", room.getJID(), federation.getPeer(), cause );
+        }
     }
 
     /**
@@ -418,38 +472,125 @@ public class FMUCHandler
      * or federating.
      *
      * @param stanza the error stanza.
+     * @return true when the error came from a room with which the local room has a federation, so that it is not to be
+     * processed any further; false when it is not for FMUC.
      */
-    void processPeerError(@Nonnull Packet stanza) {
-        if ( !isEnabled() ) {
-            return;
+    synchronized boolean processPeerError(@Nonnull Packet stanza) {
+        if ( !isEnabled() || stanza.getFrom() == null ) {
+            return false;
+        }
+        final FMUCFederation federation = federationWith( stanza.getFrom().asBareJID() );
+        if ( federation == null ) {
+            return false;
         }
         // Detecting a failure from a returned error is not done yet: the error is only logged.
         Log.debug( "(room: '{}'): Ignoring an error returned by '{}': {}", room.getJID(), stanza.getFrom(), stanza.toXML() );
+        return true;
     }
 
     /**
-     * Processes the answer to a probe that the local room sent to a room with which it is federated.
+     * Processes the answer to a probe that the local room sent to a room with which it is federated (R54).
+     *
+     * A result, or an error that shows that the peer's server received the probe, confirms the link as of the time the
+     * probe was sent. An answer whose identifier matches no pending probe, or that arrives after the probe timed out,
+     * is ignored.
      *
      * @param answer the answer (a result or an error).
+     * @return true when the answer came from a room with which the local room has a federation, so that it is not to be
+     * processed any further; false when it is not for FMUC.
      */
-    void processProbeAnswer(@Nonnull IQ answer) {
-        if ( !isEnabled() ) {
-            return;
+    synchronized boolean processProbeAnswer(@Nonnull IQ answer) {
+        if ( !isEnabled() || answer.getFrom() == null ) {
+            return false;
         }
-        // No probe is sent yet, so no answer can match one.
-        Log.debug( "(room: '{}'): Ignoring an answer to a probe from '{}': {}", room.getJID(), answer.getFrom(), answer.toXML() );
+        final FMUCFederation federation = federationWith( answer.getFrom().asBareJID() );
+        if ( federation == null ) {
+            return false;
+        }
+        if ( !federation.isProbePending( answer.getID() ) ) {
+            Log.debug( "(room: '{}'): Ignoring an answer from '{}' that matches no pending probe: {}", room.getJID(), answer.getFrom(), answer.toXML() );
+            return true;
+        }
+        final PacketError.Condition condition = answer.getType() == IQ.Type.error ? conditionOf( answer ) : null;
+        if ( condition != null && ( LINK_FAILURES.contains( condition ) || condition == PacketError.Condition.item_not_found ) ) {
+            Log.debug( "(room: '{}'): Ignoring an answer to a probe from '{}' with the condition {}.", room.getJID(), answer.getFrom(), condition );
+            return true;
+        }
+        federation.probeAnswered( answer.getID(), clock.instant(), settings.get() );
+        Log.trace( "(room: '{}'): '{}' answered a probe.", room.getJID(), answer.getFrom() );
+        updateTicker();
+        return true;
     }
 
     /**
-     * Informs the handler that a ping addressed to the local room was received from the bare address of another room.
+     * Informs the handler that a ping addressed to the local room was received from the bare address of another room
+     * (R60). A ping from a node with which the room is federated counts as something received from it (R58). A ping
+     * from a room to which R48 would answer an FMUC stanza with an end notice (a permitted room or the outbound peer,
+     * with neither a federation in the Federated state nor a join in progress or awaiting its retry) is followed by an
+     * end notice, so that a node whose peer restarted learns it within one probe interval.
      *
      * @param from the address that sent the ping.
      */
-    void probeReceived(@Nonnull JID from) {
+    synchronized void probeReceived(@Nonnull JID from) {
         if ( !isEnabled() ) {
             return;
         }
-        Log.trace( "(room: '{}'): Received a ping from '{}'.", room.getJID(), from );
+        final JID peer = from.asBareJID();
+        final Instant now = clock.instant();
+        final FMUCFederation outbound = state.getOutbound();
+        if ( outbound != null && outbound.getPeer().equals( peer ) && outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
+            if ( outbound.getPhase() == FMUCFederation.Phase.FEDERATED ) {
+                outbound.received( now, null );
+            }
+            return;
+        }
+        final FMUCFederation inbound = state.getInbound( peer );
+        if ( inbound != null && inbound.getPhase() == FMUCFederation.Phase.FEDERATED ) {
+            inbound.received( now, null );
+            return;
+        }
+        final JID outboundPeer = room.getOutboundPeer() == null ? null : room.getOutboundPeer().asBareJID();
+        if ( isPermitted( peer ) || peer.equals( outboundPeer ) ) {
+            Log.debug( "(room: '{}'): Received a ping from '{}', with which this room is not federated. Sending it an end notice.", room.getJID(), peer );
+            send( FMUCStanzas.endNotice( room.getJID(), peer, !peer.equals( outboundPeer ) ) );
+        }
+    }
+
+    /**
+     * Returns the federation with a room: the outbound federation when the room is the outbound peer and that federation
+     * is not Not federated, otherwise the inbound federation with that room.
+     *
+     * @param peer the bare address of the room.
+     * @return the federation, or null when there is none.
+     */
+    @Nullable
+    private FMUCFederation federationWith( @Nonnull final JID peer )
+    {
+        final FMUCFederation outbound = state.getOutbound();
+        if ( outbound != null && outbound.getPeer().equals( peer ) && outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
+            return outbound;
+        }
+        return state.getInbound( peer );
+    }
+
+    /**
+     * Returns the condition of the error that a stanza carries.
+     *
+     * @param stanza an error stanza.
+     * @return the condition, or null when the stanza carries no error or one with a condition that is not known.
+     */
+    @Nullable
+    private static PacketError.Condition conditionOf( @Nonnull final Packet stanza )
+    {
+        final PacketError error = stanza.getError();
+        if ( error == null ) {
+            return null;
+        }
+        try {
+            return error.getCondition();
+        } catch ( final IllegalArgumentException e ) {
+            return null;
+        }
     }
 
     /**

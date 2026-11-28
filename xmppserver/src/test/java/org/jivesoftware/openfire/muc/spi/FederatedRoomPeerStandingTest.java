@@ -288,4 +288,22 @@ public class FederatedRoomPeerStandingTest
             () -> assertTrue(h.room.entry(ada).sentDirectly.isEmpty(), "a local occupant is not sent an error that a node returns from a nickname that is not its own occupant's"),
             () -> assertTrue(h.room.privateDeliveries.isEmpty(), "nothing is delivered"));
     }
+
+    @Test
+    public void testJoinSubjectIsAdoptedWithoutTheOtherPayloadsOfItsStanza() {
+        // Arrange
+        h.room.outboundPeer = NORTH;
+        h.localJoins("Ada");
+        final String subject = h.joinSubject(NORTH, "Plain", START.minusSeconds(60))
+            .replace("</message>", "<x xmlns='http://jabber.org/protocol/muc#user'><status code='104'/></x><thread>t-1</thread></message>");
+
+        // Act
+        h.receive(subject);
+
+        // Assert
+        assertAll(
+            () -> assertEquals("Plain", h.room.subject.getSubject(), "the text of the subject is adopted (R34)"),
+            () -> assertTrue(h.room.subject.getElement().element(org.dom4j.QName.get("x", "http://jabber.org/protocol/muc#user")) == null, "a payload the peer added is not adopted with it: " + h.room.subject.toXML()),
+            () -> assertTrue(h.room.subject.getThread() == null, "a thread the peer added is not adopted with it: " + h.room.subject.toXML()));
+    }
 }

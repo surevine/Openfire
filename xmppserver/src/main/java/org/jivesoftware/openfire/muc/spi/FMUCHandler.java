@@ -602,10 +602,37 @@ public class FMUCHandler
             updateTicker();
             return true;
         }
-        federation.probeAnswered( answer.getID(), clock.instant(), settings.get() );
+        final FMUCFederation.Link linkBefore = federation.getLink();
+        final List<FMUCFederation.Action> actions = federation.probeAnswered( answer.getID(), clock.instant(), settings.get() );
         Log.trace( "(room: '{}'): '{}' answered a probe.", room.getJID(), answer.getFrom() );
+        if ( linkBefore == FMUCFederation.Link.UNCONFIRMED && federation.getLink() != FMUCFederation.Link.UNCONFIRMED ) {
+            Log.info( "(room: '{}'): '{}' answered a probe after the link failed. The link is confirmed again, and the {} stanzas held for it are sent again.", room.getJID(), federation.getPeer(), actions.size() );
+        }
+        repeatHeld( federation, actions );
         updateTicker();
         return true;
+    }
+
+    /**
+     * Sends again the stanzas that a federation held while its link was Unconfirmed (R75), in the order given.
+     *
+     * @param federation the federation that returned the actions.
+     * @param actions the actions; each Send carries a held stanza, as XML.
+     */
+    private void repeatHeld( @Nonnull final FMUCFederation federation, @Nonnull final List<FMUCFederation.Action> actions )
+    {
+        for ( final FMUCFederation.Action action : actions ) {
+            if ( !( action instanceof FMUCFederation.Send ) ) {
+                continue;
+            }
+            final Packet stanza = FMUCStanzas.fromXml( ((FMUCFederation.Send) action).stanzaXml() );
+            if ( stanza == null ) {
+                // Not expected: the federation holds only what this room built and sent.
+                Log.warn( "(room: '{}'): Could not send again a stanza held for '{}'; it is skipped.", room.getJID(), federation.getPeer() );
+                continue;
+            }
+            send( stanza );
+        }
     }
 
     /**

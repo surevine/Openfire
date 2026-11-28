@@ -398,6 +398,32 @@ final class FMUCFederation implements Serializable
     }
 
     /**
+     * Joined side only: records that the peer joined again after this federation was interrupted, or while it was
+     * Federated (R15). The phase becomes Federated, as {@link #joinCompleted(Instant)} makes it, but a link deadline
+     * that a failure set is kept: that the peer's request arrived shows only that the link works towards this room. The
+     * deadline is cleared once the peer shows that the answer reached it ({@link #peerActive()}, or an answered probe);
+     * if it passes first, the federation is lost as if the peer had not joined again (R59).
+     *
+     * @param now the current time.
+     */
+    void rejoined(Instant now) {
+        final Instant keep = linkDeadline;
+        joinCompleted(now);
+        linkDeadline = keep;
+    }
+
+    /**
+     * Records that the peer sent something that it sends only once it has the answer to its join request (a presence,
+     * message or subject change other than a join request, or a probe): a link deadline kept by
+     * {@link #rejoined(Instant)} is cleared.
+     */
+    void peerActive() {
+        if (phase == Phase.FEDERATED) {
+            linkDeadline = null;
+        }
+    }
+
+    /**
      * Records that a join attempt failed: the phase becomes Waiting and the next attempt is scheduled.
      *
      * @param cause the reason for the failure.
@@ -504,6 +530,8 @@ final class FMUCFederation implements Serializable
         }
         lastConfirmed = pendingProbeSentAt;
         lastReceived = now;
+        // The link works both ways: a deadline kept after the peer joined again is no longer needed.
+        linkDeadline = null;
         pendingProbeId = null;
         pendingProbeSentAt = null;
         link = firstUncoveredSentAt == null ? Link.CONFIRMED : Link.CONFIRMING;
@@ -580,7 +608,9 @@ final class FMUCFederation implements Serializable
             nextAttempt = null;
             actions.add(new RetryJoin());
         }
-        if (phase != Phase.FEDERATED && linkDeadline != null && !now.isBefore(linkDeadline)) {
+        // A Federated joined side keeps a link deadline only after the peer joined again without yet showing that the
+        // answer reached it (rejoined).
+        if ((phase != Phase.FEDERATED || role == Role.JOINED) && linkDeadline != null && !now.isBefore(linkDeadline)) {
             linkDeadline = null;
             final String cause = "the link timeout passed without the federation being re-established";
             if (role == Role.JOINED) {

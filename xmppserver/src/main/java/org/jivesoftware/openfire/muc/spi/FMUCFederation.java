@@ -435,12 +435,23 @@ final class FMUCFederation implements Serializable
         phase = Phase.WAITING;
         joinDeadline = null;
         if (retryInterval == null) {
-            retryInterval = s.retryInitial();
+            retryInterval = firstRetryInterval(s);
         } else {
             final Duration doubled = retryInterval.multipliedBy(2);
             retryInterval = doubled.compareTo(s.retryMax()) > 0 ? s.retryMax() : doubled;
         }
         nextAttempt = now.plus(retryInterval);
+    }
+
+    /**
+     * Returns the interval before the first retry after a federation was last established: the initial retry interval,
+     * but no longer than the maximum (R14).
+     *
+     * @param s the settings.
+     * @return the interval.
+     */
+    private static Duration firstRetryInterval(FMUCSettings s) {
+        return s.retryInitial().compareTo(s.retryMax()) > 0 ? s.retryMax() : s.retryInitial();
     }
 
     /**
@@ -459,7 +470,7 @@ final class FMUCFederation implements Serializable
         clearProbes();
         if (retry && role == Role.JOINING) {
             phase = Phase.WAITING;
-            retryInterval = s.retryInitial();
+            retryInterval = firstRetryInterval(s);
             nextAttempt = now.plus(retryInterval);
         } else {
             phase = Phase.NOT_FEDERATED;
@@ -561,7 +572,7 @@ final class FMUCFederation implements Serializable
         lastCause = cause;
         if (role == Role.JOINING) {
             phase = Phase.WAITING;
-            retryInterval = s.retryInitial();
+            retryInterval = firstRetryInterval(s);
             nextAttempt = now.plus(retryInterval);
         } else {
             phase = Phase.INTERRUPTED;

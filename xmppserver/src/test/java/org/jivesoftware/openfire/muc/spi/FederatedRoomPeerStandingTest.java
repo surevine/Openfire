@@ -179,4 +179,22 @@ public class FederatedRoomPeerStandingTest
         // Assert
         assertEquals(1, room.privateDeliveries.size(), "a room that lets anyone send private messages delivers one from another node");
     }
+
+    @Test
+    public void testMessageFromANodeCarriesTheOccupantIdentifierThatThisRoomGaveItsAuthor() {
+        // Arrange
+        final String cy = h.acceptJoinFrom(WEST, "Cy");
+        final String forged = h.peerMessage(WEST, "Cy", cy, "m-1", "Claimed", java.util.UUID.randomUUID().toString())
+            .replace("</message>", "<occupant-id xmlns='urn:xmpp:occupant-id:0' id='the-id-of-alice'/></message>");
+
+        // Act
+        h.receive(forged);
+
+        // Assert
+        assertEquals(1, h.room.given.size(), "scenario: the message must be delivered");
+        final List<org.dom4j.Element> ids = h.room.given.get(0).message().getElement().elements(org.dom4j.QName.get("occupant-id", "urn:xmpp:occupant-id:0"));
+        assertAll(
+            () -> assertEquals(1, ids.size(), "the delivered message carries one occupant identifier"),
+            () -> assertEquals(h.room.occupant("Cy").getOccupantId(), ids.get(0).attributeValue("id"), "it is the identifier this room gave the author, not the one the node sent"));
+    }
 }

@@ -1745,6 +1745,9 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
         enableService( false, false );
         ClusterManager.removeListener(this);
         MUCEventDispatcher.removeListener(occupantManager);
+        // Sends what FMUC has queued, then stops its sending thread. The thread is shared by every service and started
+        // again when another service sends; it was never started when FMUC was not used.
+        FMUCSendExecutor.getInstance().shutdown();
     }
 
     /**

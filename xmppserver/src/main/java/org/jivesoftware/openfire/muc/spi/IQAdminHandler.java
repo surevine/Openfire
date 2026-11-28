@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software, 2017-2024 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -204,7 +204,9 @@ public class IQAdminHandler {
                     for (MUCOccupant role : room.getModerators()) {
                         metaData = result.addElement("item", "http://jabber.org/protocol/muc#admin");
                         metaData.addAttribute("role", "moderator");
-                        metaData.addAttribute("jid", role.getUserAddress().toString());
+                        if (!role.isFmucAddressWithheld()) { // An FMUC node withheld this occupant's address (XEP-0289).
+                            metaData.addAttribute("jid", role.getUserAddress().toString());
+                        }
                         metaData.addAttribute("nick", role.getNickname());
                         metaData.addAttribute("affiliation", role.getAffiliation().toString());
                     }
@@ -216,7 +218,9 @@ public class IQAdminHandler {
                     for (MUCOccupant role : room.getParticipants()) {
                         metaData = result.addElement("item", "http://jabber.org/protocol/muc#admin");
                         metaData.addAttribute("role", "participant");
-                        metaData.addAttribute("jid", role.getUserAddress().toString());
+                        if (!role.isFmucAddressWithheld()) { // An FMUC node withheld this occupant's address (XEP-0289).
+                            metaData.addAttribute("jid", role.getUserAddress().toString());
+                        }
                         metaData.addAttribute("nick", role.getNickname());
                         metaData.addAttribute("affiliation", role.getAffiliation().toString());
                     }

@@ -2538,8 +2538,9 @@ public class FMUCHandler
 
     /**
      * Sends a stanza of an occupant to every federated node except the one through which the occupant is known (R22).
-     * A joining node sends to the occupant's nickname in the joined room; a joined node sends to the joining room's
-     * bare address. Stanzas of the room itself are not sent.
+     * A groupchat message goes to the peer room's bare address in both directions (R26); a presence goes to the
+     * occupant's nickname in a joined room and to a joining room's bare address. Stanzas of the room itself are not
+     * sent.
      *
      * @param stanza the stanza, as the room broadcasts it.
      * @param sender the occupant that the stanza is from or about.
@@ -2558,7 +2559,9 @@ public class FMUCHandler
         if ( outbound != null && outbound.getPhase() == FMUCFederation.Phase.FEDERATED && !outbound.getPeer().equals( sender.getFmucNode() ) ) {
             final Packet enriched = FMUCStanzas.enrich( stanza, sender.getUserAddress(), now, identityOrNull );
             enriched.setFrom( from );
-            enriched.setTo( new JID( outbound.getPeer().getNode(), outbound.getPeer().getDomain(), from.getResource() ) );
+            // A groupchat message goes to the room's bare address in both directions, as the XEP's example shows (R26);
+            // a presence goes to the occupant's nickname in the joined room.
+            enriched.setTo( stanza instanceof Message ? outbound.getPeer() : new JID( outbound.getPeer().getNode(), outbound.getPeer().getDomain(), from.getResource() ) );
             sendVia( outbound, enriched );
         }
         for ( final FMUCFederation inbound : state.getInbound() ) {

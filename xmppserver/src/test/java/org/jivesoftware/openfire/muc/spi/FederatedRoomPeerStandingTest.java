@@ -197,4 +197,32 @@ public class FederatedRoomPeerStandingTest
             () -> assertEquals(1, ids.size(), "the delivered message carries one occupant identifier"),
             () -> assertEquals(h.room.occupant("Cy").getOccupantId(), ids.get(0).attributeValue("id"), "it is the identifier this room gave the author, not the one the node sent"));
     }
+
+    @Test
+    public void testHistoryDatedInTheFutureIsKeptWithTheTimeItArrived() {
+        // Arrange
+        final String cy = h.acceptJoinFrom(WEST, "Cy");
+        h.forget();
+
+        // Act
+        h.receive(h.peerHistory(WEST, "Dee", "dee@west.example/x", "m-9", "From the future", java.util.UUID.randomUUID().toString(), h.now().plus(java.time.Duration.ofDays(3650))));
+
+        // Assert
+        assertEquals(1, h.room.given.size(), "scenario: the history message must be accepted: " + h.room.events);
+        assertEquals(h.now(), FMUCStanzas.delayStamp(h.room.given.get(0).message()), "a history message dated more than a minute ahead is kept with the time it arrived, so that it cannot stay the newest of the room's history");
+    }
+
+    @Test
+    public void testHistoryDatedWithinTheClockMarginKeepsItsTime() {
+        // Arrange
+        h.acceptJoinFrom(WEST, "Cy");
+        h.forget();
+        final java.time.Instant stated = h.now().plusSeconds(30);
+
+        // Act
+        h.receive(h.peerHistory(WEST, "Dee", "dee@west.example/x", "m-9", "Slightly ahead", java.util.UUID.randomUUID().toString(), stated));
+
+        // Assert
+        assertEquals(stated, FMUCStanzas.delayStamp(h.room.given.get(0).message()), "a history message within a minute of this server's clock keeps the time it came with");
+    }
 }

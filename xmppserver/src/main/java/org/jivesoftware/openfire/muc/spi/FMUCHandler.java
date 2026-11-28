@@ -2180,6 +2180,12 @@ public class FMUCHandler
     private void admit( @Nonnull final JID node, @Nonnull final Presence presence, @Nonnull final FMUCStanzas.Parsed parsed )
     {
         final JID author = parsed.author();
+        if ( isOfThisServer( author ) ) {
+            // R44: a node may not announce a user of a domain this server hosts, so that it can neither speak for that
+            // user nor receive the private messages sent to that user's nickname (R30).
+            Log.debug( "(room: '{}'): Dropping the announcement by '{}' of '{}', a user of a domain that this server hosts.", room.getJID(), node, author );
+            return;
+        }
         if ( occupantsThrough( node ).size() >= MAX_OCCUPANTS_THROUGH_ONE_NODE ) {
             Log.debug( "(room: '{}'): Dropping the announcement by '{}' of '{}': the room admits no more than {} occupants through one node.", room.getJID(), node, author, MAX_OCCUPANTS_THROUGH_ONE_NODE );
             return;
@@ -3203,6 +3209,20 @@ public class FMUCHandler
     private boolean isEnabled()
     {
         return room.isFederationEnabled() && FMUC_ENABLED.getValue();
+    }
+
+    /**
+     * Returns whether an address is on a domain that this server hosts: its own XMPP domain, or the domain of one of
+     * its components (such as a conference service, whose occupant addresses name the users of its rooms). A node may
+     * not announce such an address (R44), nor attribute history to it (R46).
+     *
+     * @param address an address that a node sent.
+     * @return true when the address belongs to this server.
+     */
+    private static boolean isOfThisServer( @Nonnull final JID address )
+    {
+        final XMPPServer server = XMPPServer.getInstance();
+        return server.isLocal( address ) || server.matchesComponent( address );
     }
 
     /**

@@ -575,6 +575,7 @@ public class FMUCHandler
         final FMUCFederation inbound = state.getInbound( peer );
         if ( inbound != null && inbound.getPhase() == FMUCFederation.Phase.FEDERATED ) {
             inbound.received( now, null );
+            inbound.peerActive();
             // A node probes only after its presences of R12, so anything it did not announce again by now is gone (R15).
             if ( inbound.isConfirming() ) {
                 removeUnconfirmed( inbound );
@@ -1646,6 +1647,7 @@ public class FMUCHandler
             processJoinRequestFromFederatedNode( inbound, (Presence) stanza, parsed );
             return;
         }
+        inbound.peerActive();
         processLiveTraffic( inbound, stanza, parsed );
     }
 
@@ -1724,7 +1726,7 @@ public class FMUCHandler
         final JID author = parsed.author();
         final Instant now = clock.instant();
         inbound.resetRequested( addressesThrough( node ), now, settings.get() );
-        inbound.joinCompleted( now );
+        inbound.rejoined( now );
         Log.info( "(room: '{}'): The room '{}' joined this room again, for occupant '{}'. What the room knows of it is replaced by what it announces.", room.getJID(), node, parsed.nickname() );
 
         sendAnswer( inbound, parsed.history() );

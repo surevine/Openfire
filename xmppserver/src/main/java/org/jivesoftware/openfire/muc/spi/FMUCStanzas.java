@@ -814,32 +814,6 @@ final class FMUCStanzas
     // were moved here unchanged, and are replaced by the methods above as the behaviour of FMUCHandler is reworked.
 
     /**
-     * Adds an FMUC child element to the stanza, if such an element does not yet exist.
-     *
-     * This method provides the functionally opposite implementation of {@link #strip(Packet)}.
-     *
-     * @param stanza The stanza to which an FMUC child element is to be added.
-     * @param sender Representation of the originator of the stanza.
-     * @param <S> Type of stanza
-     * @return A copy of the stanza, with an added FMUC child element.
-     */
-    @SuppressWarnings("unchecked")
-    static <S extends Packet> S enrichWithFMUCElement( @Nonnull S stanza, @Nonnull JID sender )
-    {
-        // Defensive copy - ensure that the original stanza (that might be routed locally) is not modified).
-        final S result = (S) stanza.createCopy();
-
-        final Element fmuc = result.getElement().element(FMUC);
-        if ( fmuc != null ) {
-            return result;
-        }
-
-        result.getElement().addElement( FMUC ).addAttribute( "from", sender.toString() );
-
-        return result;
-    }
-
-    /**
      * Creates an error response to an IQ request that cannot be processed.
      *
      * @param request The IQ request.
@@ -878,28 +852,6 @@ final class FMUCStanzas
 
         final JID userJID = new JID( fromValue );
         return userJID;
-    }
-
-    /**
-     * Creates the stanza with which a joined node sends a message from its history, or its subject, to a joining
-     * node, when it accepts a join request.
-     *
-     * @param message The message as it is stored by the room: the original stanza, with original addressing.
-     * @param room The address of the local room.
-     * @param joiningPeer The address of the joining node.
-     * @return A message stanza with an FMUC child element.
-     */
-    static Message generateStoredMessage( @Nonnull final Message message, @Nonnull final JID room, @Nonnull final JID joiningPeer )
-    {
-        final JID originalAuthorUserAddress = message.getFrom();
-        final JID originalAuthorRoleAddress = new JID( room.getNode(), room.getDomain(), originalAuthorUserAddress.getResource() );
-
-        final Message enriched = enrichWithFMUCElement( message, originalAuthorUserAddress );
-
-        // Correct the addressing of the stanza.
-        enriched.setFrom( originalAuthorRoleAddress );
-        enriched.setTo( joiningPeer );
-        return enriched;
     }
 
     /**

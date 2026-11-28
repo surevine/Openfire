@@ -124,6 +124,23 @@ public class FederatedRoomRejoinTest
     }
 
     @Test
+    public void testNodeThatRetriesFasterThanTheJoinTimeoutIsStillLost() {
+        // Arrange
+        final String cy = westFailed();
+        final Instant end = h.now().plus(h.settings.get().linkTimeout()).plus(h.settings.get().joinTimeout()).plusSeconds(10);
+
+        // Act: requests every ten seconds, none of whose answers arrive.
+        while (h.now().isBefore(end)) {
+            h.receive(h.joinRequest(WEST, "Cy", cy));
+            h.elapse(Duration.ofSeconds(10));
+        }
+
+        // Assert
+        assertTrue(h.room.removed.stream().anyMatch(removal -> "Cy".equals(removal.nickname()) && Integer.valueOf(333).equals(removal.statusCode())),
+            "the grace of one join timeout is given once: a node that retries more often cannot keep its occupant listed: " + h.room.removed);
+    }
+
+    @Test
     public void testNodeThatShowsTheAnswerArrivedStaysFederated() {
         // Arrange
         final String cy = westFailed();

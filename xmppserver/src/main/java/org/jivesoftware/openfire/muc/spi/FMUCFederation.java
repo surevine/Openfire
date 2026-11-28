@@ -187,6 +187,12 @@ final class FMUCFederation implements Serializable
     private Instant linkDeadline;
 
     /**
+     * Whether the link deadline was already moved once to give a peer that joined again the join timeout to show that
+     * the answer reached it (see {@link #rejoined(Instant, FMUCSettings)}).
+     */
+    private boolean linkDeadlineGraced;
+
+    /**
      * The real addresses of the occupants known through the peer that await confirmation after the peer joined again
      * with the first-join marker (R15).
      */
@@ -362,6 +368,7 @@ final class FMUCFederation implements Serializable
      */
     void clearLinkDeadline() {
         linkDeadline = null;
+        linkDeadlineGraced = false;
     }
 
     /**
@@ -392,6 +399,7 @@ final class FMUCFederation implements Serializable
         joinDeadline = null;
         nextAttempt = null;
         linkDeadline = null;
+        linkDeadlineGraced = false;
         lastConfirmed = now;
         clearProbes();
         return before;
@@ -404,15 +412,22 @@ final class FMUCFederation implements Serializable
      * deadline is cleared once the peer shows that the answer reached it ({@link #peerActive()}, or an answered probe);
      * if it passes first, the federation is lost as if the peer had not joined again (R59). The peer has at least the
      * join timeout from its request to show it, as it has to receive the answer, so that a slow answer sent just before
-     * the deadline does not lose the federation it re-establishes.
+     * the deadline does not lose the federation it re-establishes. That grace is given once for each deadline, so that
+     * a peer that retries more often than the join timeout cannot keep its occupants listed.
      *
      * @param now the current time.
      * @param s the settings.
      */
     void rejoined(Instant now, FMUCSettings s) {
         final Instant keep = linkDeadline;
+        final boolean graced = linkDeadlineGraced;
         joinCompleted(now);
-        linkDeadline = keep == null ? null : later(keep, now.plus(s.joinTimeout()));
+        if (keep == null) {
+            return;
+        }
+        final Instant withGrace = later(keep, now.plus(s.joinTimeout()));
+        linkDeadline = graced ? keep : withGrace;
+        linkDeadlineGraced = graced || !withGrace.equals(keep);
     }
 
     private static Instant later(Instant one, Instant other) {
@@ -427,6 +442,7 @@ final class FMUCFederation implements Serializable
     void peerActive() {
         if (phase == Phase.FEDERATED) {
             linkDeadline = null;
+            linkDeadlineGraced = false;
         }
     }
 
@@ -487,9 +503,11 @@ final class FMUCFederation implements Serializable
         if (keepOccupants) {
             if (linkDeadline == null) {
                 linkDeadline = now.plus(s.linkTimeout());
+                linkDeadlineGraced = false;
             }
         } else {
             linkDeadline = null;
+            linkDeadlineGraced = false;
         }
     }
 
@@ -550,6 +568,7 @@ final class FMUCFederation implements Serializable
         lastReceived = now;
         // The link works both ways: a deadline kept after the peer joined again is no longer needed.
         linkDeadline = null;
+        linkDeadlineGraced = false;
         pendingProbeId = null;
         pendingProbeSentAt = null;
         link = firstUncoveredSentAt == null ? Link.CONFIRMED : Link.CONFIRMING;
@@ -574,6 +593,7 @@ final class FMUCFederation implements Serializable
         }
         if (linkDeadline == null) {
             linkDeadline = now.plus(s.linkTimeout());
+            linkDeadlineGraced = false;
         }
         clearProbes();
         lastCause = cause;
@@ -630,6 +650,7 @@ final class FMUCFederation implements Serializable
         // answer reached it (rejoined).
         if ((phase != Phase.FEDERATED || role == Role.JOINED) && linkDeadline != null && !now.isBefore(linkDeadline)) {
             linkDeadline = null;
+            linkDeadlineGraced = false;
             final String cause = "the link timeout passed without the federation being re-established";
             if (role == Role.JOINED) {
                 phase = Phase.NOT_FEDERATED;

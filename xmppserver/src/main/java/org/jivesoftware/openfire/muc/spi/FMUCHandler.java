@@ -476,6 +476,13 @@ public class FMUCHandler
             state.setOutbound( null );
         }
 
+        // A joining room that is taken off the permitted list is no longer federated (R51).
+        for ( final FMUCFederation inbound : new ArrayList<>( state.getInbound() ) ) {
+            if ( !isPermitted( inbound.getPeer() ) ) {
+                endInbound( inbound, "the room was taken off the list of permitted rooms" );
+            }
+        }
+
         // A change to the room's federation settings causes an immediate attempt (R14).
         attemptOutbound();
         updateTicker();
@@ -1113,7 +1120,40 @@ public class FMUCHandler
             }
             return;
         }
+        if ( isTraffic( parsed.kind() ) ) {
+            // R48: a room that may join this room, or that this room joins, is told that there is no federation, so
+            // that it joins again.
+            final JID peer = parsed.peer();
+            final JID outboundPeer = room.getOutboundPeer() == null ? null : room.getOutboundPeer().asBareJID();
+            if ( isPermitted( peer ) || peer.equals( outboundPeer ) ) {
+                Log.debug( "(room: '{}'): Answering a stanza from '{}', with which this room is not federated, with an end notice: {}", room.getJID(), peer, stanza.toXML() );
+                send( FMUCStanzas.endNotice( room.getJID(), peer, !peer.equals( outboundPeer ) ) );
+                return;
+            }
+        }
         Log.debug( "(room: '{}'): Ignoring a stanza from '{}', with which this room is not federated: {}", room.getJID(), parsed.peer(), stanza.toXML() );
+    }
+
+    /**
+     * Returns whether a stanza is traffic of a federation (a presence, message or subject change of an occupant), as
+     * opposed to a join request, a refusal, an end notice or an error.
+     *
+     * @param kind the kind of the stanza.
+     * @return true for the traffic of a federation.
+     */
+    private static boolean isTraffic( @Nonnull final FMUCStanzas.Kind kind )
+    {
+        switch ( kind ) {
+            case PRESENCE_AVAILABLE:
+            case PRESENCE_UNAVAILABLE:
+            case NICK_CHANGE:
+            case MESSAGE:
+            case SUBJECT:
+            case PRIVATE_MESSAGE:
+                return true;
+            default:
+                return false;
+        }
     }
 
     /**
@@ -1312,6 +1352,9 @@ public class FMUCHandler
                     removeUnconfirmed( federation );
                 }
                 applySubjectChange( node, (Message) stanza, parsed );
+                break;
+            case END_NOTICE:
+                endNoticeReceived( federation );
                 break;
             default:
                 Log.debug( "(room: '{}'): Ignoring a stanza of kind {} from '{}': {}", room.getJID(), parsed.kind(), node, stanza.toXML() );
@@ -1585,6 +1628,31 @@ public class FMUCHandler
         state.removeInbound( peer );
         inbound.ended( cause, false, false, clock.instant(), settings.get() );
         Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), peer, cause );
+        removeOccupantsThrough( peer, null );
+    }
+
+    /**
+     * Acts on an end notice from a node with which the room is Federated (R52). Nothing is sent in reply (R53).
+     *
+     * A joined room removes the occupants it knows through the joining node and forgets the federation. A joining room
+     * that still has a contributed occupant stops sending to the peer and joins again after the retry interval; one
+     * that has none regards the federation as over. Either way it removes the peer's occupants.
+     *
+     * @param federation the federation with the node that sent the notice.
+     */
+    private void endNoticeReceived( @Nonnull final FMUCFederation federation )
+    {
+        final JID peer = federation.getPeer();
+        final Instant now = clock.instant();
+        if ( federation.getRole() == FMUCFederation.Role.JOINED ) {
+            state.removeInbound( peer );
+            federation.ended( "the joining room ended the federation", false, false, now, settings.get() );
+            Log.info( "(room: '{}'): The room '{}' ended its federation with this room.", room.getJID(), peer );
+        } else {
+            final boolean retry = !contributedTo( peer ).isEmpty();
+            federation.ended( "the joined room ended the federation", retry, false, now, settings.get() );
+            Log.info( "(room: '{}'): The room '{}' ended the federation with this room.{}", room.getJID(), peer, retry ? " The room joins it again later." : "" );
+        }
         removeOccupantsThrough( peer, null );
     }
 

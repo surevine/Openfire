@@ -832,6 +832,28 @@ public class FMUCHandler
             this.occupants = occupants;
         }
 
+        /**
+         * The state shown for a federation that stands on a link that is Unconfirmed (R74).
+         */
+        static final String STATE_UNCONFIRMED = "unconfirmed";
+
+        /**
+         * Returns the state that the page shows for a federation: its phase from the profile's model or, with hold and
+         * repeat, unconfirmed while the federation stands on a link that failed and has not answered since (R74).
+         * Without the layer the link is never Unconfirmed, so the state is always the phase.
+         *
+         * @param federation the federation.
+         * @return the state, in lower case: joining, federated, waiting, interrupted or unconfirmed.
+         */
+        @Nonnull
+        static String stateOf( @Nonnull final FMUCFederation federation )
+        {
+            if ( federation.getPhase() == FMUCFederation.Phase.FEDERATED && federation.getLink() == FMUCFederation.Link.UNCONFIRMED ) {
+                return STATE_UNCONFIRMED;
+            }
+            return federation.getPhase().name().toLowerCase( Locale.ROOT );
+        }
+
         static FederationStatus of( @Nonnull final FMUCFederation federation, final int occupants, @Nonnull final Instant now )
         {
             final Instant lastReceived = federation.getLastReceived();
@@ -839,7 +861,7 @@ public class FMUCHandler
             return new FederationStatus(
                 federation.getPeer(),
                 federation.getRole() == FMUCFederation.Role.JOINING,
-                federation.getPhase().name().toLowerCase( Locale.ROOT ),
+                stateOf( federation ),
                 lastReceived == null ? null : Math.max( 0, Duration.between( lastReceived, now ).getSeconds() ),
                 federation.getLastCause(),
                 nextAttempt == null ? null : Math.max( 0, Duration.between( now, nextAttempt ).getSeconds() ),
@@ -862,7 +884,8 @@ public class FMUCHandler
         }
 
         /**
-         * @return the state from the profile's model, in lower case: joining, federated, waiting or interrupted.
+         * @return the state from the profile's model, in lower case: joining, federated, waiting or interrupted; with hold
+         * and repeat also unconfirmed (R74).
          */
         @Nonnull
         public String getState() {

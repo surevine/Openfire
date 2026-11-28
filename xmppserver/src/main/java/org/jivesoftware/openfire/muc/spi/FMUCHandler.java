@@ -922,6 +922,17 @@ public class FMUCHandler
             Log.debug( "(room: '{}'): Dropping a stanza that is not one of the forms of FMUC ({}): {}", room.getJID(), parsed.malformedReason(), stanza.toXML() );
             return;
         }
+        if ( parsed.kind() == FMUCStanzas.Kind.ERROR && parsed.peer() != null ) {
+            // A server that returns the original payload with a delivery error leaves the 'fmuc' element in place: such
+            // an error from a federated peer is a failure as much as one without it (R55).
+            final FMUCFederation federation = federationWith( parsed.peer() );
+            final PacketError.Condition condition = parsed.error();
+            if ( federation != null && condition != null && ( LINK_FAILURES.contains( condition ) || DELIVERY_FAILURES.contains( condition ) ) ) {
+                linkFailed( federation, "a " + stanza.getElement().getName() + " came back with the error '" + condition.toXMPP() + "'" );
+                updateTicker();
+                return;
+            }
+        }
 
         final JID peer = parsed.peer();
         final FMUCFederation outbound = state.getOutbound();

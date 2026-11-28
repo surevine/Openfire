@@ -32,7 +32,9 @@ import org.xmpp.packet.Presence;
 
 import javax.annotation.Nonnull;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Date;
@@ -103,6 +105,16 @@ final class FMUCStanzas
     /**
      * The form of a UUID, which an 'origin_id' must have to be read (R28).
      */
+    /**
+     * The legacy form of the time of a delayed-delivery element (XEP-0091), which the examples of XEP-0289 use.
+     */
+    private static final Pattern LEGACY_DELAY_FORM = Pattern.compile("\\d{8}T\\d{2}:\\d{2}:\\d{2}");
+
+    /**
+     * Reads the legacy form of the time of a delayed-delivery element (XEP-0091), which is in UTC.
+     */
+    private static final DateTimeFormatter LEGACY_DELAY_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd'T'HH:mm:ss");
+
     private static final Pattern UUID_FORM = Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
     private FMUCStanzas() {
@@ -314,7 +326,7 @@ final class FMUCStanzas
         final JID from = message.getFrom();
         final Element delay = delayElement(message);
         final boolean delayed = delay != null;
-        final Instant delayStamp = delayed ? readInstant(delay.attributeValue("stamp")) : null;
+        final Instant delayStamp = delayed ? readDelayInstant(delay.attributeValue("stamp")) : null;
         final String originId = readOriginId(fmuc);
 
         if (message.getType() == Message.Type.groupchat) {
@@ -484,6 +496,23 @@ final class FMUCStanzas
     }
 
     /**
+     * Reads the time of a delayed-delivery element: a XEP-0082 date and time, or the legacy XEP-0091 form
+     * (CCYYMMDDThh:mm:ss, in UTC) that the examples of XEP-0289 use. Returns null when the value is missing or cannot be
+     * parsed.
+     */
+    private static Instant readDelayInstant(final String value) {
+        final Instant instant = readInstant(value);
+        if (instant != null || value == null || !LEGACY_DELAY_FORM.matcher(value).matches()) {
+            return instant;
+        }
+        try {
+            return LocalDateTime.parse(value, LEGACY_DELAY_FORMAT).toInstant(ZoneOffset.UTC);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    /**
      * Reads a XEP-0082 date and time, returning null when the value is missing or cannot be parsed (R49).
      */
     private static Instant readInstant(final String value) {
@@ -547,7 +576,7 @@ final class FMUCStanzas
      */
     static Instant delayStamp(@Nonnull final Message message) {
         final Element delay = delayElement(message);
-        return delay == null ? null : readInstant(delay.attributeValue("stamp"));
+        return delay == null ? null : readDelayInstant(delay.attributeValue("stamp"));
     }
 
     private static String readOriginId(@Nonnull final Element fmuc) {

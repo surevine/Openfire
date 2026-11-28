@@ -446,6 +446,7 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
                     if (roomName == null) {
                         Log.warn("Unable to process FMUC stanza, as it does not address a room: {}", packet.toXML());
                     } else {
+                        Packet answerForMissingRoom = null;
                         final Lock lock = getChatRoomLock(roomName);
                         lock.lock();
                         try {
@@ -456,10 +457,18 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
                                 syncChatRoom(chatRoom);
                             } else {
                                 Log.warn("Unable to process FMUC stanza, as room it's addressed to does not exist: {}", roomName);
-                                // FIXME need to send error back in case of IQ request, and FMUC join. Might want to send error back in other cases too.
+                                // R78: with FMUC switched on, the room that does not exist tells the sender so (a
+                                // refusal for a join request, an end notice for other traffic). With it off, nothing
+                                // is sent, as before.
+                                if (FMUCHandler.FMUC_ENABLED.getValue()) {
+                                    answerForMissingRoom = FMUCHandler.answerForMissingRoom(packet, recipient, Instant.now());
+                                }
                             }
                         } finally {
                             lock.unlock();
+                        }
+                        if (answerForMissingRoom != null) {
+                            XMPPServer.getInstance().getPacketRouter().route(answerForMissingRoom);
                         }
                     }
                 } else if (IQMUCvCardHandler.PROPERTY_ENABLED.getValue() && packet instanceof IQ && ((IQ) packet).isResponse() && (((IQ) packet).getChildElement() != null) && ((IQ) packet).getChildElement().getNamespaceURI().equals(IQMUCvCardHandler.NAMESPACE)) {
@@ -525,8 +534,10 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
 
     /**
      * Answers a ping from the bare address of another room (no resource, which is how a room pings) to a room of this
-     * service, and tells the room's FMUC handler about it (R60). Returns false at once when FMUC is switched off for
-     * the server, or the ping is not of that form, so that it is answered as before.
+     * service, and tells the room's FMUC handler about it (R60). A ping of that form to a room that does not exist is
+     * answered with 'item-not-found' (R78), so that a room federated with a room that was destroyed, or was not
+     * persistent when this server restarted, learns that it is gone. Returns false at once when FMUC is switched off
+     * for the server, or the ping is not of that form, so that it is answered as before.
      *
      * @param iq a ping request addressed to the bare address of a room.
      * @return true when the ping was answered here.
@@ -540,21 +551,25 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
         if (to == null || to.getNode() == null || from == null || from.getNode() == null || from.getResource() != null) {
             return false;
         }
+        final IQ answer = IQ.createResultIQ(iq);
         final Lock lock = getChatRoomLock(to.getNode());
         lock.lock();
         try {
             final MUCRoom room = getChatRoom(to.getNode());
             if (room == null) {
-                return false;
+                answer.setChildElement(iq.getChildElement().createCopy());
+                answer.setError(PacketError.Condition.item_not_found);
+            } else {
+                room.getFmucHandler().probeReceived(from);
+                // Ensure that other cluster nodes see the changes applied by the method above.
+                syncChatRoom(room);
             }
-            XMPPServer.getInstance().getPacketRouter().route(IQ.createResultIQ(iq));
-            room.getFmucHandler().probeReceived(from);
-            // Ensure that other cluster nodes see the changes applied by the method above.
-            syncChatRoom(room);
-            return true;
         } finally {
             lock.unlock();
         }
+        // Sent after the lock of the room is released.
+        XMPPServer.getInstance().getPacketRouter().route(answer);
+        return true;
     }
 
     /**

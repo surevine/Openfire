@@ -551,7 +551,10 @@ public class FMUCHandler
             return true;
         }
         if ( condition == PacketError.Condition.item_not_found ) {
-            Log.debug( "(room: '{}'): Ignoring an answer to a probe from '{}' with the condition {}.", room.getJID(), answer.getFrom(), condition );
+            // The peer room no longer exists (R78): this is read as an end notice from it (R52).
+            Log.info( "(room: '{}'): '{}' answered a probe with 'item-not-found': the room no longer exists. This is taken as an end notice.", room.getJID(), answer.getFrom() );
+            endNoticeReceived( federation );
+            updateTicker();
             return true;
         }
         federation.probeAnswered( answer.getID(), clock.instant(), settings.get() );
@@ -596,6 +599,36 @@ public class FMUCHandler
             Log.debug( "(room: '{}'): Received a ping from '{}', with which this room is not federated. Sending it an end notice.", room.getJID(), peer );
             send( FMUCStanzas.endNotice( room.getJID(), peer, !peer.equals( outboundPeer ) ) );
         }
+    }
+
+    /**
+     * Returns what a room that does not exist answers to an FMUC stanza addressed to it (R78): a join request is
+     * refused, and a presence, message or subject change of a federation is answered with an end notice, both from the
+     * address of the room. Anything else (an end notice, a refusal, an error, an IQ, a stanza that is not one of the
+     * forms of FMUC) is not answered.
+     *
+     * To be used only while FMUC is switched on for the server.
+     *
+     * @param stanza the FMUC stanza.
+     * @param roomAddress the address of the room that the stanza is addressed to.
+     * @param now the current time.
+     * @return the answer to send, or null when nothing is to be sent.
+     */
+    @Nullable
+    static Packet answerForMissingRoom( @Nonnull final Packet stanza, @Nonnull final JID roomAddress, @Nonnull final Instant now )
+    {
+        final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( stanza, now );
+        if ( parsed.peer() == null ) {
+            return null;
+        }
+        final JID missingRoom = roomAddress.asBareJID();
+        if ( parsed.kind() == FMUCStanzas.Kind.JOIN_REQUEST ) {
+            return FMUCStanzas.reject( missingRoom, parsed.peer(), "The room " + missingRoom + " does not exist." );
+        }
+        if ( isTraffic( parsed.kind() ) ) {
+            return FMUCStanzas.endNotice( missingRoom, parsed.peer(), true );
+        }
+        return null;
     }
 
     /**
@@ -1502,7 +1535,7 @@ public class FMUCHandler
      * @param kind the kind of the stanza.
      * @return true for the traffic of a federation.
      */
-    private static boolean isTraffic( @Nonnull final FMUCStanzas.Kind kind )
+    static boolean isTraffic( @Nonnull final FMUCStanzas.Kind kind )
     {
         switch ( kind ) {
             case PRESENCE_AVAILABLE:

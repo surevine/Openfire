@@ -977,7 +977,12 @@ public class FMUCHandler
             stripped.setFrom( from );
             stripped.setTo( room.getJID() );
 
-            room.send( stripped, senderOccupantData );
+            if ( stripped instanceof Message && ((Message) stripped).getType() == Message.Type.groupchat && stripped.getElement().element( "body" ) != null ) {
+                // Delivered, stored and announced to plugins as a local message is (R68).
+                room.deliverFederatedMessage( (Message) stripped, senderOccupantData );
+            } else {
+                room.send( stripped, senderOccupantData );
+            }
         }
     }
 

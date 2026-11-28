@@ -19,6 +19,7 @@ import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.ForbiddenException;
 import org.jivesoftware.openfire.muc.HistoryRequest;
 import org.jivesoftware.openfire.muc.HistoryStrategy;
+import org.jivesoftware.openfire.muc.MUCEventDispatcher;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MUCRoomHistory;
@@ -126,7 +127,10 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
 
     @Override
     public void deliverFederatedMessage(Message message, MUCOccupant author) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        // Broadcast locally, store in the history and conversation log and pass on, as MUCRoom.send does for any
+        // message, then fire the event that MUCRoom.sendPublicMessage fires for a local message (R68).
+        room.send(message, author);
+        MUCEventDispatcher.messageReceived(room.getJID(), author.getUserAddress(), author.getNickname(), message);
     }
 
     @Override

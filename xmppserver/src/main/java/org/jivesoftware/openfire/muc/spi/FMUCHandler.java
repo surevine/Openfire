@@ -52,6 +52,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Lock;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -240,6 +241,11 @@ public class FMUCHandler
      * Held while the queue is sent, so that only one thread sends at a time and the order is kept.
      */
     private final Object sendLock = new Object();
+
+    /**
+     * True while a flush of the queue is scheduled or running, so that one task at most is submitted for the room.
+     */
+    private final AtomicBoolean flushScheduled = new AtomicBoolean( false );
 
     /**
      * True when the room registers its deadlines with the ticker of the server; false for a handler that is driven by
@@ -1705,22 +1711,34 @@ public class FMUCHandler
     private void send( @Nonnull final Packet stanza )
     {
         queue.add( stanza );
-        executor.execute( this::flush );
+        if ( flushScheduled.compareAndSet( false, true ) ) {
+            executor.execute( this::flush );
+        }
     }
 
     /**
      * Sends every stanza in the queue of the room, in order. Holds the send lock of the room, never its lock.
+     *
+     * At most one flush is scheduled for a room at a time: the flag is cleared only once the queue was found empty,
+     * and a stanza added after that schedules the next flush.
      */
     private void flush()
     {
         synchronized ( sendLock ) {
-            Packet stanza;
-            while ( ( stanza = queue.poll() ) != null ) {
-                try {
-                    Log.trace( "(room: '{}'): Sending: {}", room.getJID(), stanza.toXML() );
-                    outbox.send( stanza );
-                } catch ( final RuntimeException e ) {
-                    Log.warn( "(room: '{}'): An exception occurred while sending an FMUC stanza to '{}'.", room.getJID(), stanza.getTo(), e );
+            while ( true ) {
+                Packet stanza;
+                while ( ( stanza = queue.poll() ) != null ) {
+                    try {
+                        Log.trace( "(room: '{}'): Sending: {}", room.getJID(), stanza.toXML() );
+                        outbox.send( stanza );
+                    } catch ( final RuntimeException e ) {
+                        Log.warn( "(room: '{}'): An exception occurred while sending an FMUC stanza to '{}'.", room.getJID(), stanza.getTo(), e );
+                    }
+                }
+                flushScheduled.set( false );
+                // A stanza that was added between the last poll and clearing the flag did not schedule a flush.
+                if ( queue.isEmpty() || !flushScheduled.compareAndSet( false, true ) ) {
+                    return;
                 }
             }
         }

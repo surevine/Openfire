@@ -2885,7 +2885,13 @@ public class FMUCHandler
                 Log.debug( "(room: '{}'): Refusing a history message from '{}': {}: {}", room.getJID(), node, refusal, message.toXML() );
                 continue;
             }
-            final Instant original = parsed.delayStamp() == null ? now : parsed.delayStamp();
+            Instant original = parsed.delayStamp() == null ? now : parsed.delayStamp();
+            if ( original.isAfter( now.plus( MAX_CLOCK_AHEAD ) ) ) {
+                // As R49 for a subject: a node cannot make its messages the newest of the room's history for good by
+                // dating them in the future. Such a message is kept with the time it arrived.
+                Log.debug( "(room: '{}'): A history message from '{}' is dated {}, more than {} ahead of this server's clock; it is kept with the time it arrived.", room.getJID(), node, original, MAX_CLOCK_AHEAD );
+                original = now;
+            }
             // The author of history may have left, so no occupant identifier of this room can be given to it.
             final Message stripped = withOccupantId( FMUCStanzas.strip( message ), null );
             stripped.setFrom( new JID( room.getJID().getNode(), room.getJID().getDomain(), parsed.nickname() ) );

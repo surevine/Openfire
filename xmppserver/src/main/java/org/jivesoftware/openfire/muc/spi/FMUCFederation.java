@@ -402,14 +402,21 @@ final class FMUCFederation implements Serializable
      * Federated (R15). The phase becomes Federated, as {@link #joinCompleted(Instant)} makes it, but a link deadline
      * that a failure set is kept: that the peer's request arrived shows only that the link works towards this room. The
      * deadline is cleared once the peer shows that the answer reached it ({@link #peerActive()}, or an answered probe);
-     * if it passes first, the federation is lost as if the peer had not joined again (R59).
+     * if it passes first, the federation is lost as if the peer had not joined again (R59). The peer has at least the
+     * join timeout from its request to show it, as it has to receive the answer, so that a slow answer sent just before
+     * the deadline does not lose the federation it re-establishes.
      *
      * @param now the current time.
+     * @param s the settings.
      */
-    void rejoined(Instant now) {
+    void rejoined(Instant now, FMUCSettings s) {
         final Instant keep = linkDeadline;
         joinCompleted(now);
-        linkDeadline = keep;
+        linkDeadline = keep == null ? null : later(keep, now.plus(s.joinTimeout()));
+    }
+
+    private static Instant later(Instant one, Instant other) {
+        return one.isAfter(other) ? one : other;
     }
 
     /**
@@ -658,7 +665,8 @@ final class FMUCFederation implements Serializable
     /**
      * Records that the peer joined again with the first-join marker, or was read as joining again (R15, R16): the
      * occupants known through it now await confirmation. The deadline for confirming them counts from the failure
-     * that interrupted the federation or, when there was none, from this request; a further request does not move it.
+     * that interrupted the federation (but leaves the peer at least the join timeout from this request to announce
+     * them again) or, when there was none, from this request; a further request does not move it.
      *
      * @param occupants the real addresses of the occupants known through the peer.
      * @param now the current time.
@@ -668,7 +676,7 @@ final class FMUCFederation implements Serializable
         awaitingConfirmation.clear();
         awaitingConfirmation.addAll(occupants);
         if (confirmationDeadline == null) {
-            confirmationDeadline = linkDeadline != null ? linkDeadline : now.plus(s.linkTimeout());
+            confirmationDeadline = linkDeadline != null ? later(linkDeadline, now.plus(s.joinTimeout())) : now.plus(s.linkTimeout());
         }
     }
 

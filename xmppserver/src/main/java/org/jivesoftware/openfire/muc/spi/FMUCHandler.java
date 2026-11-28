@@ -1801,7 +1801,7 @@ public class FMUCHandler
         final JID author = parsed.author();
         final Instant now = clock.instant();
         inbound.resetRequested( addressesThrough( node ), now, settings.get() );
-        inbound.rejoined( now );
+        inbound.rejoined( now, settings.get() );
         Log.info( "(room: '{}'): The room '{}' joined this room again, for occupant '{}'. What the room knows of it is replaced by what it announces.", room.getJID(), node, parsed.nickname() );
 
         sendAnswer( inbound, parsed.history() );

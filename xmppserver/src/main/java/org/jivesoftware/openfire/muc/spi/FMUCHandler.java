@@ -226,6 +226,11 @@ public class FMUCHandler
     static final Duration MAX_CLOCK_AHEAD = Duration.ofMinutes( 1 );
 
     /**
+     * How far before the latest timestamp received from a peer the history asked for at a join starts (R62).
+     */
+    static final Duration SINCE_MARGIN = Duration.ofMinutes( 1 );
+
+    /**
      * The error conditions with which a stanza of any kind, a probe included, comes back when the server cannot deliver
      * it to the other server: a failure of the link (R55).
      */
@@ -1158,8 +1163,12 @@ public class FMUCHandler
         final Instant now = clock.instant();
         final JID peer = outbound.getPeer();
         final Presence own = withRoleAndAffiliation( occupant.getPresence(), occupant );
+        // R62: a room that has received timestamps from the peer asks for the history since the latest of them, less a
+        // minute; one that has none (a first join, a peer without timestamps, or after a restart) asks for all of it.
+        final Instant latest = outbound.getLatestStamp();
+        final Instant since = latest == null ? null : latest.minus( SINCE_MARGIN );
         final Presence request = FMUCStanzas.joinRequest( occupant.getOccupantJID(), new JID( peer.getNode(), peer.getDomain(), occupant.getNickname() ),
-            own, occupant.getUserAddress(), now, null, !room.isSemiAnonymous() );
+            own, occupant.getUserAddress(), now, since, !room.isSemiAnonymous() );
 
         state.pending = new FMUCState.PendingAnswer( occupant.getUserAddress(), occupant.getNickname() );
         outbound.joinRequested( now, settings.get() );
@@ -1385,10 +1394,12 @@ public class FMUCHandler
         final FMUCState.PendingAnswer pending = state.pending;
         state.pending = null;
         final JID peer = outbound.getPeer();
-        outbound.joinCompleted( clock.instant() );
+        // R63 selects what to send back by the time last confirmed as it stood before this join completed.
+        final Instant confirmedBefore = outbound.joinCompleted( clock.instant() );
+        final Instant sendBackAfter = confirmedBefore != null ? confirmedBefore : outbound.getFirstAttempt();
         Log.info( "(room: '{}'): Joined '{}'.", room.getJID(), peer );
         try {
-            applyAnswer( outbound, pending, subject );
+            applyAnswer( outbound, pending, subject, sendBackAfter );
         } catch ( final RuntimeException e ) {
             // A join applied in part would stand with nothing to repair it: fail it, so that the retry applies the
             // next answer by difference (R10).
@@ -1403,8 +1414,10 @@ public class FMUCHandler
      * @param outbound the federation with the outbound peer, now Federated.
      * @param pending the answer that was kept aside.
      * @param subject the subject that completed it.
+     * @param sendBackAfter the messages that the room accepted after this time are sent back to the peer (R63), or
+     * null to send none.
      */
-    private void applyAnswer( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCState.PendingAnswer pending, @Nonnull final Message subject )
+    private void applyAnswer( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCState.PendingAnswer pending, @Nonnull final Message subject, @Nullable final Instant sendBackAfter )
     {
         final JID peer = outbound.getPeer();
 
@@ -1434,7 +1447,7 @@ public class FMUCHandler
             outbound.received( clock.instant(), timestampToHandBack( FMUCStanzas.parse( message, clock.instant() ) ) );
         }
         applyJoinSubject( peer, subject );
-        catchUp( outbound, pending );
+        catchUp( outbound, pending, sendBackAfter );
 
         // Live traffic that arrived during the join is handled now, in order of arrival (R76).
         for ( final Packet held : pending.held ) {
@@ -1481,12 +1494,14 @@ public class FMUCHandler
 
     /**
      * Catches the peer up straight after a join completed (R12): the leave of the request's occupant if it has left
-     * meanwhile, and the current presence of every other contributed occupant.
+     * meanwhile, the current presence of every other contributed occupant, and then the messages that the peer has
+     * missed (R63).
      *
      * @param outbound the federation with the outbound peer, now Federated.
      * @param pending what was kept for the join that completed.
+     * @param sendBackAfter the messages that the room accepted after this time are sent back, or null to send none.
      */
-    private void catchUp( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCState.PendingAnswer pending )
+    private void catchUp( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCState.PendingAnswer pending, @Nullable final Instant sendBackAfter )
     {
         final JID peer = outbound.getPeer();
         final Instant now = clock.instant();
@@ -1504,6 +1519,37 @@ public class FMUCHandler
             presence.setFrom( occupant.getOccupantJID() );
             presence.setTo( new JID( peer.getNode(), peer.getDomain(), occupant.getNickname() ) );
             sendVia( outbound, presence );
+        }
+        sendBack( outbound, sendBackAfter );
+    }
+
+    /**
+     * Sends the peer the messages that it missed while the federation was down (R63): each message in the room's history
+     * that did not come from the peer and that the room accepted at or after the given time, as a groupchat message with its
+     * original time as a delay and its identity. The peer's memory of messages (R28) drops what it had received after
+     * all.
+     *
+     * @param outbound the federation with the outbound peer, now Federated.
+     * @param after the time after which the messages were accepted: the time last confirmed before this join, or the
+     * first attempt to join; null to send none.
+     */
+    private void sendBack( @Nonnull final FMUCFederation outbound, @Nullable final Instant after )
+    {
+        if ( after == null ) {
+            return;
+        }
+        final JID peer = outbound.getPeer();
+        for ( final HeldMessage held : heldHistory() ) {
+            final FMUCState.Remembered remembered = held.remembered();
+            if ( remembered != null && peer.equals( remembered.node() ) ) {
+                continue;
+            }
+            // A message accepted at that very time is sent as well: the peer drops it if it had it (R28), whereas
+            // leaving it out could lose it.
+            if ( held.acceptedAt() == null || held.acceptedAt().isBefore( after ) ) {
+                continue;
+            }
+            sendVia( outbound, toSend( held, peer ) );
         }
     }
 

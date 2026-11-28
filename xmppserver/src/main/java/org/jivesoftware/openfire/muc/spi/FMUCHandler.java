@@ -203,6 +203,12 @@ public class FMUCHandler
     static final int MAX_HELD_DURING_JOIN = 100;
 
     /**
+     * The largest number of characters of text supplied by another node (the reason of a refusal) that is logged or
+     * kept.
+     */
+    private static final int MAX_PEER_TEXT_LENGTH = 200;
+
+    /**
      * Sends stanzas through the packet router of the server.
      */
     private static final FMUCOutbox ROUTER_OUTBOX = stanza -> XMPPServer.getInstance().getPacketRouter().route(stanza);
@@ -979,8 +985,10 @@ public class FMUCHandler
      * @param outbound the federation with the outbound peer.
      * @param text the reason that the peer gave, or null.
      */
-    private void refused( @Nonnull final FMUCFederation outbound, @Nullable final String text )
+    private void refused( @Nonnull final FMUCFederation outbound, @Nullable final String peerText )
     {
+        // The text is the peer's: keep it short and free of line breaks before it is logged or kept (finding 6).
+        final String text = FMUCStanzas.printable( peerText, MAX_PEER_TEXT_LENGTH );
         state.pending = null;
         outbound.joinFailed( "refused" + ( text == null || text.isBlank() ? "" : ": " + text ), clock.instant(), settings.get() );
         Log.info( "(room: '{}'): The room '{}' refused the join request: {}", room.getJID(), outbound.getPeer(), text );

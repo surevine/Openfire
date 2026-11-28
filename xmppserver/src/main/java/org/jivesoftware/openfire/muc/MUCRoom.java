@@ -3613,6 +3613,9 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         if (membersOnly && !this.membersOnly) {
             Log.debug("Room '{}' was not members-only, but now is. Kick occupants that aren't a member.", getJID());
             final Set<JID> userAddressesToKick = getOccupants().stream()
+                // An occupant known through another node of a federated room (XEP-0289) is governed by that node and is not
+                // removed from here (R40); the setting applies to the users who join this room directly.
+                .filter(mucOccupant -> !mucOccupant.isRemoteFmuc())
                 .filter(mucOccupant -> mucOccupant.getAffiliation().equals(Affiliation.none) || mucOccupant.getAffiliation().equals(Affiliation.outcast))
                 .map(MUCOccupant::getUserAddress)
                 .collect(Collectors.toSet());

@@ -138,7 +138,7 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
 
     @Override
     public void removeLocalOccupantForConflict(MUCOccupant occupant) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        room.removeLocalOccupantForConflict(occupant);
     }
 
     @Override

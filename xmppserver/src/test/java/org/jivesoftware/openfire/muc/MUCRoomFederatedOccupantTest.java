@@ -22,10 +22,14 @@ import java.lang.reflect.Field;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.verify;
 
 /**
@@ -100,5 +104,53 @@ public class MUCRoomFederatedOccupantTest
         assertAll(
             () -> assertTrue(!recorded.contains("cy@west.example"), "the history does not record an address that the occupant's node withheld: " + recorded),
             () -> assertTrue(recorded.equals("harbour@conference.example.org/Cy"), "it records the occupant's address in the room instead: " + recorded));
+    }
+
+    @Test
+    public void testLocalOccupantRefusedByAnotherNodeIsToldWithAConflictAndRemoved() throws Exception {
+        // Arrange
+        final MUCRoom room = new MUCRoom();
+        final MultiUserChatService service = mock(MultiUserChatService.class);
+        lenient().when(service.getServiceDomain()).thenReturn("conference.example.org");
+        setField(room, "mucService", service);
+        setField(room, "name", "harbour");
+        final JID occupantAddress = new JID("harbour@conference.example.org/Bea");
+        final org.xmpp.packet.Presence presence = new org.xmpp.packet.Presence();
+        presence.setFrom(occupantAddress);
+        final MUCOccupant bea = mock(MUCOccupant.class);
+        lenient().when(bea.isRemoteFmuc()).thenReturn(false);
+        lenient().when(bea.getNickname()).thenReturn("Bea");
+        lenient().when(bea.getOccupantJID()).thenReturn(occupantAddress);
+        lenient().when(bea.getUserAddress()).thenReturn(new JID("bea@example.org/laptop"));
+        lenient().when(bea.getRole()).thenReturn(Role.participant);
+        lenient().when(bea.getPresence()).thenAnswer(invocation -> presence.createCopy());
+        room.occupants.add(bea);
+
+        // Act
+        room.removeLocalOccupantForConflict(bea);
+
+        // Assert
+        final org.mockito.ArgumentCaptor<org.xmpp.packet.Packet> sent = org.mockito.ArgumentCaptor.forClass(org.xmpp.packet.Packet.class);
+        verify(bea, atLeastOnce().description("the user is sent what tells it that it left the room, and why")).send(sent.capture());
+        final List<org.xmpp.packet.Packet> toUser = sent.getAllValues();
+        assertAll(
+            () -> assertFalse(room.occupants.contains(bea), "the occupant is removed from the room"),
+            () -> assertTrue(toUser.stream().anyMatch(stanza -> stanza instanceof org.xmpp.packet.Presence && ((org.xmpp.packet.Presence) stanza).getType() == org.xmpp.packet.Presence.Type.unavailable),
+                "the user is sent its leave: " + toUser),
+            () -> assertEquals(1, toUser.stream().filter(stanza -> stanza.getError() != null && stanza.getError().getCondition() == org.xmpp.packet.PacketError.Condition.conflict).count(),
+                "the user is sent the 'conflict' error that XEP-0045 uses for a nickname that is taken: " + toUser));
+    }
+
+    @Test
+    public void testRemovalForAConflictRefusesAnOccupantOfAnotherNode() {
+        // Arrange
+        final MUCRoom room = new MUCRoom();
+        final MUCOccupant remote = mock(MUCOccupant.class);
+        lenient().when(remote.isRemoteFmuc()).thenReturn(true);
+        room.occupants.add(remote);
+
+        // Act and Assert
+        assertThrows(IllegalArgumentException.class, () -> room.removeLocalOccupantForConflict(remote), "an occupant known through another node is governed by that node and is not removed for a conflict");
+        assertTrue(room.occupants.contains(remote), "the occupant of another node stays");
     }
 }

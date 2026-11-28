@@ -553,8 +553,12 @@ public class FMUCHandler
             Log.info( "(room: '{}'): The join request to '{}' failed: {}. The room tries again later.", room.getJID(), federation.getPeer(), cause );
             return;
         }
+        final FMUCFederation.Link linkBefore = federation.getLink();
         final List<FMUCFederation.Action> actions = federation.failure( cause, now, settings.get() );
-        if ( actions.isEmpty() ) {
+        if ( linkBefore != FMUCFederation.Link.UNCONFIRMED && federation.getLink() == FMUCFederation.Link.UNCONFIRMED ) {
+            // Hold and repeat (R74): the federation stands, and the held stanzas are sent again once the peer answers.
+            Log.info( "(room: '{}'): The link to '{}' failed: {}. The link is unconfirmed: only probes are sent to it until it answers, what the room sends meanwhile is held, and its occupants stay listed.", room.getJID(), federation.getPeer(), cause );
+        } else if ( actions.isEmpty() ) {
             Log.debug( "(room: '{}'): The link to '{}' failed again ({}), while it is {}.", room.getJID(), federation.getPeer(), cause, federation.getPhase() );
         }
         for ( final FMUCFederation.Action action : actions ) {

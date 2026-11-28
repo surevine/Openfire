@@ -188,6 +188,11 @@ public class FMUCHandler
     private static final QName MUC_USER = QName.get( "x", "http://jabber.org/protocol/muc#user" );
 
     /**
+     * The element that carries an occupant's identifier in a room (XEP-0421).
+     */
+    private static final QName OCCUPANT_ID = QName.get( "occupant-id", "urn:xmpp:occupant-id:0" );
+
+    /**
      * The status code of XEP-0045 with which a presence announces a new nickname.
      */
     private static final String STATUS_NICKNAME_CHANGE = "303";
@@ -2263,9 +2268,8 @@ public class FMUCHandler
     {
         final List<String> result = new LinkedList<>();
         for ( final Element child : presence.getElement().elements() ) {
-            final String namespace = child.getNamespaceURI();
             final boolean addedByRoom = MUC_USER.equals( child.getQName() ) || MUC_JOIN.equals( child.getQName() )
-                || ( "occupant-id".equals( child.getName() ) && "urn:xmpp:occupant-id:0".equals( namespace ) )
+                || OCCUPANT_ID.equals( child.getQName() )
                 || FMUC.equals( child.getQName() );
             if ( !addedByRoom ) {
                 result.add( child.asXML() );
@@ -2327,7 +2331,7 @@ public class FMUCHandler
             Log.trace( "(room: '{}'): Dropping a message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
             return;
         }
-        final Message stripped = FMUCStanzas.strip( message );
+        final Message stripped = withOccupantId( FMUCStanzas.strip( message ), author );
         stripped.setFrom( author.getOccupantJID() );
         stripped.setTo( room.getJID() );
         // The identity is kept with the history and the conversation log as the room's own stanza-id. A message without
@@ -2338,6 +2342,27 @@ public class FMUCHandler
         room.deliverFederatedMessage( stripped, author );
         // Passed on to every other federated node with its author and identity unchanged (R22).
         sendToFederatedNodes( toPassOn, author, identity );
+    }
+
+    /**
+     * Replaces the occupant identifiers (XEP-0421) of a stanza that a node sent with the one this room gave the occupant
+     * it is from, or removes them when there is none to give. A node could otherwise stamp a stanza with the identifier
+     * of another occupant, which clients use to attribute corrections, retractions and reactions (R44); and an honest
+     * node's identifier is that of its own room, not this one's.
+     *
+     * @param stanza a copy of the stanza, which is changed.
+     * @param author the occupant of this room that the stanza is from, or null.
+     * @param <S> the type of stanza.
+     * @return the same stanza.
+     */
+    @Nonnull
+    private static <S extends Packet> S withOccupantId( @Nonnull final S stanza, @Nullable final MUCOccupant author )
+    {
+        stanza.getElement().elements( OCCUPANT_ID ).forEach( stanza.getElement()::remove );
+        if ( author != null && author.getOccupantId() != null ) {
+            stanza.getElement().addElement( OCCUPANT_ID ).addAttribute( "id", author.getOccupantId() );
+        }
+        return stanza;
     }
 
     // ================================================================================================================
@@ -2439,7 +2464,7 @@ public class FMUCHandler
                 returnPrivateMessage( node, message, PacketError.Condition.forbidden );
                 return;
             }
-            final Message stripped = FMUCStanzas.strip( message );
+            final Message stripped = withOccupantId( FMUCStanzas.strip( message ), sender );
             stripped.setFrom( sender.getOccupantJID() );
             stripped.setTo( recipient.getOccupantJID() );
             room.deliverFederatedPrivateMessage( stripped, sender, recipient );
@@ -2454,7 +2479,7 @@ public class FMUCHandler
             Log.debug( "(room: '{}'): Not passing on a private message to '{}': the room has no federation with '{}'.", room.getJID(), recipient.getNickname(), recipient.getFmucNode() );
             return;
         }
-        final Message toSend = FMUCStanzas.enrich( message, sender.getUserAddress(), clock.instant(), null );
+        final Message toSend = withOccupantId( FMUCStanzas.enrich( message, sender.getUserAddress(), clock.instant(), null ), sender );
         toSend.setFrom( sender.getOccupantJID() );
         toSend.setTo( new JID( recipient.getFmucNode().getNode(), recipient.getFmucNode().getDomain(), recipient.getNickname() ) );
         sendVia( other, toSend );
@@ -2560,7 +2585,7 @@ public class FMUCHandler
             Log.trace( "(room: '{}'): Not applying a subject change from '{}' made at {}: the subject held is as late or later.", room.getJID(), node, madeAt );
             return;
         }
-        final Message stripped = FMUCStanzas.strip( message );
+        final Message stripped = withOccupantId( FMUCStanzas.strip( message ), author );
         stripped.setFrom( author.getOccupantJID() );
         stripped.setTo( room.getJID() );
         final Message toPassOn = stripped.createCopy();
@@ -2861,7 +2886,8 @@ public class FMUCHandler
                 continue;
             }
             final Instant original = parsed.delayStamp() == null ? now : parsed.delayStamp();
-            final Message stripped = FMUCStanzas.strip( message );
+            // The author of history may have left, so no occupant identifier of this room can be given to it.
+            final Message stripped = withOccupantId( FMUCStanzas.strip( message ), null );
             stripped.setFrom( new JID( room.getJID().getNode(), room.getJID().getDomain(), parsed.nickname() ) );
             stripped.setTo( room.getJID() );
             FMUCStanzas.withDelay( stripped, original, room.getJID() );

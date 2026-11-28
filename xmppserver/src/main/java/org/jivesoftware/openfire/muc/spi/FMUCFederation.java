@@ -779,6 +779,9 @@ final class FMUCFederation implements Serializable
         if (pendingProbeFailures == failureCount) {
             lastConfirmed = pendingProbeSentAt;
             confirmHeld(pendingProbeCovers);
+            // Any outage is over: what was repeated after it is confirmed.
+            unconfirmedDeadline = null;
+            unconfirmedProbeInterval = null;
         }
         pendingProbeId = null;
         pendingProbeSentAt = null;
@@ -804,9 +807,14 @@ final class FMUCFederation implements Serializable
         // The link works both ways: a deadline kept after the peer joined again is no longer needed.
         linkDeadline = null;
         linkDeadlineGraced = false;
-        leaveUnconfirmed();
+        // The deadline and the interval between probes of the outage are kept until a probe sent after this repeat
+        // confirms it, so that a further failure before then does not start the outage again (R59).
+        unconfirmedProbes.clear();
+        nextUnconfirmedProbe = null;
+        heldOverflowed = false;
         clearProbes();
         if (held.isEmpty()) {
+            leaveUnconfirmed();
             link = Link.CONFIRMED;
             return List.of();
         }
@@ -888,8 +896,12 @@ final class FMUCFederation implements Serializable
         }
         lastCause = cause;
         link = Link.UNCONFIRMED;
-        unconfirmedDeadline = now.plus(s.linkTimeout());
-        unconfirmedProbeInterval = firstRetryInterval(s);
+        // An outage is counted from its first failure (R59): a failure after a repeat that no probe has yet confirmed
+        // keeps the deadline and the interval between probes that the outage had reached.
+        if (unconfirmedDeadline == null) {
+            unconfirmedDeadline = now.plus(s.linkTimeout());
+            unconfirmedProbeInterval = firstRetryInterval(s);
+        }
         nextUnconfirmedProbe = now.plus(unconfirmedProbeInterval);
         if (pendingProbeId != null) {
             // An answer to a probe that was sent before the failure shows that the peer can be reached again; it
@@ -911,7 +923,8 @@ final class FMUCFederation implements Serializable
      */
     private List<Action> interrupt(String cause, Instant now, FMUCSettings s) {
         if (linkDeadline == null) {
-            linkDeadline = now.plus(s.linkTimeout());
+            // With hold and repeat, an outage that began earlier keeps the time counted from its first failure (R59).
+            linkDeadline = unconfirmedDeadline != null ? unconfirmedDeadline : now.plus(s.linkTimeout());
             linkDeadlineGraced = false;
         }
         clearProbes();

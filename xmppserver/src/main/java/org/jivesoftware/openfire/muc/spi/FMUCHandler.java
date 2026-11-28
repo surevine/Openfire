@@ -622,6 +622,9 @@ public class FMUCHandler
      */
     private void repeatHeld( @Nonnull final FMUCFederation federation, @Nonnull final List<FMUCFederation.Action> actions )
     {
+        // Every stanza is rebuilt before any is queued: should one fail, none is sent, and the federation is repaired by
+        // a join as without the layer (R56), so that no held stanza is confirmed without having been sent again.
+        final List<Packet> stanzas = new ArrayList<>( actions.size() );
         for ( final FMUCFederation.Action action : actions ) {
             if ( !( action instanceof FMUCFederation.Send ) ) {
                 continue;
@@ -629,11 +632,15 @@ public class FMUCHandler
             final Packet stanza = FMUCStanzas.fromXml( ((FMUCFederation.Send) action).stanzaXml() );
             if ( stanza == null ) {
                 // Not expected: the federation holds only what this room built and sent.
-                Log.warn( "(room: '{}'): Could not send again a stanza held for '{}'; it is skipped.", room.getJID(), federation.getPeer() );
-                continue;
+                Log.warn( "(room: '{}'): Could not send again a stanza held for '{}'. Nothing held is sent, and the federation is re-established by a join.", room.getJID(), federation.getPeer() );
+                for ( final FMUCFederation.Action interrupted : federation.repeatFailed( "a held stanza could not be sent again", clock.instant(), settings.get() ) ) {
+                    actOnLinkAction( federation, interrupted );
+                }
+                return;
             }
-            send( stanza );
+            stanzas.add( stanza );
         }
+        stanzas.forEach( this::send );
     }
 
     /**

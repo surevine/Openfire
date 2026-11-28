@@ -15,12 +15,13 @@
  */
 package org.jivesoftware.openfire.muc.spi;
 
+import org.dom4j.DocumentException;
 import org.dom4j.Element;
 import org.dom4j.QName;
+import org.dom4j.io.SAXReader;
 import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.HistoryRequest;
 import org.jivesoftware.openfire.muc.Role;
-import org.jivesoftware.util.SAXReaderUtil;
 import org.jivesoftware.util.XMPPDateTimeFormat;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,8 +31,11 @@ import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
 import org.xmpp.packet.PacketError;
 import org.xmpp.packet.Presence;
+import org.xml.sax.SAXException;
 
 import javax.annotation.Nonnull;
+import java.io.IOException;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -47,7 +51,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.ExecutionException;
 import java.util.regex.Pattern;
 
 /**
@@ -881,32 +884,59 @@ final class FMUCStanzas
      * Rebuilds a stanza from the XML that a federation holds for sending again (R75): a message, presence or IQ, as
      * {@link Packet#toXML()} wrote it.
      *
+     * The text is parsed on the calling thread, by a reader of this thread that refuses document type declarations
+     * and external entities, as the readers of SAXReaderUtil do. The shared parser pool is not used: it can refuse a
+     * task when it is busy, and the caller holds the room's lock.
+     *
      * @param xml the stanza, as XML.
      * @return the stanza, or null when the text is not a message, presence or IQ that can be parsed.
      */
     static Packet fromXml(@Nonnull String xml) {
         final Element element;
         try {
-            element = SAXReaderUtil.readRootElement(xml);
-        } catch (final InterruptedException e) {
-            Thread.currentThread().interrupt();
-            Log.debug("Interrupted while parsing a held FMUC stanza.", e);
-            return null;
-        } catch (final ExecutionException e) {
+            element = HELD_STANZA_READER.get().read(new StringReader(xml)).getRootElement();
+        } catch (final DocumentException | RuntimeException e) {
             Log.debug("Could not parse a held FMUC stanza: {}", xml, e);
             return null;
         }
-        switch (element.getName()) {
-            case "message":
-                return new Message(element, true);
-            case "presence":
-                return new Presence(element, true);
-            case "iq":
-                return new IQ(element, true);
-            default:
-                return null;
+        try {
+            switch (element.getName()) {
+                case "message":
+                    return new Message(element, true);
+                case "presence":
+                    return new Presence(element, true);
+                case "iq":
+                    return new IQ(element, true);
+                default:
+                    return null;
+            }
+        } catch (final RuntimeException e) {
+            Log.debug("Could not rebuild a held FMUC stanza: {}", xml, e);
+            return null;
         }
     }
+
+    /**
+     * Readers for {@link #fromXml(String)}, one for each thread, configured as SAXReaderUtil configures its own
+     * (OF-2094).
+     */
+    private static final ThreadLocal<SAXReader> HELD_STANZA_READER = ThreadLocal.withInitial(() -> {
+        final SAXReader reader = new SAXReader();
+        reader.setEncoding("UTF-8");
+        reader.setIgnoreComments(true);
+        reader.setEntityResolver((publicId, systemId) -> {
+            throw new IOException("External entity denied: " + publicId + " // " + systemId);
+        });
+        try {
+            reader.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+            reader.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            reader.setFeature("http://xml.org/sax/features/external-general-entities", false);
+            reader.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+        } catch (final SAXException e) {
+            throw new IllegalStateException("The XML parser does not support the features that guard against external entities.", e);
+        }
+        return reader;
+    });
 
     /**
      * The digest of the second key of a message (R28).

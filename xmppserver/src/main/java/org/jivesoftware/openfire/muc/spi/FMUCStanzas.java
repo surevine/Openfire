@@ -818,7 +818,17 @@ final class FMUCStanzas
      * @return the presence error, which keeps the 'fmuc' element of the refused presence.
      */
     static Presence collision(Presence refused, JID fromOccupant, JID toRoom) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        // Only the 'fmuc' element is returned (R24): it names the refused user, which is all its node needs to find the
+        // occupant, and nothing else the peer put on its presence is sent back to it.
+        final Presence collision = new Presence(Presence.Type.error);
+        collision.setFrom(fromOccupant);
+        collision.setTo(toRoom.asBareJID());
+        final Element fmuc = refused.getElement().element(FMUC);
+        if (fmuc != null) {
+            collision.getElement().add(fmuc.createCopy());
+        }
+        collision.setError(new PacketError(PacketError.Condition.conflict, PacketError.Type.cancel));
+        return collision;
     }
 
     /**

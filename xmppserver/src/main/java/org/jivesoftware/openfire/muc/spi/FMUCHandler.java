@@ -2191,8 +2191,10 @@ public class FMUCHandler
     }
 
     /**
-     * Admits an occupant that a node announced. An announcement is dropped when the same full address is already in
-     * the room, or when its nickname is held by a user with another bare address.
+     * Admits an occupant that a node announced. An announcement is dropped when its author is a user of a domain this
+     * server hosts (R44), when the node has reached its limit of occupants (R79), or when the same full address is
+     * already in the room (R45). An occupant whose nickname is held in the room by a user with another bare address, or
+     * is reserved for another member of the room, is not admitted and is returned to the node as a collision (R24).
      *
      * @param node the bare address of the node.
      * @param presence the presence that announced the occupant.
@@ -2213,18 +2215,50 @@ public class FMUCHandler
         }
         for ( final MUCOccupant occupant : room.getOccupants() ) {
             if ( author.equals( occupant.getUserAddress() ) ) {
+                // R45: the same full address is already in the room, locally or through another node.
                 Log.debug( "(room: '{}'): Dropping the announcement by '{}' of '{}', who is already in the room.", room.getJID(), node, author );
                 return;
             }
+        }
+        for ( final MUCOccupant occupant : room.getOccupants() ) {
             if ( sameNickname( parsed.nickname(), occupant.getNickname() ) && occupant.getUserAddress() != null && !author.asBareJID().equals( occupant.getUserAddress().asBareJID() ) ) {
-                Log.debug( "(room: '{}'): Dropping the announcement by '{}' of '{}' under the nickname '{}', which another user holds.", room.getJID(), node, author, parsed.nickname() );
+                refuseForCollision( node, presence, parsed, "another user holds it" );
                 return;
             }
+        }
+        final JID member = room.getMemberForReservedNickname( parsed.nickname() );
+        if ( member != null && !member.asBareJID().equals( author.asBareJID() ) ) {
+            // A nickname reserved for a member of this room is held for that member, as XEP-0045 holds it against a
+            // user who joins directly.
+            refuseForCollision( node, presence, parsed, "it is reserved for a member of this room" );
+            return;
         }
         final MUCOccupant admitted = room.admitRemoteOccupant( node, author, parsed.nickname(), parsed.role(), parsed.affiliation(), forRoom( presence ) );
         if ( admitted != null ) {
             sendToFederatedNodes( admitted.getPresence(), admitted, null );
         }
+    }
+
+    /**
+     * Returns an announced occupant whose nickname collides to the node that announced it (R24): a presence error with
+     * 'conflict', from that nickname in the local room to the node's bare address, keeping the 'fmuc' element that
+     * names the refused user. The occupant is not admitted, so what its node sends for it later is refused (R44) until
+     * the node announces it under a nickname that is free.
+     *
+     * @param node the bare address of the node that announced the occupant.
+     * @param presence the presence that announced it.
+     * @param parsed the presence as parsed.
+     * @param why why the nickname is not free, for the log.
+     */
+    private void refuseForCollision( @Nonnull final JID node, @Nonnull final Presence presence, @Nonnull final FMUCStanzas.Parsed parsed, @Nonnull final String why )
+    {
+        Log.debug( "(room: '{}'): Refusing the announcement by '{}' of '{}' under the nickname '{}': {}.", room.getJID(), node, parsed.author(), parsed.nickname(), why );
+        final FMUCFederation federation = federationWith( node );
+        if ( federation == null ) {
+            return;
+        }
+        final JID refusedNickname = new JID( room.getJID().getNode(), room.getJID().getDomain(), parsed.nickname() );
+        sendVia( federation, FMUCStanzas.collision( presence, refusedNickname, node ) );
     }
 
     /**
@@ -3018,6 +3052,21 @@ public class FMUCHandler
      */
     private void sendToFederatedNodes( @Nonnull final Packet stanza, @Nonnull final MUCOccupant sender, @Nullable final String identityOrNull )
     {
+        sendToFederatedNodes( stanza, sender, identityOrNull, null );
+    }
+
+    /**
+     * Sends a stanza of an occupant to every federated node except the one through which the occupant is known and,
+     * when given, one more node.
+     *
+     * @param stanza the stanza, as the room broadcasts it.
+     * @param sender the occupant that the stanza is from or about.
+     * @param identityOrNull the identity of a message (R28), or null.
+     * @param exceptNode the bare address of a node that is not sent the stanza, or null.
+     * @see #sendToFederatedNodes(Packet, MUCOccupant, String)
+     */
+    private void sendToFederatedNodes( @Nonnull final Packet stanza, @Nonnull final MUCOccupant sender, @Nullable final String identityOrNull, @Nullable final JID exceptNode )
+    {
         final JID from = stanza.getFrom() != null && room.getJID().equals( stanza.getFrom().asBareJID() ) && stanza.getFrom().getResource() != null
             ? stanza.getFrom() : sender.getOccupantJID();
         if ( from == null || from.getResource() == null || sender.getUserAddress() == null ) {
@@ -3026,7 +3075,7 @@ public class FMUCHandler
         final Instant now = stampFor( stanza );
 
         final FMUCFederation outbound = state.getOutbound();
-        if ( outbound != null && outbound.getPhase() == FMUCFederation.Phase.FEDERATED && !outbound.getPeer().equals( sender.getFmucNode() ) ) {
+        if ( outbound != null && outbound.getPhase() == FMUCFederation.Phase.FEDERATED && !outbound.getPeer().equals( sender.getFmucNode() ) && !outbound.getPeer().equals( exceptNode ) ) {
             final Packet enriched = withoutWithheldAddress( FMUCStanzas.enrich( stanza, sender.getUserAddress(), now, identityOrNull ) );
             enriched.setFrom( from );
             // A groupchat message goes to the room's bare address in both directions, as the XEP's example shows (R26);
@@ -3035,7 +3084,7 @@ public class FMUCHandler
             sendVia( outbound, enriched );
         }
         for ( final FMUCFederation inbound : state.getInbound() ) {
-            if ( inbound.getPhase() == FMUCFederation.Phase.FEDERATED && !inbound.getPeer().equals( sender.getFmucNode() ) ) {
+            if ( inbound.getPhase() == FMUCFederation.Phase.FEDERATED && !inbound.getPeer().equals( sender.getFmucNode() ) && !inbound.getPeer().equals( exceptNode ) ) {
                 final Packet enriched = withoutWithheldAddress( FMUCStanzas.enrich( stanza, sender.getUserAddress(), now, identityOrNull ) );
                 enriched.setFrom( from );
                 enriched.setTo( inbound.getPeer() );

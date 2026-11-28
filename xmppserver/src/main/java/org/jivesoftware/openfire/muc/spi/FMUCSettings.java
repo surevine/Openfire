@@ -87,8 +87,15 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
     static final Duration MAX_DURATION = Duration.ofDays(1);
 
     /**
+     * The largest number of stanzas that a federation may be set to hold for repeating (R74). The held stanzas are
+     * also limited by their total size (FMUCFederation.MAX_HELD_CHARACTERS).
+     */
+    static final int MAX_UNCONFIRMED_LIMIT = 10_000;
+
+    /**
      * Returns these settings with every duration between {@link #MIN_DURATION} and {@link #MAX_DURATION}, and the
-     * maximum retry interval no shorter than the initial one, and at least one stanza held for repeating. A missing
+     * maximum retry interval no shorter than the initial one, and between one and {@link #MAX_UNCONFIRMED_LIMIT} stanzas
+     * held for repeating. A missing
      * duration takes its default.
      *
      * @return the settings within bounds.
@@ -106,7 +113,7 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             bound(probeTimeout, d.probeTimeout),
             bound(linkTimeout, d.linkTimeout),
             holdAndRepeat,
-            Math.max(1, maxUnconfirmed)
+            Math.min(MAX_UNCONFIRMED_LIMIT, Math.max(1, maxUnconfirmed))
         );
     }
 

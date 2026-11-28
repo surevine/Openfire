@@ -225,4 +225,19 @@ public class FederatedRoomPeerStandingTest
         // Assert
         assertEquals(stated, FMUCStanzas.delayStamp(h.room.given.get(0).message()), "a history message within a minute of this server's clock keeps the time it came with");
     }
+
+    @Test
+    public void testJoinSubjectDatedInTheFutureIsAdoptedWithTheTimeItArrived() {
+        // Arrange
+        h.room.outboundPeer = NORTH;
+        h.localJoins("Ada");
+
+        // Act
+        h.receive(h.joinSubject(NORTH, "Fixed for ten years", h.now().plus(java.time.Duration.ofDays(3650))));
+
+        // Assert
+        assertAll(
+            () -> assertEquals("Fixed for ten years", h.room.subject.getSubject(), "the joining node adopts the joined node's subject whatever the times say (R34)"),
+            () -> assertEquals(h.now(), h.room.subjectTime, "a subject dated more than a minute ahead is kept with the time it arrived, so that later live changes are not refused for good"));
+    }
 }

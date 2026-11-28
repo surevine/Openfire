@@ -965,6 +965,8 @@ public class FMUCHandler
             {
                 Log.warn( "Unable to process stanza: {}", stanza.toXML() );
             }
+        } else if ( isLiveSubjectChange( stanza ) ) {
+            applyRemoteSubjectChange( (Message) stanza, senderOccupantData );
         } else {
             // Strip all FMUC data.
             final Packet stripped = createCopyWithoutFMUC( stanza );
@@ -977,6 +979,53 @@ public class FMUCHandler
 
             room.send( stripped, senderOccupantData );
         }
+    }
+
+    /**
+     * Checks whether a stanza received from a federated node is a subject change: a groupchat message that carries a
+     * subject and no body.
+     *
+     * @param stanza the stanza that was received.
+     * @return true when the stanza is a subject change.
+     */
+    private static boolean isLiveSubjectChange( @Nonnull final Packet stanza )
+    {
+        return stanza instanceof Message
+            && ((Message) stanza).getType() == Message.Type.groupchat
+            && stanza.getElement().element( "body" ) == null
+            && stanza.getElement().element( "subject" ) != null;
+    }
+
+    /**
+     * Applies a subject change that a federated node sent for one of the occupants known through it (R32). The change
+     * is stored as the room's subject, shown, passed on and announced to plugins when the room's own rule on who may
+     * change the subject is satisfied by the role that the node announced for its author; otherwise it is dropped.
+     *
+     * The subject is taken to have been set when it was received here; ordering by the time a node puts on it (R33)
+     * is not applied yet.
+     *
+     * @param message the subject change that was received.
+     * @param author the occupant that the 'fmuc' element names, or null when the room has none with that address.
+     */
+    private void applyRemoteSubjectChange( @Nonnull final Message message, @Nullable final MUCOccupant author )
+    {
+        if ( author == null || !author.isRemoteFmuc() ) {
+            Log.debug( "(room: '{}'): Ignoring a subject change from remote FMUC peer '{}' for an author that is not an occupant known through another node: {}", room.getJID(), message.getFrom().asBareJID(), message.toXML() );
+            return;
+        }
+
+        final Role role = author.getRole();
+        final boolean permitted = role == Role.moderator || ( room.canOccupantsChangeSubject() && role == Role.participant );
+        if ( !permitted ) {
+            Log.debug( "(room: '{}'): Refusing a subject change from remote FMUC peer '{}' by '{}', whose announced role '{}' may not change the subject of this room.", room.getJID(), message.getFrom().asBareJID(), author.getUserAddress(), role );
+            return;
+        }
+
+        final Message stripped = createCopyWithoutFMUC( message );
+        stripped.setFrom( author.getOccupantJID() );
+        stripped.setTo( room.getJID() );
+        Log.trace( "(room: '{}'): Applying the subject change of '{}' from remote FMUC peer '{}'.", room.getJID(), author.getUserAddress(), message.getFrom().asBareJID() );
+        room.applyFederatedSubject( stripped, clock.instant() );
     }
 
     /**

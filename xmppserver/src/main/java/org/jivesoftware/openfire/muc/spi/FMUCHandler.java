@@ -2258,7 +2258,7 @@ public class FMUCHandler
                 continue;
             }
             state.rememberMessage( new FMUCState.Remembered( FMUCStanzas.ownStanzaId( stored, room.getJID() ),
-                FMUCStanzas.fallbackKey( stored ).orElse( null ), FMUCState.Source.UNKNOWN, null, null, FMUCStanzas.delayStamp( stored ) ) );
+                FMUCStanzas.fallbackKey( stored ).orElse( null ), FMUCState.Source.UNKNOWN, null, null, FMUCStanzas.acceptedStamp( stored ) ) );
         }
     }
 
@@ -2318,7 +2318,7 @@ public class FMUCHandler
      *
      * @param message the message as the room holds it.
      * @param remembered what the room remembers of it, or null when it remembers nothing.
-     * @param acceptedAt the time at which the room accepted it: as remembered, otherwise the time that its
+     * @param acceptedAt the time at which the room accepted it: as remembered, otherwise the time that its last
      * delayed-delivery element states, or null when neither is known.
      */
     private record HeldMessage( Message message, FMUCState.Remembered remembered, Instant acceptedAt ) {}
@@ -2338,7 +2338,7 @@ public class FMUCHandler
                 continue;
             }
             final FMUCState.Remembered remembered = state.findMessage( FMUCStanzas.ownStanzaId( stored, room.getJID() ), FMUCStanzas.fallbackKey( stored ).orElse( null ) );
-            final Instant acceptedAt = remembered != null && remembered.acceptedAt() != null ? remembered.acceptedAt() : FMUCStanzas.delayStamp( stored );
+            final Instant acceptedAt = remembered != null && remembered.acceptedAt() != null ? remembered.acceptedAt() : FMUCStanzas.acceptedStamp( stored );
             result.add( new HeldMessage( stored, remembered, acceptedAt ) );
         }
         return result;

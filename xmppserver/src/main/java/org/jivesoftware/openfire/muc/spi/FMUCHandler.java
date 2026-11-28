@@ -23,7 +23,6 @@ import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.Role;
 import org.jivesoftware.util.SystemProperty;
-import org.jivesoftware.util.TaskEngine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xmpp.packet.IQ;
@@ -53,6 +52,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Lock;
@@ -298,7 +298,8 @@ public class FMUCHandler
         this.outbox = ROUTER_OUTBOX;
         this.clock = Clock.systemUTC();
         this.settings = FMUCSettings::fromProperties;
-        this.executor = task -> TaskEngine.getInstance().submit( task );
+        // Never the task engine: it runs a task that its pool refuses on the caller's thread, which holds the room's lock.
+        this.executor = FMUCSendExecutor.getInstance();
         this.useTicker = true;
     }
 
@@ -2015,7 +2016,13 @@ public class FMUCHandler
     {
         queue.add( stanza );
         if ( flushScheduled.compareAndSet( false, true ) ) {
-            executor.execute( this::flush );
+            try {
+                executor.execute( this::flush );
+            } catch ( final RejectedExecutionException e ) {
+                // The executor is shutting down. The stanza stays queued and is sent by the next flush, if any.
+                flushScheduled.set( false );
+                Log.warn( "(room: '{}'): Could not schedule the sending of FMUC stanzas: the executor is shutting down.", room.getJID() );
+            }
         }
     }
 

@@ -175,6 +175,26 @@ public class FMUCHandler
         .build();
 
     /**
+     * Whether a federated room keeps a copy of what it sends to another room until a probe confirms it, and after a
+     * failure of the link sends the copies again once that room answers, without a new join (R73 to R75).
+     */
+    static final SystemProperty<Boolean> HOLD_AND_REPEAT = SystemProperty.Builder.ofType(Boolean.class)
+        .setKey("xmpp.muc.room.fmuc.link.hold-and-repeat")
+        .setDynamic(true)
+        .setDefaultValue(false)
+        .build();
+
+    /**
+     * The largest number of stanzas that a federated room holds for one link while it waits for confirmation (R74).
+     */
+    static final SystemProperty<Integer> MAX_UNCONFIRMED = SystemProperty.Builder.ofType(Integer.class)
+        .setKey("xmpp.muc.room.fmuc.link.max-unconfirmed")
+        .setDynamic(true)
+        .setDefaultValue(500)
+        .setMinValue(1)
+        .build();
+
+    /**
      * Qualified name of the element that denotes FMUC functionality, as specified by XEP-0289.
      */
     public static final QName FMUC = FMUCStanzas.FMUC;

@@ -877,7 +877,10 @@ final class FMUCFederation implements Serializable
             return List.of();
         }
         failureCount++;
-        if (!s.holdAndRepeat() || highestDroppedSequence >= 0) {
+        // A link deadline is set only on a joined side whose peer joined again and has not yet shown that the answer
+        // reached it: the outage that set it is still being counted (R59), so the failure is not given a new link
+        // timeout as an Unconfirmed link.
+        if (!s.holdAndRepeat() || highestDroppedSequence >= 0 || linkDeadline != null) {
             return interrupt(cause, now, s);
         }
         if (link == Link.UNCONFIRMED) {

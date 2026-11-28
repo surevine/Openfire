@@ -188,6 +188,17 @@ public class FMUCHandler
     private static final int STATUS_REMOVED_BY_FAILURE = 333;
 
     /**
+     * The largest number of occupants that a room admits through one node, and that the answer to a join request may
+     * announce (R79).
+     */
+    static final int MAX_OCCUPANTS_THROUGH_ONE_NODE = 1000;
+
+    /**
+     * The largest number of live stanzas that a room holds while a join is in progress (R76, R79).
+     */
+    static final int MAX_HELD_DURING_JOIN = 100;
+
+    /**
      * Sends stanzas through the packet router of the server.
      */
     private static final FMUCOutbox ROUTER_OUTBOX = stanza -> XMPPServer.getInstance().getPacketRouter().route(stanza);
@@ -848,8 +859,12 @@ public class FMUCHandler
     }
 
     /**
-     * Processes a stanza from the outbound peer while a join is in progress: a refusal ends the attempt, the subject
-     * that completes the answer applies it, and anything else is kept aside with the answer.
+     * Processes a stanza from the outbound peer while a join is in progress (R10, R76, R79). A refusal ends the
+     * attempt. The subject that completes the answer applies it. Otherwise the stanza is folded into the answer that
+     * is kept aside: a presence replaces what the answer holds for its author and an unavailable presence removes the
+     * author from it; a message with a delay is part of the answer's history; a message without one, and a subject
+     * change that does not complete the answer, are held to be handled straight after the answer is applied. An answer
+     * that grows beyond its limits is discarded and the join has failed.
      *
      * @param outbound the federation with the outbound peer.
      * @param stanza the stanza.
@@ -858,6 +873,13 @@ public class FMUCHandler
     private void processDuringJoin( @Nonnull final FMUCFederation outbound, @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
     {
         final FMUCState.PendingAnswer pending = state.pending;
+        if ( pending == null ) {
+            Log.debug( "(room: '{}'): Ignoring a stanza from '{}': no answer is expected.", room.getJID(), parsed.peer() );
+            return;
+        }
+        if ( parsed.stamp() != null && ( isTraffic( parsed.kind() ) || parsed.kind() == FMUCStanzas.Kind.JOIN_REQUEST ) ) {
+            pending.sawTimestamp = true;
+        }
         switch ( parsed.kind() ) {
             case REJECT:
                 refused( outbound, parsed.text() );
@@ -868,18 +890,67 @@ public class FMUCHandler
             case PRESENCE_AVAILABLE:
             case JOIN_REQUEST:
                 pending.presences.put( parsed.author(), (Presence) stanza );
+                if ( pending.presences.size() > MAX_OCCUPANTS_THROUGH_ONE_NODE ) {
+                    discardAnswer( outbound, "the answer announced more than " + MAX_OCCUPANTS_THROUGH_ONE_NODE + " occupants" );
+                }
                 break;
             case PRESENCE_UNAVAILABLE:
             case NICK_CHANGE:
                 pending.presences.remove( parsed.author() );
                 break;
+            case MESSAGE:
+                if ( parsed.delayed() ) {
+                    pending.history.add( (Message) stanza );
+                    if ( pending.history.size() > room.getHistoryLimit() ) {
+                        discardAnswer( outbound, "the answer held more history than this room keeps" );
+                    }
+                } else {
+                    hold( outbound, pending, stanza );
+                }
+                break;
             case SUBJECT:
-                completeJoin( outbound, (Message) stanza );
+                if ( parsed.nickname() == null || parsed.delayed() || !pending.sawTimestamp ) {
+                    completeJoin( outbound, (Message) stanza );
+                } else {
+                    hold( outbound, pending, stanza );
+                }
+                break;
+            case PRIVATE_MESSAGE:
+                hold( outbound, pending, stanza );
                 break;
             default:
                 Log.debug( "(room: '{}'): Ignoring a stanza from '{}' while a join is in progress: {}", room.getJID(), parsed.peer(), stanza.toXML() );
                 break;
         }
+    }
+
+    /**
+     * Holds live traffic that arrives while a join is in progress (R76), discarding the answer when more than the limit
+     * of R79 is held.
+     *
+     * @param outbound the federation with the outbound peer.
+     * @param pending the answer that is kept aside.
+     * @param stanza the stanza to hold.
+     */
+    private void hold( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCState.PendingAnswer pending, @Nonnull final Packet stanza )
+    {
+        pending.held.add( stanza );
+        if ( pending.held.size() > MAX_HELD_DURING_JOIN ) {
+            discardAnswer( outbound, "more than " + MAX_HELD_DURING_JOIN + " live stanzas arrived during the join" );
+        }
+    }
+
+    /**
+     * Discards an answer that exceeds a limit of R79: the join has failed and the room is Waiting (R13).
+     *
+     * @param outbound the federation with the outbound peer.
+     * @param cause the limit that was exceeded.
+     */
+    private void discardAnswer( @Nonnull final FMUCFederation outbound, @Nonnull final String cause )
+    {
+        state.pending = null;
+        outbound.joinFailed( cause, clock.instant(), settings.get() );
+        Log.info( "(room: '{}'): The join of '{}' failed: {}. The room tries again later.", room.getJID(), outbound.getPeer(), cause );
     }
 
     /**
@@ -932,6 +1003,14 @@ public class FMUCHandler
         // History is not merged yet: the room keeps its own.
         applyJoinSubject( peer, subject );
         catchUp( outbound, pending );
+
+        // Live traffic that arrived during the join is handled now, in order of arrival (R76).
+        for ( final Packet held : pending.held ) {
+            if ( outbound.getPhase() != FMUCFederation.Phase.FEDERATED ) {
+                break;
+            }
+            processLiveTraffic( outbound, held, FMUCStanzas.parse( held, clock.instant() ) );
+        }
     }
 
     /**
@@ -1395,6 +1474,10 @@ public class FMUCHandler
     private void admit( @Nonnull final JID node, @Nonnull final Presence presence, @Nonnull final FMUCStanzas.Parsed parsed )
     {
         final JID author = parsed.author();
+        if ( occupantsThrough( node ).size() >= MAX_OCCUPANTS_THROUGH_ONE_NODE ) {
+            Log.debug( "(room: '{}'): Dropping the announcement by '{}' of '{}': the room admits no more than {} occupants through one node.", room.getJID(), node, author, MAX_OCCUPANTS_THROUGH_ONE_NODE );
+            return;
+        }
         for ( final MUCOccupant occupant : room.getOccupants() ) {
             if ( author.equals( occupant.getUserAddress() ) ) {
                 Log.debug( "(room: '{}'): Dropping the announcement by '{}' of '{}', who is already in the room.", room.getJID(), node, author );

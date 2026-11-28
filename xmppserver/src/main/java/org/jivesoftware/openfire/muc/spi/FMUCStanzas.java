@@ -68,6 +68,11 @@ final class FMUCStanzas
     private static final String DELAY_NAMESPACE = "urn:xmpp:delay";
 
     /**
+     * The element in which a room gives a message its unique and stable identifier (XEP-0359).
+     */
+    private static final QName STANZA_ID = QName.get("stanza-id", "urn:xmpp:sid:0");
+
+    /**
      * Characters that end a line in some log viewers although they are not control characters.
      */
     private static final char LINE_SEPARATOR = (char) 0x2028;
@@ -492,6 +497,17 @@ final class FMUCStanzas
         }
     }
 
+    /**
+     * Returns the time stated by the delayed-delivery element (XEP-0203, or the legacy form) of a message.
+     *
+     * @param message the message.
+     * @return the time, or null when the message has no such element or its time cannot be read.
+     */
+    static Instant delayStamp(@Nonnull final Message message) {
+        final Element delay = delayElement(message);
+        return delay == null ? null : readInstant(delay.attributeValue("stamp"));
+    }
+
     private static String readOriginId(@Nonnull final Element fmuc) {
         final String value = fmuc.attributeValue("origin_id");
         return value != null && UUID_FORM.matcher(value).matches() ? value : null;
@@ -682,7 +698,14 @@ final class FMUCStanzas
      * @return the identity of the message when it is in the form of a UUID, otherwise empty.
      */
     static Optional<String> originId(Message message) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        if (message == null) {
+            return Optional.empty();
+        }
+        final List<Element> fmucs = message.getElement().elements(FMUC);
+        if (fmucs.size() != 1) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(readOriginId(fmucs.get(0)));
     }
 
     /**
@@ -693,7 +716,56 @@ final class FMUCStanzas
      * @return the key, or empty when the message has no 'id' attribute.
      */
     static Optional<String> fallbackKey(Message message) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        if (message == null || message.getID() == null || message.getFrom() == null || message.getFrom().getResource() == null) {
+            return Optional.empty();
+        }
+        final String nickname = message.getFrom().getResource();
+        final String id = message.getID();
+        final String body = message.getBody() == null ? "" : message.getBody();
+        // Each part is preceded by its length, so that no two different triples give the same key.
+        return Optional.of(nickname.length() + ":" + nickname + "|" + id.length() + ":" + id + "|" + body);
+    }
+
+    /**
+     * Returns the identity that a room gave a message as the 'id' of its own stanza-id (XEP-0359), when that is in the
+     * form of a UUID.
+     *
+     * @param message the message.
+     * @param room the bare address of the room.
+     * @return the identity, or null when the message carries none of the room's own, or one that is not a UUID.
+     */
+    static String ownStanzaId(@Nonnull final Message message, @Nonnull final JID room) {
+        final String by = room.toBareJID();
+        for (final Element sid : message.getElement().elements(STANZA_ID)) {
+            if (by.equals(sid.attributeValue("by"))) {
+                final String id = sid.attributeValue("id");
+                return id != null && UUID_FORM.matcher(id).matches() ? id : null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Sets the stanza-id (XEP-0359) of a room on a message: every stanza-id of that room is removed, and one with the
+     * given identity is added when there is one (R28). A stanza-id of another entity is left as it is.
+     *
+     * @param message the message, which is changed.
+     * @param room the bare address of the room.
+     * @param identityOrNull the identity of the message, or null to leave the message without a stanza-id of the room.
+     */
+    static void setOwnStanzaId(@Nonnull final Message message, @Nonnull final JID room, final String identityOrNull) {
+        final String by = room.toBareJID();
+        final Iterator<Element> sids = message.getElement().elementIterator(STANZA_ID);
+        while (sids.hasNext()) {
+            if (by.equals(sids.next().attributeValue("by"))) {
+                sids.remove();
+            }
+        }
+        if (identityOrNull != null) {
+            final Element sid = message.getElement().addElement(STANZA_ID);
+            sid.addAttribute("id", identityOrNull);
+            sid.addAttribute("by", by);
+        }
     }
 
     // The methods below hold the stanza building and parsing of FMUCHandler as it was before FMUCStanzas existed. They

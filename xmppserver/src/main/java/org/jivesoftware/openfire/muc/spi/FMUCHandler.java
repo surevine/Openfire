@@ -51,6 +51,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
@@ -839,12 +840,19 @@ public class FMUCHandler
                 if ( presence.isAvailable() ) {
                     considerJoining( sender );
                 }
-                sendToFederatedNodes( presence, sender );
+                sendToFederatedNodes( presence, sender, null );
                 if ( leave ) {
                     afterLeave( sender );
                 }
             } else if ( stanza instanceof Message && ((Message) stanza).getType() == Message.Type.groupchat ) {
-                sendToFederatedNodes( stanza, sender );
+                final Message message = (Message) stanza;
+                String identity = null;
+                if ( message.getBody() != null ) {
+                    // A message of a local occupant is given its identity here; one accepted from a node carries the
+                    // identity that the handler wrote as the room's own stanza-id when it accepted it (R28).
+                    identity = sender.getFmucNode() == null ? identifyLocalMessage( message, sender ) : FMUCStanzas.ownStanzaId( message, room.getJID() );
+                }
+                sendToFederatedNodes( message, sender, identity );
             } else {
                 Log.trace( "(room: '{}'): Not propagating a stanza that is neither a presence nor a groupchat message: {}", room.getJID(), stanza.toXML() );
             }
@@ -2033,9 +2041,20 @@ public class FMUCHandler
             Log.debug( "(room: '{}'): Dropping a message from '{}' for '{}', which the room does not know through that node.", room.getJID(), node, parsed.author() );
             return;
         }
+        // A room delivers a given message once (R28): a message that it already holds is dropped, also when it comes
+        // back in another way than it first arrived.
+        final String identity = parsed.originId();
+        if ( remembered( identity, message ) != null ) {
+            Log.trace( "(room: '{}'): Dropping a message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
+            return;
+        }
         final Message stripped = FMUCStanzas.strip( message );
         stripped.setFrom( author.getOccupantJID() );
         stripped.setTo( room.getJID() );
+        // The identity is kept with the history and the conversation log as the room's own stanza-id. A message without
+        // one is given none: a node never invents an identity for a message that it did not first accept.
+        FMUCStanzas.setOwnStanzaId( stripped, room.getJID(), identity );
+        remember( identity, message, node, author.getUserAddress(), clock.instant() );
         room.deliverFederatedMessage( stripped, author );
     }
 
@@ -2070,6 +2089,78 @@ public class FMUCHandler
     }
 
     // ================================================================================================================
+    // Message identity (R28)
+    // ================================================================================================================
+
+    /**
+     * Fills the memory of messages from the room's history, once: it is kept in memory only, so after a restart (or
+     * when FMUC is first used for the room) the messages that the history holds are remembered by the keys they still
+     * carry. A message stored before a restart, or before this profile existed, has no identity of its own and is
+     * recognised by its second key. Where such a message came from is not known.
+     */
+    private void ensureMemory()
+    {
+        if ( state.isMemoryBuilt() ) {
+            return;
+        }
+        state.memoryBuilt();
+        for ( final Message stored : room.getHistory( null ) ) {
+            if ( stored.getBody() == null ) {
+                continue;
+            }
+            state.rememberMessage( new FMUCState.Remembered( FMUCStanzas.ownStanzaId( stored, room.getJID() ),
+                FMUCStanzas.fallbackKey( stored ).orElse( null ), FMUCState.Source.UNKNOWN, null, null, FMUCStanzas.delayStamp( stored ) ) );
+        }
+    }
+
+    /**
+     * Returns what the room remembers of a message, matching either key (R28).
+     *
+     * @param originIdOrNull the identity of the message, or null.
+     * @param message the message, whose nickname, 'id' attribute and body give the second key.
+     * @return what is remembered, or null when the room does not hold the message.
+     */
+    @Nullable
+    private FMUCState.Remembered remembered( @Nullable final String originIdOrNull, @Nonnull final Message message )
+    {
+        ensureMemory();
+        return state.findMessage( originIdOrNull, FMUCStanzas.fallbackKey( message ).orElse( null ) );
+    }
+
+    /**
+     * Remembers a message that the room accepted (R28).
+     *
+     * @param originIdOrNull the identity of the message, or null when it has none.
+     * @param message the message, whose nickname, 'id' attribute and body give the second key.
+     * @param node the bare address of the node it came from, or null for a message of a local occupant.
+     * @param author the real address of its author.
+     * @param acceptedAt the time at which the room accepted it.
+     */
+    private void remember( @Nullable final String originIdOrNull, @Nonnull final Message message, @Nullable final JID node, @Nullable final JID author, @Nonnull final Instant acceptedAt )
+    {
+        ensureMemory();
+        state.rememberMessage( new FMUCState.Remembered( originIdOrNull, FMUCStanzas.fallbackKey( message ).orElse( null ),
+            node == null ? FMUCState.Source.LOCAL : FMUCState.Source.NODE, node, author, acceptedAt ) );
+    }
+
+    /**
+     * Returns the identity of a message that a local occupant sent, and remembers the message (R28): the 'id' of the
+     * stanza-id that the room gave it, or a new UUID where stanza ids are switched off.
+     *
+     * @param message the message, as the room broadcasts it.
+     * @param sender the local occupant that sent it.
+     * @return the identity of the message.
+     */
+    @Nonnull
+    private String identifyLocalMessage( @Nonnull final Message message, @Nonnull final MUCOccupant sender )
+    {
+        final String own = FMUCStanzas.ownStanzaId( message, room.getJID() );
+        final String identity = own != null ? own : UUID.randomUUID().toString();
+        remember( identity, message, null, sender.getUserAddress(), clock.instant() );
+        return identity;
+    }
+
+    // ================================================================================================================
     // Sending
     // ================================================================================================================
 
@@ -2080,8 +2171,9 @@ public class FMUCHandler
      *
      * @param stanza the stanza, as the room broadcasts it.
      * @param sender the occupant that the stanza is from or about.
+     * @param identityOrNull the identity of a message (R28), or null.
      */
-    private void sendToFederatedNodes( @Nonnull final Packet stanza, @Nonnull final MUCOccupant sender )
+    private void sendToFederatedNodes( @Nonnull final Packet stanza, @Nonnull final MUCOccupant sender, @Nullable final String identityOrNull )
     {
         final JID from = stanza.getFrom() != null && room.getJID().equals( stanza.getFrom().asBareJID() ) && stanza.getFrom().getResource() != null
             ? stanza.getFrom() : sender.getOccupantJID();
@@ -2092,14 +2184,14 @@ public class FMUCHandler
 
         final FMUCFederation outbound = state.getOutbound();
         if ( outbound != null && outbound.getPhase() == FMUCFederation.Phase.FEDERATED && !outbound.getPeer().equals( sender.getFmucNode() ) ) {
-            final Packet enriched = FMUCStanzas.enrich( stanza, sender.getUserAddress(), now, null );
+            final Packet enriched = FMUCStanzas.enrich( stanza, sender.getUserAddress(), now, identityOrNull );
             enriched.setFrom( from );
             enriched.setTo( new JID( outbound.getPeer().getNode(), outbound.getPeer().getDomain(), from.getResource() ) );
             sendVia( outbound, enriched );
         }
         for ( final FMUCFederation inbound : state.getInbound() ) {
             if ( inbound.getPhase() == FMUCFederation.Phase.FEDERATED && !inbound.getPeer().equals( sender.getFmucNode() ) ) {
-                final Packet enriched = FMUCStanzas.enrich( stanza, sender.getUserAddress(), now, null );
+                final Packet enriched = FMUCStanzas.enrich( stanza, sender.getUserAddress(), now, identityOrNull );
                 enriched.setFrom( from );
                 enriched.setTo( inbound.getPeer() );
                 sendVia( inbound, enriched );

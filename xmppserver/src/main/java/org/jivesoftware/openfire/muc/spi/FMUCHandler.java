@@ -1523,7 +1523,7 @@ public class FMUCHandler
             if ( isRequestOccupant( occupant, pending ) ) {
                 continue;
             }
-            final Presence presence = FMUCStanzas.enrich( occupant.getPresence(), occupant.getUserAddress(), now, null );
+            final Presence presence = withoutWithheldAddress( FMUCStanzas.enrich( occupant.getPresence(), occupant.getUserAddress(), now, null ) );
             presence.setFrom( occupant.getOccupantJID() );
             presence.setTo( new JID( peer.getNode(), peer.getDomain(), occupant.getNickname() ) );
             sendVia( outbound, presence );
@@ -1760,7 +1760,7 @@ public class FMUCHandler
         final JID peer = inbound.getPeer();
         final Instant now = clock.instant();
         for ( final MUCOccupant occupant : contributedTo( peer ) ) {
-            final Presence presence = FMUCStanzas.enrich( occupant.getPresence(), occupant.getUserAddress(), now, null );
+            final Presence presence = withoutWithheldAddress( FMUCStanzas.enrich( occupant.getPresence(), occupant.getUserAddress(), now, null ) );
             presence.setType( null );
             presence.setFrom( occupant.getOccupantJID() );
             presence.setTo( peer );
@@ -2577,7 +2577,7 @@ public class FMUCHandler
 
         final FMUCFederation outbound = state.getOutbound();
         if ( outbound != null && outbound.getPhase() == FMUCFederation.Phase.FEDERATED && !outbound.getPeer().equals( sender.getFmucNode() ) ) {
-            final Packet enriched = FMUCStanzas.enrich( stanza, sender.getUserAddress(), now, identityOrNull );
+            final Packet enriched = withoutWithheldAddress( FMUCStanzas.enrich( stanza, sender.getUserAddress(), now, identityOrNull ) );
             enriched.setFrom( from );
             // A groupchat message goes to the room's bare address in both directions, as the XEP's example shows (R26);
             // a presence goes to the occupant's nickname in the joined room.
@@ -2586,12 +2586,38 @@ public class FMUCHandler
         }
         for ( final FMUCFederation inbound : state.getInbound() ) {
             if ( inbound.getPhase() == FMUCFederation.Phase.FEDERATED && !inbound.getPeer().equals( sender.getFmucNode() ) ) {
-                final Packet enriched = FMUCStanzas.enrich( stanza, sender.getUserAddress(), now, identityOrNull );
+                final Packet enriched = withoutWithheldAddress( FMUCStanzas.enrich( stanza, sender.getUserAddress(), now, identityOrNull ) );
                 enriched.setFrom( from );
                 enriched.setTo( inbound.getPeer() );
                 sendVia( inbound, enriched );
             }
         }
+    }
+
+    /**
+     * Removes the real address from the 'muc#user' item of a presence that is sent to another node, when the room is
+     * semi-anonymous: a room that withholds its occupants' addresses from its own users must not have another node show
+     * them (the wire format, R38, and XEP-0289 section 5.1: "the XEP-0045 rules apply for whether to include the jid").
+     * The 'fmuc' element names the real address all the same, as the XEP requires. Any other stanza is returned as it
+     * is.
+     *
+     * @param stanza a stanza to be sent to another node, which is changed.
+     * @param <S> the type of stanza.
+     * @return the same stanza.
+     */
+    @Nonnull
+    private <S extends Packet> S withoutWithheldAddress( @Nonnull final S stanza )
+    {
+        if ( stanza instanceof Presence && room.isSemiAnonymous() ) {
+            for ( final Element x : stanza.getElement().elements( MUC_USER ) ) {
+                for ( final Element item : x.elements( "item" ) ) {
+                    if ( item.attribute( "jid" ) != null ) {
+                        item.remove( item.attribute( "jid" ) );
+                    }
+                }
+            }
+        }
+        return stanza;
     }
 
     /**

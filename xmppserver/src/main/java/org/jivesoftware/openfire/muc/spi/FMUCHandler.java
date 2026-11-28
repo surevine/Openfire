@@ -831,20 +831,25 @@ public class FMUCHandler
             return CompletableFuture.completedFuture(null);
         }
 
-        if ( stanza instanceof Presence ) {
-            final Presence presence = (Presence) stanza;
-            final boolean leave = presence.getType() == Presence.Type.unavailable && !isNicknameChange( presence );
-            if ( presence.isAvailable() ) {
-                considerJoining( sender );
+        // A fault here must not stop the room's own broadcast, which the caller makes after this returns (R8, R13).
+        try {
+            if ( stanza instanceof Presence ) {
+                final Presence presence = (Presence) stanza;
+                final boolean leave = presence.getType() == Presence.Type.unavailable && !isNicknameChange( presence );
+                if ( presence.isAvailable() ) {
+                    considerJoining( sender );
+                }
+                sendToFederatedNodes( presence, sender );
+                if ( leave ) {
+                    afterLeave( sender );
+                }
+            } else if ( stanza instanceof Message && ((Message) stanza).getType() == Message.Type.groupchat ) {
+                sendToFederatedNodes( stanza, sender );
+            } else {
+                Log.trace( "(room: '{}'): Not propagating a stanza that is neither a presence nor a groupchat message: {}", room.getJID(), stanza.toXML() );
             }
-            sendToFederatedNodes( presence, sender );
-            if ( leave ) {
-                afterLeave( sender );
-            }
-        } else if ( stanza instanceof Message && ((Message) stanza).getType() == Message.Type.groupchat ) {
-            sendToFederatedNodes( stanza, sender );
-        } else {
-            Log.trace( "(room: '{}'): Not propagating a stanza that is neither a presence nor a groupchat message: {}", room.getJID(), stanza.toXML() );
+        } catch ( final RuntimeException e ) {
+            Log.warn( "(room: '{}'): An exception occurred while passing a stanza on to federated rooms. The room goes on as an ordinary room.", room.getJID(), e );
         }
         updateTicker();
         return CompletableFuture.completedFuture(null);
@@ -865,7 +870,12 @@ public class FMUCHandler
         if ( !isEnabled() ) {
             return CompletableFuture.completedFuture(null);
         }
-        considerJoining( occupantData );
+        // A fault here must not stop the user's join, which does not wait for the federation (R8).
+        try {
+            considerJoining( occupantData );
+        } catch ( final RuntimeException e ) {
+            Log.warn( "(room: '{}'): An exception occurred while starting a federation for a joining user. The room goes on as an ordinary room.", room.getJID(), e );
+        }
         updateTicker();
         return CompletableFuture.completedFuture(null);
     }
@@ -1352,6 +1362,26 @@ public class FMUCHandler
         final JID peer = outbound.getPeer();
         outbound.joinCompleted( clock.instant() );
         Log.info( "(room: '{}'): Joined '{}'.", room.getJID(), peer );
+        try {
+            applyAnswer( outbound, pending, subject );
+        } catch ( final RuntimeException e ) {
+            // A join applied in part would stand with nothing to repair it: fail it, so that the retry applies the
+            // next answer by difference (R10).
+            Log.warn( "(room: '{}'): An exception occurred while applying the answer of '{}'. The join has failed; the room tries again later.", room.getJID(), peer, e );
+            outbound.joinFailed( "the answer could not be applied", clock.instant(), settings.get() );
+        }
+    }
+
+    /**
+     * Applies an answer that completed a join (R10), and catches the peer up (R12).
+     *
+     * @param outbound the federation with the outbound peer, now Federated.
+     * @param pending the answer that was kept aside.
+     * @param subject the subject that completed it.
+     */
+    private void applyAnswer( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCState.PendingAnswer pending, @Nonnull final Message subject )
+    {
+        final JID peer = outbound.getPeer();
 
         // Occupants: admit or update those of the answer, remove those that it does not list.
         final Set<JID> announced = new HashSet<>();
@@ -2106,25 +2136,35 @@ public class FMUCHandler
      * Sends every stanza in the queue of the room, in order. Holds the send lock of the room, never its lock.
      *
      * At most one flush is scheduled for a room at a time: the flag is cleared only once the queue was found empty,
-     * and a stanza added after that schedules the next flush.
+     * and a stanza added after that schedules the next flush. A stanza whose sending fails (an exception, or a linkage
+     * error from code that a plugin reload left behind) is logged and the next is sent. Should anything else end the
+     * flush abnormally, the flag is cleared all the same, so that the next stanza schedules a flush again.
      */
     private void flush()
     {
         synchronized ( sendLock ) {
-            while ( true ) {
-                Packet stanza;
-                while ( ( stanza = queue.poll() ) != null ) {
-                    try {
-                        Log.trace( "(room: '{}'): Sending: {}", room.getJID(), stanza.toXML() );
-                        outbox.send( stanza );
-                    } catch ( final RuntimeException e ) {
-                        Log.warn( "(room: '{}'): An exception occurred while sending an FMUC stanza to '{}'.", room.getJID(), stanza.getTo(), e );
+            boolean ended = false;
+            try {
+                while ( true ) {
+                    Packet stanza;
+                    while ( ( stanza = queue.poll() ) != null ) {
+                        try {
+                            Log.trace( "(room: '{}'): Sending: {}", room.getJID(), stanza.toXML() );
+                            outbox.send( stanza );
+                        } catch ( final RuntimeException | LinkageError e ) {
+                            Log.warn( "(room: '{}'): An exception occurred while sending an FMUC stanza to '{}'.", room.getJID(), stanza.getTo(), e );
+                        }
+                    }
+                    flushScheduled.set( false );
+                    // A stanza that was added between the last poll and clearing the flag did not schedule a flush.
+                    if ( queue.isEmpty() || !flushScheduled.compareAndSet( false, true ) ) {
+                        ended = true;
+                        return;
                     }
                 }
-                flushScheduled.set( false );
-                // A stanza that was added between the last poll and clearing the flag did not schedule a flush.
-                if ( queue.isEmpty() || !flushScheduled.compareAndSet( false, true ) ) {
-                    return;
+            } finally {
+                if ( !ended ) {
+                    flushScheduled.set( false );
                 }
             }
         }
@@ -2227,7 +2267,9 @@ public class FMUCHandler
     }
 
     /**
-     * Removes every occupant that the room knows through a node, which the local occupants see as leaving.
+     * Removes every occupant that the room knows through a node, which the local occupants see as leaving. A removal
+     * that fails is logged and the others go on: the deadline that caused the removal has been spent, and nothing would
+     * remove the rest later.
      *
      * @param node the bare address of the node.
      * @param statusCode a status code to show with each leave, or null.
@@ -2235,7 +2277,11 @@ public class FMUCHandler
     private void removeOccupantsThrough( @Nonnull final JID node, @Nullable final Integer statusCode )
     {
         for ( final MUCOccupant occupant : occupantsThrough( node ) ) {
-            room.removeRemoteOccupant( occupant, statusCode );
+            try {
+                room.removeRemoteOccupant( occupant, statusCode );
+            } catch ( final RuntimeException e ) {
+                Log.warn( "(room: '{}'): Could not remove occupant '{}', known through '{}'.", room.getJID(), occupant.getNickname(), node, e );
+            }
         }
     }
 

@@ -1554,7 +1554,15 @@ public class FMUCHandler
         // R34: the joining node adopts the joined node's subject whatever the times say, keeping the time it came with:
         // that of its delayed-delivery element, otherwise its timestamp, otherwise the time of receipt.
         final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( subject, clock.instant() );
-        final Instant setAt = parsed.delayStamp() != null ? parsed.delayStamp() : parsed.stamp() != null ? parsed.stamp() : clock.instant();
+        final Instant now = clock.instant();
+        Instant setAt = parsed.delayStamp() != null ? parsed.delayStamp() : parsed.stamp() != null ? parsed.stamp() : now;
+        if ( setAt.isAfter( now.plus( MAX_CLOCK_AHEAD ) ) ) {
+            // R49's aim: a peer cannot fix the subject by dating it in the future, which would make every later live
+            // change look older here and travel down to the rooms that join this one. The text is adopted all the same
+            // (R34), with the time it arrived.
+            Log.debug( "(room: '{}'): The subject of the answer of '{}' is dated {}, more than {} ahead of this server's clock; it is kept with the time it arrived.", room.getJID(), peer, setAt, MAX_CLOCK_AHEAD );
+            setAt = now;
+        }
         // A subject that the room already shows is not shown again: after a join that re-establishes a federation the
         // occupants see only what really changed (R61). It is kept with the time it came with.
         final Message held = room.getSubjectStanza();

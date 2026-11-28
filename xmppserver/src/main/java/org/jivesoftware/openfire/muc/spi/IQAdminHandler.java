@@ -211,7 +211,9 @@ public class IQAdminHandler {
                     for (MUCOccupant role : room.getModerators()) {
                         metaData = result.addElement("item", "http://jabber.org/protocol/muc#admin");
                         metaData.addAttribute("role", "moderator");
-                        metaData.addAttribute("jid", role.getUserAddress().toString());
+                        if (!role.isFmucAddressWithheld()) { // An FMUC node withheld this occupant's address (XEP-0289).
+                            metaData.addAttribute("jid", role.getUserAddress().toString());
+                        }
                         metaData.addAttribute("nick", role.getNickname());
                         metaData.addAttribute("affiliation", role.getAffiliation().toString());
                     }
@@ -223,7 +225,9 @@ public class IQAdminHandler {
                     for (MUCOccupant role : room.getParticipants()) {
                         metaData = result.addElement("item", "http://jabber.org/protocol/muc#admin");
                         metaData.addAttribute("role", "participant");
-                        metaData.addAttribute("jid", role.getUserAddress().toString());
+                        if (!role.isFmucAddressWithheld()) { // An FMUC node withheld this occupant's address (XEP-0289).
+                            metaData.addAttribute("jid", role.getUserAddress().toString());
+                        }
                         metaData.addAttribute("nick", role.getNickname());
                         metaData.addAttribute("affiliation", role.getAffiliation().toString());
                     }

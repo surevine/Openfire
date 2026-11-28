@@ -1341,10 +1341,27 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         updated.getElement().addElement("occupant-id", "urn:xmpp:occupant-id:0").addAttribute("id", occupant.getOccupantId());
 
         occupant.setPresence(updated);
+        occupant.setFmucAddressWithheld(!announcesRealAddress(presence));
         occupant.setRole(role);
         occupant.setAffiliation(affiliation);
 
         return broadcastPresence(occupant.getPresence(), false, occupant);
+    }
+
+    /**
+     * Returns whether a presence that another node of a federated room (XEP-0289) announced for one of its occupants
+     * includes the occupant's real address as 'jid' in its 'muc#user' item. Only then may this room show that address
+     * (under its own rule on who may see addresses): a room that withheld its occupants' addresses from its own users
+     * must not have them revealed by another.
+     *
+     * @param presence the presence as the other node announced it, without FMUC payload.
+     * @return true when the item carries a 'jid' attribute.
+     */
+    private static boolean announcesRealAddress(@Nonnull final Presence presence)
+    {
+        final Element x = presence.getChildElement("x", "http://jabber.org/protocol/muc#user");
+        final Element item = x == null ? null : x.element("item");
+        return item != null && item.attributeValue("jid") != null && !item.attributeValue("jid").isBlank();
     }
 
     /**
@@ -1366,6 +1383,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         final MUCOccupant occupant = new MUCOccupant(this, nickname, role, affiliation, author, presence);
         occupant.setReportedFmucAddress(author);
         occupant.setFmucNode(node.asBareJID());
+        occupant.setFmucAddressWithheld(!announcesRealAddress(presence));
         addOccupant(occupant);
         sendInitialPresenceToExistingOccupants(occupant);
         return occupant;

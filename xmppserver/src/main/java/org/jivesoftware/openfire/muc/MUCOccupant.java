@@ -125,6 +125,13 @@ public class MUCOccupant implements Cacheable, Externalizable {
     private transient JID fmucNode;
 
     /**
+     * True for an occupant known through an FMUC node that did not include the occupant's real address in the
+     * 'muc#user' item it announced: the room then does not show that address (XEP-0289 R38). This value is kept in
+     * memory only.
+     */
+    private transient boolean fmucAddressWithheld;
+
+    /**
      * A cached value for the cache size of this instance.
      */
     private transient int cacheSize;
@@ -425,6 +432,31 @@ public class MUCOccupant implements Cacheable, Externalizable {
         this.fmucNode = fmucNode;
     }
 
+    /**
+     * Records whether the FMUC node through which this occupant is known withheld its real address, in which case the
+     * presence that the room shows for the occupant does not carry that address. The address is still known to the
+     * room (it is the user address of this occupant), as it is sent between nodes.
+     *
+     * @param withheld true when the node did not include the real address in the 'muc#user' item it announced.
+     */
+    void setFmucAddressWithheld( final boolean withheld ) {
+        synchronized (this) {
+            this.fmucAddressWithheld = withheld;
+            if (extendedInformation != null) {
+                calculateExtendedInformation();
+            }
+        }
+    }
+
+    /**
+     * Returns whether the FMUC node through which this occupant is known withheld its real address.
+     *
+     * @return true when the room does not show the real address of this occupant.
+     */
+    public boolean isFmucAddressWithheld() {
+        return fmucAddressWithheld;
+    }
+
     private void setRoleAddress(JID jid) {
         occupantJID = jid;
         // Set the new sender (and addressee) of the user presence in the room
@@ -611,6 +643,13 @@ public class MUCOccupant implements Cacheable, Externalizable {
         ElementUtil.setProperty(extendedInformation, "x.item:jid", userJid.toString());
         ElementUtil.setProperty(extendedInformation, "x.item:affiliation", affiliation.toString());
         ElementUtil.setProperty(extendedInformation, "x.item:role", role.toString());
+        if (fmucAddressWithheld) {
+            // The FMUC node through which this occupant is known withheld its real address: it is not shown here.
+            final Element item = extendedInformation.element("item");
+            if (item != null && item.attribute("jid") != null) {
+                item.remove(item.attribute("jid"));
+            }
+        }
         updatePresence();
     }
 

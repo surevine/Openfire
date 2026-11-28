@@ -167,6 +167,11 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
     }
 
     @Override
+    public void restampSubject(Instant setAt) {
+        room.restampFederatedSubject(setAt);
+    }
+
+    @Override
     public Message getSubjectStanza() {
         return room.getSubjectStanza();
     }

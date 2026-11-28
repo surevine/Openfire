@@ -178,6 +178,30 @@ public final class MUCRoomHistory implements Externalizable {
     }
 
     /**
+     * Merges messages that were exchanged in the past, each of which states its original time in a delayed-delivery
+     * element (XEP-0203), into the history of the chat room, in order of that time. When the history keeps a limited
+     * number of messages, the oldest by original time are the ones that are dropped, which may be the merged messages
+     * themselves. Messages without a body are ignored.
+     *
+     * Used by FMUC (XEP-0289) for the history that another node sends. No other way of adding to the history is
+     * affected.
+     *
+     * @param messages The messages to merge.
+     */
+    public void mergeMessages(@Nonnull final List<Message> messages) {
+        final List<Message> toMerge = new ArrayList<>();
+        for (final Message message : messages) {
+            if (message.getBody() == null || message.getBody().trim().isEmpty() || message.getChildElement("delay", "urn:xmpp:delay") == null) {
+                continue;
+            }
+            toMerge.add(message.createCopy());
+        }
+        if (!toMerge.isEmpty()) {
+            historyStrategy.mergeMessages(toMerge);
+        }
+    }
+
+    /**
      * Creates a new message, representing a message that was exchanged in a chat room in the past, based on the
      * provided information.
      *

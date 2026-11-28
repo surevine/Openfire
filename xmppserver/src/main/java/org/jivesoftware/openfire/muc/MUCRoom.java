@@ -1413,6 +1413,45 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     }
 
     /**
+     * Merges history that another node of a federated room (XEP-0289) sent, and that this room did not hold yet: the
+     * messages are added to the history of the room in order of their original time, delivered to the occupants of
+     * this room that are connected to it directly as delayed messages, written to the conversation log, and announced
+     * to the listeners for room events. They are not passed on: FMUC does that itself.
+     *
+     * Only FMUC calls this. The existing ways in which messages are added to the history are unchanged.
+     *
+     * @param messages the messages, without FMUC payload, each with a delayed-delivery element that states its original
+     * time, in order of that time (cannot be {@code null}).
+     * @param authors the real address of the author of each message, in the same order (cannot be {@code null}).
+     */
+    public void mergeFederatedHistory(@Nonnull final List<Message> messages, @Nonnull final List<JID> authors)
+    {
+        if (messages.size() != authors.size()) {
+            throw new IllegalArgumentException("Expected an author for each message, but got " + authors.size() + " authors for " + messages.size() + " messages.");
+        }
+        roomHistory.mergeMessages(messages);
+        for (int i = 0; i < messages.size(); i++) {
+            final Message message = messages.get(i);
+            final JID author = authors.get(i);
+            // A defensive copy, as sending changes the 'to' address (OF-2163).
+            final Message mutatingCopy = message.createCopy();
+            for (final MUCOccupant occupant : getOccupants()) {
+                try {
+                    if (!occupant.isVoiceOnly() && !occupant.isRemoteFmuc()) {
+                        occupant.send(mutatingCopy);
+                    }
+                } catch (Exception e) {
+                    Log.warn("An unexpected exception prevented a history message from {} to be delivered to {}.", message.getFrom(), occupant.getUserAddress(), e);
+                }
+            }
+            if (isLogEnabled()) {
+                mucService.logConversation(this, message, author);
+            }
+            MUCEventDispatcher.messageReceived(getJID(), author, message.getFrom() == null ? null : message.getFrom().getResource(), message);
+        }
+    }
+
+    /**
      * Sends presence of new occupant to existing occupants.
      *
      * @param joinedOccupant the occupant data of the new user in the room.

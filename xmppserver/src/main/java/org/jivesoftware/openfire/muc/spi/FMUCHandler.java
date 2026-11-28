@@ -23,6 +23,7 @@ import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.Role;
 import org.jivesoftware.util.SystemProperty;
+import org.jivesoftware.util.TaskEngine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xmpp.packet.IQ;
@@ -45,8 +46,10 @@ import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
 import java.util.concurrent.locks.Lock;
@@ -229,6 +232,16 @@ public class FMUCHandler
     private final Executor executor;
 
     /**
+     * The stanzas waiting to be sent to other nodes, in order.
+     */
+    private final Queue<Packet> queue = new ConcurrentLinkedQueue<>();
+
+    /**
+     * Held while the queue is sent, so that only one thread sends at a time and the order is kept.
+     */
+    private final Object sendLock = new Object();
+
+    /**
      * True when the room registers its deadlines with the ticker of the server; false for a handler that is driven by
      * its caller (in tests).
      */
@@ -249,7 +262,7 @@ public class FMUCHandler
         this.outbox = ROUTER_OUTBOX;
         this.clock = Clock.systemUTC();
         this.settings = FMUCSettings::fromProperties;
-        this.executor = Runnable::run;
+        this.executor = task -> TaskEngine.getInstance().submit( task );
         this.useTicker = true;
     }
 
@@ -1683,14 +1696,34 @@ public class FMUCHandler
     }
 
     /**
-     * Sends a stanza to another node.
+     * Sends a stanza to another node: puts it in the queue of the room, in order, and has the executor send what the
+     * queue holds. Nothing is sent by the thread that holds the room's lock, so that two federated rooms cannot wait
+     * for each other's locks, and no caller has to remember to send what was queued.
      *
      * @param stanza the stanza.
      */
     private void send( @Nonnull final Packet stanza )
     {
-        Log.trace( "(room: '{}'): Sending: {}", room.getJID(), stanza.toXML() );
-        outbox.send( stanza );
+        queue.add( stanza );
+        executor.execute( this::flush );
+    }
+
+    /**
+     * Sends every stanza in the queue of the room, in order. Holds the send lock of the room, never its lock.
+     */
+    private void flush()
+    {
+        synchronized ( sendLock ) {
+            Packet stanza;
+            while ( ( stanza = queue.poll() ) != null ) {
+                try {
+                    Log.trace( "(room: '{}'): Sending: {}", room.getJID(), stanza.toXML() );
+                    outbox.send( stanza );
+                } catch ( final RuntimeException e ) {
+                    Log.warn( "(room: '{}'): An exception occurred while sending an FMUC stanza to '{}'.", room.getJID(), stanza.getTo(), e );
+                }
+            }
+        }
     }
 
     // ================================================================================================================

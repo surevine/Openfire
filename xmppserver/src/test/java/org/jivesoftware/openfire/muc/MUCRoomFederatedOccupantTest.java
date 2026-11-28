@@ -67,4 +67,38 @@ public class MUCRoomFederatedOccupantTest
         field.setAccessible(true);
         field.set(target, value);
     }
+
+    @Test
+    public void testHistoryOfANonAnonymousRoomDoesNotRecordAWithheldAddress() throws Exception {
+        // Arrange
+        final JID roomAddress = new JID("harbour@conference.example.org");
+        final MUCRoom room = mock(MUCRoom.class);
+        lenient().when(room.getJID()).thenReturn(roomAddress);
+        lenient().when(room.canAnyoneDiscoverJID()).thenReturn(true);
+        final MUCOccupant self = mock(MUCOccupant.class);
+        lenient().when(self.getOccupantJID()).thenReturn(roomAddress);
+        lenient().when(room.getSelfRepresentation()).thenReturn(self);
+        final MUCOccupant cy = mock(MUCOccupant.class);
+        lenient().when(cy.isFmucAddressWithheld()).thenReturn(true);
+        lenient().when(cy.getUserAddress()).thenReturn(new JID("cy@west.example/phone"));
+        lenient().when(room.getOccupantsByNickname("Cy")).thenReturn(List.of(cy));
+        final HistoryStrategy strategy = mock(HistoryStrategy.class);
+        lenient().when(strategy.isHistoryEnabled()).thenReturn(true);
+        final MUCRoomHistory history = new MUCRoomHistory(room, strategy);
+        final org.xmpp.packet.Message message = new org.xmpp.packet.Message();
+        message.setType(org.xmpp.packet.Message.Type.groupchat);
+        message.setFrom(new JID("harbour@conference.example.org/Cy"));
+        message.setBody("Hello");
+
+        // Act
+        history.addMessage(message);
+
+        // Assert
+        final org.mockito.ArgumentCaptor<org.xmpp.packet.Message> stored = org.mockito.ArgumentCaptor.forClass(org.xmpp.packet.Message.class);
+        verify(strategy).addMessage(stored.capture());
+        final String recorded = stored.getValue().getChildElement("delay", "urn:xmpp:delay").attributeValue("from");
+        assertAll(
+            () -> assertTrue(!recorded.contains("cy@west.example"), "the history does not record an address that the occupant's node withheld: " + recorded),
+            () -> assertTrue(recorded.equals("harbour@conference.example.org/Cy"), "it records the occupant's address in the room instead: " + recorded));
+    }
 }

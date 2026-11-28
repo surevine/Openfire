@@ -102,6 +102,11 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
     }
 
     @Override
+    public boolean isNicknameReserved(String nickname) {
+        return nickname != null && room.getMemberForReservedNickname(nickname) != null;
+    }
+
+    @Override
     public Collection<MUCOccupant> getOccupants() {
         return room.getOccupants();
     }

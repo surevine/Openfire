@@ -2955,8 +2955,11 @@ public class FMUCHandler
     private String historyRefusal( @Nonnull final JID node, @Nonnull final FMUCStanzas.Parsed parsed )
     {
         final JID author = parsed.author();
-        if ( XMPPServer.getInstance().isLocal( author ) ) {
+        if ( isOfThisServer( author ) ) {
             return "its author is a user of this server";
+        }
+        if ( room.isNicknameReserved( parsed.nickname() ) ) {
+            return "its nickname is reserved for a member of this room";
         }
         for ( final MUCOccupant occupant : room.getOccupants() ) {
             if ( node.equals( occupant.getFmucNode() ) ) {

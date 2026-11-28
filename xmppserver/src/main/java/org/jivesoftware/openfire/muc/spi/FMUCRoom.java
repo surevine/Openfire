@@ -107,6 +107,16 @@ interface FMUCRoom
         return "anyone";
     }
 
+    /**
+     * Returns whether a nickname is reserved for a member of the room, which other users may not take.
+     *
+     * @param nickname the nickname, or null.
+     * @return true when a member has reserved it. A room that does not say has none reserved.
+     */
+    default boolean isNicknameReserved(String nickname) {
+        return false;
+    }
+
     Collection<MUCOccupant> getOccupants();
 
     /**

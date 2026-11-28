@@ -302,6 +302,17 @@ final class FMUCFederation implements Serializable
     private boolean heldOverflowed;
 
     /**
+     * The total length, in characters, of the XML of the held stanzas.
+     */
+    private long heldCharacters;
+
+    /**
+     * The largest total length, in characters, of the XML that one federation holds for repeating, whatever the
+     * number of stanzas: about 8 MB of memory. Beyond it, held stanzas are treated as beyond the maximum number (R74).
+     */
+    static final long MAX_HELD_CHARACTERS = 4_000_000L;
+
+    /**
      * Creates a federation that is not federated.
      *
      * @param peer the address of the other room.
@@ -427,7 +438,29 @@ final class FMUCFederation implements Serializable
      */
     private void discardHeld() {
         held.clear();
+        heldCharacters = 0;
         highestDroppedSequence = -1;
+    }
+
+    /**
+     * Keeps a copy of a stanza that is sent, or is to be sent, to the peer.
+     *
+     * @param xml the stanza, as XML.
+     */
+    private void hold(String xml) {
+        held.add(new Held(nextSequence++, xml, failureCount));
+        heldCharacters += xml.length();
+    }
+
+    /**
+     * Returns whether more is held than the limits allow: more stanzas than the maximum, or more characters than
+     * {@link #MAX_HELD_CHARACTERS}.
+     *
+     * @param s the settings.
+     * @return true when the held stanzas exceed a limit.
+     */
+    private boolean heldBeyondLimits(FMUCSettings s) {
+        return held.size() > s.maxUnconfirmed() || heldCharacters > MAX_HELD_CHARACTERS;
     }
 
     /**
@@ -648,12 +681,12 @@ final class FMUCFederation implements Serializable
      * kept for sending again.
      *
      * With hold and repeat, a copy of the stanza is also kept until a probe sent after it is answered with no failure
-     * in between (R73). When that makes more stanzas held than the maximum, the copy of the oldest is dropped: the
-     * stanza was sent, but can no longer be repeated, so a failure before it is confirmed interrupts the federation as
-     * without the layer.
+     * in between (R73). When that holds more than the limits allow (the maximum number of stanzas, or
+     * {@link #MAX_HELD_CHARACTERS}), the copies of the oldest are dropped: those stanzas were sent, but can no longer be
+     * repeated, so a failure before they are confirmed interrupts the federation as without the layer.
      *
      * While the link is Unconfirmed (only with hold and repeat) nothing is sent: the stanza is held with the
-     * unconfirmed ones (R74). When that makes more stanzas held than the maximum, every copy is discarded, nothing
+     * unconfirmed ones (R74). When that holds more than the limits allow, every copy is discarded, nothing
      * more is held, and the next tick gives the federation up.
      *
      * @param stanza the stanza.
@@ -668,9 +701,10 @@ final class FMUCFederation implements Serializable
         final String xml = stanza.toXML();
         if (link == Link.UNCONFIRMED) {
             if (s.holdAndRepeat() && !heldOverflowed) {
-                held.add(new Held(nextSequence++, xml, failureCount));
-                if (held.size() > s.maxUnconfirmed()) {
+                hold(xml);
+                if (heldBeyondLimits(s)) {
                     held.clear();
+                    heldCharacters = 0;
                     heldOverflowed = true;
                     unconfirmedDeadline = now;
                 }
@@ -678,9 +712,11 @@ final class FMUCFederation implements Serializable
             return List.of();
         }
         if (s.holdAndRepeat()) {
-            held.add(new Held(nextSequence++, xml, failureCount));
-            while (held.size() > s.maxUnconfirmed()) {
-                highestDroppedSequence = held.remove(0).sequence();
+            hold(xml);
+            while (!held.isEmpty() && heldBeyondLimits(s)) {
+                final Held dropped = held.remove(0);
+                heldCharacters -= dropped.stanzaXml().length();
+                highestDroppedSequence = dropped.sequence();
             }
         }
         if (firstUncoveredSentAt == null) {
@@ -793,6 +829,7 @@ final class FMUCFederation implements Serializable
      */
     private void confirmHeld(long covers) {
         held.removeIf(h -> h.sequence() <= covers && h.failuresWhenSent() == failureCount);
+        heldCharacters = held.stream().mapToLong(h -> h.stanzaXml().length()).sum();
         if (highestDroppedSequence <= covers) {
             highestDroppedSequence = -1;
         }

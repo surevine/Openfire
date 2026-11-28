@@ -192,6 +192,7 @@ public class FMUCHandler
         .setDynamic(true)
         .setDefaultValue(500)
         .setMinValue(1)
+        .setMaxValue(FMUCSettings.MAX_UNCONFIRMED_LIMIT)
         .build();
 
     /**

@@ -585,6 +585,10 @@ public class FMUCHandler
         final FMUCFederation inbound = state.getInbound( peer );
         if ( inbound != null && inbound.getPhase() == FMUCFederation.Phase.FEDERATED ) {
             inbound.received( now, null );
+            // A node probes only after its presences of R12, so anything it did not announce again by now is gone (R15).
+            if ( inbound.isConfirming() ) {
+                removeUnconfirmed( inbound );
+            }
             return;
         }
         final JID outboundPeer = room.getOutboundPeer() == null ? null : room.getOutboundPeer().asBareJID();
@@ -1240,6 +1244,9 @@ public class FMUCHandler
         state.pending = null;
         outbound.joinFailed( "refused" + ( text == null || text.isBlank() ? "" : ": " + text ), clock.instant(), settings.get() );
         Log.info( "(room: '{}'): The room '{}' refused the join request: {}", room.getJID(), outbound.getPeer(), text );
+        // Occupants kept listed after a failure or an end notice (R57) are removed now, so the link timeout has
+        // nothing left to remove.
+        outbound.clearLinkDeadline();
         removeOccupantsThrough( outbound.getPeer(), null );
     }
 
@@ -2046,8 +2053,10 @@ public class FMUCHandler
      * Acts on an end notice from a node with which the room is Federated (R52). Nothing is sent in reply (R53).
      *
      * A joined room removes the occupants it knows through the joining node and forgets the federation. A joining room
-     * that still has a contributed occupant stops sending to the peer and joins again after the retry interval; one
-     * that has none regards the federation as over. Either way it removes the peer's occupants.
+     * that still has a contributed occupant stops sending to the peer, keeps the peer's occupants listed until a join
+     * completes, a refusal arrives or the link timeout passes (R57), and joins again after the retry interval, so that
+     * a joined room that has only lost its state is rejoined without a visible change; one that has none regards the
+     * federation as over and removes the peer's occupants.
      *
      * @param federation the federation with the node that sent the notice.
      */
@@ -2059,12 +2068,17 @@ public class FMUCHandler
             state.removeInbound( peer );
             federation.ended( "the joining room ended the federation", false, false, now, settings.get() );
             Log.info( "(room: '{}'): The room '{}' ended its federation with this room.", room.getJID(), peer );
-        } else {
-            final boolean retry = !contributedTo( peer ).isEmpty();
-            federation.ended( "the joined room ended the federation", retry, false, now, settings.get() );
-            Log.info( "(room: '{}'): The room '{}' ended the federation with this room.{}", room.getJID(), peer, retry ? " The room joins it again later." : "" );
+            removeOccupantsThrough( peer, null );
+            return;
         }
-        removeOccupantsThrough( peer, null );
+        final boolean retry = !contributedTo( peer ).isEmpty();
+        federation.ended( "the joined room ended the federation", retry, retry, now, settings.get() );
+        if ( retry ) {
+            Log.info( "(room: '{}'): The room '{}' ended the federation with this room. Its occupants stay listed, and the room joins it again later.", room.getJID(), peer );
+        } else {
+            Log.info( "(room: '{}'): The room '{}' ended the federation with this room.", room.getJID(), peer );
+            removeOccupantsThrough( peer, null );
+        }
     }
 
     /**

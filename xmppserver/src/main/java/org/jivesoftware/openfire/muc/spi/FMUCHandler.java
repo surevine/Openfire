@@ -1141,14 +1141,18 @@ public class FMUCHandler
         // The timestamp that is handed back as 'since' (R62) advances only with a stanza that is applied: one that is
         // dropped while Waiting, or held in an answer that is then discarded, must be sent again by the next join.
         outbound.received( clock.instant(), null );
+        if ( parsed.kind() == FMUCStanzas.Kind.JOIN_REQUEST ) {
+            // A room does not accept a join from the room that it is configured to join (R2, R4), in whatever phase the
+            // federation with it is; two rooms configured to join each other are each told so.
+            refuse( parsed.peer(), "This room is configured to join " + parsed.peer() + ", so it does not accept a join from that room." );
+            return;
+        }
         switch ( outbound.getPhase() ) {
             case JOINING:
                 processDuringJoin( outbound, stanza, parsed );
                 break;
             case FEDERATED:
-                if ( parsed.kind() == FMUCStanzas.Kind.JOIN_REQUEST ) {
-                    refuse( parsed.peer(), "This room is configured to join " + parsed.peer() + ", so it does not accept a join from that room." );
-                } else if ( parsed.kind() != FMUCStanzas.Kind.REJECT ) {
+                if ( parsed.kind() != FMUCStanzas.Kind.REJECT ) {
                     outbound.received( clock.instant(), timestampToHandBack( parsed ) );
                     processLiveTraffic( outbound, stanza, parsed );
                 }
@@ -1200,7 +1204,7 @@ public class FMUCHandler
             Log.debug( "(room: '{}'): Ignoring a stanza from '{}': no answer is expected.", room.getJID(), parsed.peer() );
             return;
         }
-        if ( parsed.stamp() != null && ( isTraffic( parsed.kind() ) || parsed.kind() == FMUCStanzas.Kind.JOIN_REQUEST ) ) {
+        if ( parsed.stamp() != null && isTraffic( parsed.kind() ) ) {
             pending.sawTimestamp = true;
         }
         switch ( parsed.kind() ) {
@@ -1211,7 +1215,6 @@ public class FMUCHandler
                 Log.debug( "(room: '{}'): Ignoring an end notice from '{}' while a join is in progress.", room.getJID(), parsed.peer() );
                 break;
             case PRESENCE_AVAILABLE:
-            case JOIN_REQUEST:
                 pending.presences.put( parsed.author(), (Presence) stanza );
                 if ( pending.presences.size() > MAX_OCCUPANTS_THROUGH_ONE_NODE ) {
                     discardAnswer( outbound, "the answer announced more than " + MAX_OCCUPANTS_THROUGH_ONE_NODE + " occupants" );

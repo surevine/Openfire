@@ -32,6 +32,7 @@ import javax.annotation.Nonnull;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
@@ -135,7 +136,23 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
 
     @Override
     public boolean applyFederatedSubject(Message subject, Instant stamp) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        // The subject comes from the occupant address, in the local room, of the remote occupant that set it.
+        final JID from = subject.getFrom();
+        MUCOccupant actor = null;
+        if (from != null && from.getResource() != null) {
+            for (final MUCOccupant occupant : room.getOccupants()) {
+                if (occupant.isRemoteFmuc() && from.equals(occupant.getOccupantJID())) {
+                    actor = occupant;
+                    break;
+                }
+            }
+        }
+        if (actor == null) {
+            return false;
+        }
+        final String before = room.getSubject();
+        room.applyFederatedSubject(subject, actor, stamp);
+        return !Objects.equals(before, subject.getSubject());
     }
 
     @Override

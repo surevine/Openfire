@@ -2668,32 +2668,55 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     public void changeSubject(Message packet, MUCOccupant actor) throws ForbiddenException {
         if ((canOccupantsChangeSubject() && actor.getRole().compareTo(Role.visitor) < 0) ||
             Role.moderator == actor.getRole()) {
-
-            // Don't let the client dictate a timestamp as if it was set by the server.
-            final List<Element> clientProvidedDelayElements = packet.getElement().elements(QName.get("delay", "urn:xmpp:delay"));
-            clientProvidedDelayElements.removeIf(clientProvidedDelayElement -> this.getJID().toBareJID().equals(clientProvidedDelayElement.attributeValue("from")));
-
-            // Unsure that the subject's change author is the actor.
-            packet.setFrom(actor.getOccupantJID());
-            packet.setTo((JID) null);
-
-            // Set the new subject to the room
-            this.subject = packet.createCopy();
-            final Element delayElement = this.subject.addChildElement("delay", "urn:xmpp:delay");
-            delayElement.addAttribute("stamp", XMPPDateTimeFormat.format(Instant.now()));
-            delayElement.addAttribute("from", this.getJID().toBareJID()); // XEP-0045: "If the <delay/> element is included, its 'from' attribute MUST be set to the JID of the room itself."
-
-            MUCPersistenceManager.updateRoomSubject(this);
-
-            // Notify all the occupants that the subject has changed
-            send(packet, actor);
-
-            // Fire event signifying that the room's subject has changed.
-            MUCEventDispatcher.roomSubjectChanged(getJID(), actor.getUserAddress(), packet.getSubject());
+            applySubject(packet, actor, Instant.now());
         }
         else {
             throw new ForbiddenException();
         }
+    }
+
+    /**
+     * Applies a subject change that another node of a federated room (XEP-0289) accepted from one of the occupants
+     * known through it. The change is stored as the room's subject, shown to the occupants, passed on and announced to
+     * the listeners for room events, as a local subject change is. Whether the occupant may change the subject is
+     * decided by the caller, from the role that the other node announced.
+     *
+     * Only FMUC calls this, and only for a remote occupant; a local occupant is refused.
+     *
+     * @param packet the subject change, without FMUC payload (cannot be {@code null}).
+     * @param actor the remote occupant that changed the subject (cannot be {@code null}).
+     * @param setAt the time at which the subject is taken to have been set (cannot be {@code null}).
+     * @throws IllegalArgumentException when the occupant is not a remote occupant.
+     */
+    public void applyFederatedSubject(@Nonnull final Message packet, @Nonnull final MUCOccupant actor, @Nonnull final Instant setAt) {
+        if (!actor.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can change the subject through one: " + actor);
+        }
+        applySubject(packet, actor, setAt);
+    }
+
+    private void applySubject(Message packet, MUCOccupant actor, Instant setAt) {
+        // Don't let the client dictate a timestamp as if it was set by the server.
+        final List<Element> clientProvidedDelayElements = packet.getElement().elements(QName.get("delay", "urn:xmpp:delay"));
+        clientProvidedDelayElements.removeIf(clientProvidedDelayElement -> this.getJID().toBareJID().equals(clientProvidedDelayElement.attributeValue("from")));
+
+        // Unsure that the subject's change author is the actor.
+        packet.setFrom(actor.getOccupantJID());
+        packet.setTo((JID) null);
+
+        // Set the new subject to the room
+        this.subject = packet.createCopy();
+        final Element delayElement = this.subject.addChildElement("delay", "urn:xmpp:delay");
+        delayElement.addAttribute("stamp", XMPPDateTimeFormat.format(setAt));
+        delayElement.addAttribute("from", this.getJID().toBareJID()); // XEP-0045: "If the <delay/> element is included, its 'from' attribute MUST be set to the JID of the room itself."
+
+        MUCPersistenceManager.updateRoomSubject(this);
+
+        // Notify all the occupants that the subject has changed
+        send(packet, actor);
+
+        // Fire event signifying that the room's subject has changed.
+        MUCEventDispatcher.roomSubjectChanged(getJID(), actor.getUserAddress(), packet.getSubject());
     }
 
     /**

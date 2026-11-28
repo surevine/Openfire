@@ -71,9 +71,10 @@
             errors.put("csrf", "CSRF Failure!");
         }
     }
-    // Settings are changed only by a form that is posted.
-    if (save && !"POST".equalsIgnoreCase(request.getMethod())) {
+    // Settings are changed, and a federation is stopped, only by a form that is posted.
+    if ((save || stopRequested) && !"POST".equalsIgnoreCase(request.getMethod())) {
         save = false;
+        stopRequested = false;
         errors.put("csrf", "Not a POST request");
     }
     csrfParam = StringUtils.randomString(15);

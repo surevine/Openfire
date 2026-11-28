@@ -468,10 +468,11 @@ final class FMUCFederation implements Serializable
      * Returns whether a probe with the given identifier awaits its answer.
      *
      * @param id a stanza identifier.
-     * @return true when a probe with that identifier was sent, has not been answered, and has not timed out.
+     * @return true when a probe with that identifier was sent, has not been answered, and has not timed out; with hold
+     * and repeat, also any probe that may still be answered while the link is Unconfirmed.
      */
     boolean isProbePending(String id) {
-        return pendingProbeId != null && pendingProbeId.equals(id);
+        return (pendingProbeId != null && pendingProbeId.equals(id)) || (id != null && unconfirmedProbes.containsKey(id));
     }
 
     /**
@@ -717,11 +718,21 @@ final class FMUCFederation implements Serializable
      * @param now the current time.
      * @param s the settings.
      * With hold and repeat, the answer confirms the held stanzas that were sent before the probe, provided no failure
-     * was seen between sending them and this answer (R73): their copies are discarded.
+     * was seen between sending them and this answer (R73): their copies are discarded. An answer while the link is
+     * Unconfirmed shows that the peer can be reached again (R75): see {@link #repeat(Instant)}.
      *
-     * @return the actions to carry out (none without hold and repeat).
+     * @return the actions to carry out: with hold and repeat, the held stanzas to send again; otherwise nothing.
      */
     List<Action> probeAnswered(String id, Instant now, FMUCSettings s) {
+        if (link == Link.UNCONFIRMED && id != null && unconfirmedProbes.containsKey(id)) {
+            final Instant sentAt = unconfirmedProbes.get(id);
+            if (!s.holdAndRepeat() || heldOverflowed || !now.isBefore(sentAt.plus(s.probeTimeout()))) {
+                // Too late (R54), or the federation is to be given up at the next tick (R74).
+                unconfirmedProbes.remove(id);
+                return List.of();
+            }
+            return repeat(now);
+        }
         if (pendingProbeId == null || !pendingProbeId.equals(id)) {
             return List.of();
         }
@@ -738,6 +749,40 @@ final class FMUCFederation implements Serializable
         pendingProbeCovers = -1;
         link = firstUncoveredSentAt == null && held.isEmpty() ? Link.CONFIRMED : Link.CONFIRMING;
         return List.of();
+    }
+
+    /**
+     * Repeats what is held, after a probe was answered while the link was Unconfirmed (R75): every held stanza is sent
+     * again, in the order in which it was first sent, and stays held until a probe sent after this repeat is answered
+     * with no failure in between (R73). The link awaits confirmation again, so that such a probe follows after the
+     * confirmation delay. No join takes place; the receiver's rules (R18, R28, R33) make the repeats harmless.
+     *
+     * The time last confirmed is not changed: the answer confirms nothing that was sent before it, since a failure was
+     * seen in between.
+     *
+     * @param now the current time.
+     * @return a Send for each held stanza, in order.
+     */
+    private List<Action> repeat(Instant now) {
+        lastReceived = now;
+        // The link works both ways: a deadline kept after the peer joined again is no longer needed.
+        linkDeadline = null;
+        linkDeadlineGraced = false;
+        leaveUnconfirmed();
+        clearProbes();
+        if (held.isEmpty()) {
+            link = Link.CONFIRMED;
+            return List.of();
+        }
+        final List<Action> actions = new ArrayList<>(held.size());
+        for (int i = 0; i < held.size(); i++) {
+            final Held copy = held.get(i);
+            held.set(i, new Held(copy.sequence(), copy.stanzaXml(), failureCount));
+            actions.add(new Send(copy.stanzaXml()));
+        }
+        firstUncoveredSentAt = now;
+        link = Link.CONFIRMING;
+        return actions;
     }
 
     /**

@@ -1361,6 +1361,11 @@ public class FMUCHandler
             case PRIVATE_MESSAGE:
                 hold( outbound, pending, stanza );
                 break;
+            case COLLISION:
+                // A peer without R80 returns a collision for the request's occupant in place of an answer: the occupant
+                // is removed and the room asks again for another occupant, if it has one (R80).
+                collisionReceived( outbound, stanza, parsed );
+                break;
             default:
                 Log.debug( "(room: '{}'): Ignoring a stanza from '{}' while a join is in progress: {}", room.getJID(), parsed.peer(), stanza.toXML() );
                 break;
@@ -2032,6 +2037,9 @@ public class FMUCHandler
             case ERROR:
                 returnedPrivateMessage( node, stanza, parsed );
                 break;
+            case COLLISION:
+                collisionReceived( federation, stanza, parsed );
+                break;
             case MESSAGE:
                 // A node sends its messages only after its presences, so anything it did not announce by now is gone (R15).
                 if ( federation.isConfirming() ) {
@@ -2259,6 +2267,102 @@ public class FMUCHandler
         }
         final JID refusedNickname = new JID( room.getJID().getNode(), room.getJID().getDomain(), parsed.nickname() );
         sendVia( federation, FMUCStanzas.collision( presence, refusedNickname, node ) );
+    }
+
+    /**
+     * Handles a collision that a federated node returned (R25, R80): the node refused an occupant that this room
+     * announced to it, because a different user holds that nickname there.
+     *
+     * The collision names the refused user in its 'fmuc' element and the nickname in its sender's address. When that
+     * is a local occupant under that nickname, the occupant is removed (see {@link #removeForCollision}). When it is an
+     * occupant known through a third node, the collision is returned to that node, whose occupant it is. Anything else
+     * (an occupant that has left or changed its nickname since, or one known through the very node that returned the
+     * collision) is ignored.
+     *
+     * @param federation the federation with the node that returned the collision.
+     * @param stanza the collision.
+     * @param parsed the collision as parsed.
+     */
+    private void collisionReceived( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
+    {
+        final JID node = federation.getPeer();
+        MUCOccupant refused = null;
+        for ( final MUCOccupant occupant : room.getOccupants() ) {
+            if ( parsed.author().equals( occupant.getUserAddress() ) && sameNickname( parsed.nickname(), occupant.getNickname() ) ) {
+                refused = occupant;
+                break;
+            }
+        }
+        if ( refused == null ) {
+            Log.debug( "(room: '{}'): Ignoring a collision from '{}' for '{}' under '{}', which is not in the room under that nickname.", room.getJID(), node, parsed.author(), parsed.nickname() );
+            return;
+        }
+        final JID through = refused.getFmucNode();
+        if ( through != null ) {
+            if ( through.equals( node ) ) {
+                Log.debug( "(room: '{}'): Ignoring a collision from '{}' for '{}', an occupant known through that same node.", room.getJID(), node, parsed.author() );
+                return;
+            }
+            // In a chain of rooms, the occupant belongs to the node it is known through: that node removes it (R25), and
+            // its leave reaches this room and is passed on as any leave is (R22).
+            final FMUCFederation owner = federationWith( through );
+            if ( owner != null ) {
+                Log.debug( "(room: '{}'): Returning a collision from '{}' for '{}' to '{}', through which the occupant is known.", room.getJID(), node, parsed.author(), through );
+                sendVia( owner, FMUCStanzas.collision( (Presence) stanza, refused.getOccupantJID(), through ) );
+            }
+            return;
+        }
+        removeForCollision( federation, refused );
+    }
+
+    /**
+     * Removes a local occupant whose nickname a federated node refused (R25, R80). The occupant is removed with the
+     * 'conflict' error of XEP-0045, and its leave is sent to every other federated node, which had admitted it; the
+     * node that refused it never had it.
+     *
+     * Then, for the federation with the outbound peer: when the refused occupant was the one a join in progress was
+     * requested for, a new request is sent at once for another contributed occupant, or, with none left, the room is
+     * no longer federated (R80, for a peer that returns a collision in place of an answer). Otherwise, when no
+     * contributed occupant is left, the federation is over: if the outbound peer refused the occupant, it is ended with
+     * an end notice (R51, R80), since that peer never saw the occupant leave; if another node refused it, the leave
+     * that was sent to the outbound peer ends it as any last leave does (R50).
+     *
+     * @param federation the federation with the node that refused the occupant.
+     * @param occupant the local occupant.
+     */
+    private void removeForCollision( @Nonnull final FMUCFederation federation, @Nonnull final MUCOccupant occupant )
+    {
+        final JID refuser = federation.getPeer();
+        final FMUCFederation outbound = state.getOutbound();
+        final boolean refusedByOutboundPeer = outbound == federation;
+        final FMUCState.PendingAnswer pending = state.pending;
+        final boolean requestDuringJoin = refusedByOutboundPeer && outbound.getPhase() == FMUCFederation.Phase.JOINING
+            && pending != null && isRequestOccupant( occupant, pending );
+        Log.info( "(room: '{}'): '{}' refused the nickname '{}' of '{}', which a different user holds there. The occupant is removed from this room.", room.getJID(), refuser, occupant.getNickname(), occupant.getUserAddress() );
+
+        sendToFederatedNodes( leaveOf( occupant, null ), occupant, null, refuser );
+        if ( outbound != null && !refusedByOutboundPeer ) {
+            afterLeave( occupant );
+        }
+        room.removeLocalOccupantForConflict( occupant );
+
+        if ( !refusedByOutboundPeer || outbound.getPhase() == FMUCFederation.Phase.NOT_FEDERATED ) {
+            return;
+        }
+        final JID peer = outbound.getPeer();
+        final List<MUCOccupant> remaining = contributedTo( peer );
+        if ( requestDuringJoin ) {
+            state.pending = null;
+            if ( !remaining.isEmpty() ) {
+                sendJoinRequest( outbound, remaining.get( 0 ) );
+            } else {
+                outbound.ended( "the occupant of the join request was refused for its nickname, and no other occupant is left to federate", false, false, clock.instant(), settings.get() );
+                Log.info( "(room: '{}'): The room no longer federates with '{}': no occupant is left to federate.", room.getJID(), peer );
+                removeOccupantsThrough( peer, null );
+            }
+        } else if ( remaining.isEmpty() ) {
+            endOutbound( outbound, "the last occupant that this room contributes was refused for its nickname", false );
+        }
     }
 
     /**

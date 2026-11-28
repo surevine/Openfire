@@ -42,6 +42,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1420,8 +1421,10 @@ public class FMUCHandler
             }
         }
 
-        // History is not merged yet: the room keeps its own. Its timestamps count as received, since the answer that
-        // holds it was taken (R62): the history it holds need not be sent again.
+        // History: what the room does not hold yet is merged in order of its original time, delivered and passed on
+        // (R36). Its timestamps count as received, since the answer that holds it was taken (R62): the history it
+        // holds need not be sent again.
+        acceptHistory( peer, pending.history );
         for ( final Message message : pending.history ) {
             outbound.received( clock.instant(), timestampToHandBack( FMUCStanzas.parse( message, clock.instant() ) ) );
         }
@@ -1699,8 +1702,8 @@ public class FMUCHandler
             presence.setTo( peer );
             sendVia( inbound, presence );
         }
-        for ( final Message message : room.getHistory( historyRequest ) ) {
-            sendVia( inbound, FMUCStanzas.generateStoredMessage( message, room.getJID(), peer ) );
+        for ( final HeldMessage held : historyFor( historyRequest ) ) {
+            sendVia( inbound, toSend( held, peer ) );
         }
         final Message current = room.getSubjectStanza();
         final Message subject = current == null ? FMUCStanzas.generateEmptySubject( room.getJID() ) : current;
@@ -1872,7 +1875,12 @@ public class FMUCHandler
                 if ( federation.isConfirming() ) {
                     removeUnconfirmed( federation );
                 }
-                deliverMessage( node, (Message) stanza, parsed );
+                if ( parsed.delayed() ) {
+                    // History passed on by the node, or messages that it sends back after a join (R36, R63).
+                    acceptHistory( node, List.of( (Message) stanza ) );
+                } else {
+                    deliverMessage( node, (Message) stanza, parsed );
+                }
                 break;
             case SUBJECT:
                 if ( federation.isConfirming() ) {
@@ -2158,6 +2166,249 @@ public class FMUCHandler
         final String identity = own != null ? own : UUID.randomUUID().toString();
         remember( identity, message, null, sender.getUserAddress(), clock.instant() );
         return identity;
+    }
+
+    // ================================================================================================================
+    // History (R35 to R37)
+    // ================================================================================================================
+
+    /**
+     * A message in the history of the room, with what the room remembers of it.
+     *
+     * @param message the message as the room holds it.
+     * @param remembered what the room remembers of it, or null when it remembers nothing.
+     * @param acceptedAt the time at which the room accepted it: as remembered, otherwise the time that its
+     * delayed-delivery element states, or null when neither is known.
+     */
+    private record HeldMessage( Message message, FMUCState.Remembered remembered, Instant acceptedAt ) {}
+
+    /**
+     * Returns the messages in the history of the room, oldest first, with what the room remembers of each.
+     *
+     * @return the history.
+     */
+    @Nonnull
+    private List<HeldMessage> heldHistory()
+    {
+        ensureMemory();
+        final List<HeldMessage> result = new ArrayList<>();
+        for ( final Message stored : room.getHistory( null ) ) {
+            if ( stored.getBody() == null ) {
+                continue;
+            }
+            final FMUCState.Remembered remembered = state.findMessage( FMUCStanzas.ownStanzaId( stored, room.getJID() ), FMUCStanzas.fallbackKey( stored ).orElse( null ) );
+            final Instant acceptedAt = remembered != null && remembered.acceptedAt() != null ? remembered.acceptedAt() : FMUCStanzas.delayStamp( stored );
+            result.add( new HeldMessage( stored, remembered, acceptedAt ) );
+        }
+        return result;
+    }
+
+    /**
+     * Returns the history that the answer to a join request holds (R35): all the history that the room holds, or, when
+     * the request has a 'history' element, as much as that asks for, as it is honoured for a user, except that 'since'
+     * and 'seconds' are compared with the time at which this room accepted each message.
+     *
+     * @param request the history that the request asked for, or null.
+     * @return the history to send, oldest first.
+     */
+    @Nonnull
+    private List<HeldMessage> historyFor( @Nullable final HistoryRequest request )
+    {
+        final List<HeldMessage> all = heldHistory();
+        if ( request == null || ( request.getMaxChars() < 0 && request.getMaxStanzas() < 0 && request.getSeconds() < 0 && request.getSince() == null ) ) {
+            return all;
+        }
+        if ( request.getMaxChars() == 0 ) {
+            return Collections.emptyList();
+        }
+        final Instant now = clock.instant();
+        final Instant since = request.getSince() == null ? null : request.getSince().toInstant();
+        final LinkedList<HeldMessage> result = new LinkedList<>();
+        int characters = 0;
+        int stanzas = 0;
+        for ( int i = all.size() - 1; i >= 0; i-- ) {
+            final HeldMessage held = all.get( i );
+            final Instant acceptedAt = held.acceptedAt();
+            if ( since != null && acceptedAt != null && acceptedAt.isBefore( since ) ) {
+                continue;
+            }
+            if ( request.getSeconds() > -1 && acceptedAt != null && Duration.between( acceptedAt, now ).getSeconds() >= request.getSeconds() ) {
+                continue;
+            }
+            characters += held.message().getBody().length();
+            if ( request.getMaxChars() > -1 && characters > request.getMaxChars() ) {
+                break;
+            }
+            stanzas++;
+            if ( request.getMaxStanzas() > -1 && stanzas > request.getMaxStanzas() ) {
+                break;
+            }
+            result.addFirst( held );
+        }
+        return result;
+    }
+
+    /**
+     * Builds the stanza with which a message of the room's history is sent to another node (R35, R63): with its
+     * original time, its author, the time this room accepted it and its identity where the room has one. A stored
+     * message for which the room has no identity is sent without one.
+     *
+     * @param held the message.
+     * @param to the address to send it to.
+     * @return the stanza to send.
+     */
+    @Nonnull
+    private Message toSend( @Nonnull final HeldMessage held, @Nonnull final JID to )
+    {
+        final Message stored = held.message();
+        final String own = FMUCStanzas.ownStanzaId( stored, room.getJID() );
+        final String identity = own != null ? own : held.remembered() == null ? null : held.remembered().originId();
+        final Instant acceptedAt = held.acceptedAt() == null ? clock.instant() : held.acceptedAt();
+        return FMUCStanzas.storedMessage( stored, room.getJID(), to, authorOf( held ), acceptedAt, identity );
+    }
+
+    /**
+     * Returns the real address of the author of a message of the room's history: as remembered, otherwise as the
+     * delayed-delivery element records it where the room is not anonymous, otherwise the author's occupant address.
+     *
+     * @param held the message.
+     * @return the address to name as its author.
+     */
+    @Nonnull
+    private JID authorOf( @Nonnull final HeldMessage held )
+    {
+        if ( held.remembered() != null && held.remembered().author() != null ) {
+            return held.remembered().author();
+        }
+        final Message stored = held.message();
+        final Element delay = stored.getChildElement( "delay", "urn:xmpp:delay" );
+        if ( delay != null && delay.attributeValue( "from" ) != null ) {
+            try {
+                final JID recorded = new JID( delay.attributeValue( "from" ) );
+                if ( recorded.getNode() != null && !recorded.asBareJID().equals( room.getJID() ) ) {
+                    return recorded;
+                }
+            } catch ( final IllegalArgumentException e ) {
+                Log.trace( "(room: '{}'): The delayed-delivery element of a stored message names no valid address.", room.getJID() );
+            }
+        }
+        final String nickname = stored.getFrom() == null ? null : stored.getFrom().getResource();
+        return new JID( room.getJID().getNode(), room.getJID().getDomain(), nickname );
+    }
+
+    /**
+     * Accepts history from a node (R36, R46): history of a join answer, history that the node passes on, or messages
+     * that it sends back after a join. Each message that the room does not already hold (R28) and whose author may be
+     * named (R46) is merged into the room's history in order of its original time, written to the conversation log,
+     * announced to plugins and delivered to every local occupant present as a delayed message, by the room; and is
+     * passed on with its delay to every other federated node.
+     *
+     * @param node the bare address of the node that sent the messages.
+     * @param received the messages as received, in order of arrival.
+     */
+    private void acceptHistory( @Nonnull final JID node, @Nonnull final List<Message> received )
+    {
+        final Instant now = clock.instant();
+        final List<AcceptedHistory> accepted = new ArrayList<>();
+        for ( final Message message : received ) {
+            final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( message, now );
+            if ( parsed.kind() != FMUCStanzas.Kind.MESSAGE || !parsed.delayed() ) {
+                continue;
+            }
+            final String identity = parsed.originId();
+            if ( remembered( identity, message ) != null ) {
+                Log.trace( "(room: '{}'): Dropping a history message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
+                continue;
+            }
+            final String refusal = historyRefusal( node, parsed );
+            if ( refusal != null ) {
+                Log.debug( "(room: '{}'): Refusing a history message from '{}': {}: {}", room.getJID(), node, refusal, message.toXML() );
+                continue;
+            }
+            final Instant original = parsed.delayStamp() == null ? now : parsed.delayStamp();
+            final Message stripped = FMUCStanzas.strip( message );
+            stripped.setFrom( new JID( room.getJID().getNode(), room.getJID().getDomain(), parsed.nickname() ) );
+            stripped.setTo( room.getJID() );
+            FMUCStanzas.withDelay( stripped, original, room.getJID() );
+            FMUCStanzas.setOwnStanzaId( stripped, room.getJID(), identity );
+            remember( identity, message, node, parsed.author(), now );
+            accepted.add( new AcceptedHistory( stripped, parsed.author(), identity, original ) );
+        }
+        if ( accepted.isEmpty() ) {
+            return;
+        }
+        // In order of original time; messages of the same time keep their order of arrival.
+        accepted.sort( Comparator.comparing( AcceptedHistory::original ) );
+        room.mergeHistory( accepted.stream().map( AcceptedHistory::message ).collect( Collectors.toList() ),
+            accepted.stream().map( AcceptedHistory::author ).collect( Collectors.toList() ) );
+        passOnHistory( node, accepted, now );
+    }
+
+    /**
+     * A history message that the room accepted from a node.
+     *
+     * @param message the message as the room holds it.
+     * @param author the real address of its author.
+     * @param identity its identity, or null.
+     * @param original its original time.
+     */
+    private record AcceptedHistory( Message message, JID author, String identity, Instant original ) {}
+
+    /**
+     * Decides whether a new history message may be accepted from a node (R46): a peer cannot add to the room's
+     * permanent record words attributed to an occupant that the room knows locally or through another node, or to a
+     * user of a domain that this server hosts.
+     *
+     * @param node the bare address of the node that sent the message.
+     * @param parsed the message as parsed.
+     * @return the reason for refusing it, or null when it may be accepted.
+     */
+    @Nullable
+    private String historyRefusal( @Nonnull final JID node, @Nonnull final FMUCStanzas.Parsed parsed )
+    {
+        final JID author = parsed.author();
+        if ( XMPPServer.getInstance().isLocal( author ) ) {
+            return "its author is a user of this server";
+        }
+        for ( final MUCOccupant occupant : room.getOccupants() ) {
+            if ( node.equals( occupant.getFmucNode() ) ) {
+                continue;
+            }
+            if ( author.equals( occupant.getUserAddress() ) ) {
+                return "its author is an occupant that the room knows other than through that node";
+            }
+            if ( sameNickname( parsed.nickname(), occupant.getNickname() ) ) {
+                return "its nickname is held by an occupant that the room knows other than through that node";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Passes history that the room accepted from a node on to every other federated node (R22, R36), with its original
+     * time, its author and its identity unchanged.
+     *
+     * @param source the bare address of the node that the history came from.
+     * @param accepted the history, in order of original time.
+     * @param acceptedAt the time at which the room accepted it.
+     */
+    private void passOnHistory( @Nonnull final JID source, @Nonnull final List<AcceptedHistory> accepted, @Nonnull final Instant acceptedAt )
+    {
+        final List<FMUCFederation> others = new ArrayList<>();
+        final FMUCFederation outbound = state.getOutbound();
+        if ( outbound != null && outbound.getPhase() == FMUCFederation.Phase.FEDERATED && !outbound.getPeer().equals( source ) ) {
+            others.add( outbound );
+        }
+        for ( final FMUCFederation inbound : state.getInbound() ) {
+            if ( inbound.getPhase() == FMUCFederation.Phase.FEDERATED && !inbound.getPeer().equals( source ) ) {
+                others.add( inbound );
+            }
+        }
+        for ( final FMUCFederation other : others ) {
+            for ( final AcceptedHistory history : accepted ) {
+                sendVia( other, FMUCStanzas.storedMessage( history.message(), room.getJID(), other.getPeer(), history.author(), acceptedAt, history.identity() ) );
+            }
+        }
     }
 
     // ================================================================================================================

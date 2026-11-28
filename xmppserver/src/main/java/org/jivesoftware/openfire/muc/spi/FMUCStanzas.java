@@ -498,6 +498,48 @@ final class FMUCStanzas
     }
 
     /**
+     * Builds the message with which a node sends a message that its room holds to another node: as history in the
+     * answer to a join request (R35), as a message sent back after a join (R63), or as history passed on (R36). It is
+     * a groupchat message from its author's occupant address in the local room, with its original time as one
+     * delayed-delivery element from the local room, and an 'fmuc' element that names its author and carries the time
+     * at which the local room accepted it and, when the room has it, its identity.
+     *
+     * @param stored the message as the room holds it, with a delayed-delivery element that states its original time.
+     * @param room the bare address of the local room.
+     * @param to the address to send it to.
+     * @param author the real address of its author, or its occupant address where the room did not record that.
+     * @param acceptedAt the time at which the local room accepted it.
+     * @param identityOrNull the identity of the message, or null when the room has none.
+     * @return the message to send.
+     */
+    static Message storedMessage(@Nonnull final Message stored, @Nonnull final JID room, @Nonnull final JID to, @Nonnull final JID author,
+                                 @Nonnull final Instant acceptedAt, final String identityOrNull) {
+        final Instant original = delayStamp(stored);
+        final Message result = strip(stored);
+        result.setType(Message.Type.groupchat);
+        result.setFrom(new JID(room.getNode(), room.getDomain(), stored.getFrom() == null ? null : stored.getFrom().getResource()));
+        result.setTo(to);
+        withDelay(result, original == null ? acceptedAt : original, room);
+        return enrich(result, author, acceptedAt, identityOrNull);
+    }
+
+    /**
+     * Gives a message one delayed-delivery element (XEP-0203), from a room, in place of every such element that it
+     * carries (the legacy form included).
+     *
+     * @param message the message, which is changed.
+     * @param stamp the time to state.
+     * @param room the address of the room that the element is from.
+     */
+    static void withDelay(@Nonnull final Message message, @Nonnull final Instant stamp, @Nonnull final JID room) {
+        message.getElement().elements(QName.get("delay", DELAY_NAMESPACE)).forEach(message.getElement()::remove);
+        message.getElement().elements(QName.get("x", DELAY_NAMESPACE)).forEach(message.getElement()::remove);
+        message.getElement().addElement(QName.get("delay", DELAY_NAMESPACE))
+            .addAttribute("from", room.toBareJID())
+            .addAttribute("stamp", XMPPDateTimeFormat.format(Date.from(stamp)));
+    }
+
+    /**
      * Returns the time stated by the delayed-delivery element (XEP-0203, or the legacy form) of a message.
      *
      * @param message the message.

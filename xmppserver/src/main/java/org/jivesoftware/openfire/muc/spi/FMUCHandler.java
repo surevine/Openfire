@@ -1485,6 +1485,14 @@ public class FMUCHandler
         // that of its delayed-delivery element, otherwise its timestamp, otherwise the time of receipt.
         final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( subject, clock.instant() );
         final Instant setAt = parsed.delayStamp() != null ? parsed.delayStamp() : parsed.stamp() != null ? parsed.stamp() : clock.instant();
+        // A subject that the room already shows is not shown again: after a join that re-establishes a federation the
+        // occupants see only what really changed (R61). It is kept with the time it came with.
+        final Message held = room.getSubjectStanza();
+        if ( held != null && textOf( held ).equals( textOf( subject ) ) ) {
+            Log.trace( "(room: '{}'): The subject of the answer of '{}' is the one the room shows. Only its time is recorded.", room.getJID(), peer );
+            room.restampSubject( setAt );
+            return;
+        }
         final Message stripped = FMUCStanzas.strip( subject );
         stripped.getElement().elements( QName.get( "delay", "urn:xmpp:delay" ) ).forEach( stripped.getElement()::remove );
         stripped.setFrom( peer );
@@ -2190,6 +2198,18 @@ public class FMUCHandler
         final Message held = room.getSubjectStanza();
         final String heldText = held == null || held.getSubject() == null ? "" : held.getSubject();
         return compareCodePoints( text == null ? "" : text, heldText ) > 0;
+    }
+
+    /**
+     * Returns the text of a subject message, an empty subject (or none) being the empty text.
+     *
+     * @param subject a message that carries a subject.
+     * @return the text of the subject.
+     */
+    @Nonnull
+    private static String textOf( @Nonnull final Message subject )
+    {
+        return subject.getSubject() == null ? "" : subject.getSubject();
     }
 
     /**

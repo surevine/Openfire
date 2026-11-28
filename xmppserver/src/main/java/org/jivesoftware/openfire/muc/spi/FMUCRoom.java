@@ -179,6 +179,15 @@ interface FMUCRoom
     boolean applyFederatedSubject(Message subject, Instant stamp);
 
     /**
+     * Records a new time for the subject that the room holds, without changing it and without showing anything to the
+     * occupants (R34, R61). The default does nothing.
+     *
+     * @param setAt the time at which the subject was set.
+     */
+    default void restampSubject(Instant setAt) {
+    }
+
+    /**
      * Returns the stanza that holds the current subject of the room.
      *
      * @return the subject stanza, or null when the room has no subject.

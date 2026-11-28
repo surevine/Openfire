@@ -1413,6 +1413,30 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     }
 
     /**
+     * Records a new time for the subject that the room holds, without changing its text and without telling anyone:
+     * nothing is broadcast, logged or announced to the listeners for room events. Used when another node of a federated
+     * room (XEP-0289) completes a join with the subject that the room already shows, which the room then holds with the
+     * time that the other node stated for it.
+     *
+     * Only FMUC calls this. A room without a subject is left as it is.
+     *
+     * @param setAt the time at which the subject was set (cannot be {@code null}).
+     */
+    public void restampFederatedSubject(@Nonnull final Instant setAt)
+    {
+        if (this.subject == null) {
+            return;
+        }
+        final Message restamped = this.subject.createCopy();
+        restamped.getElement().elements(QName.get("delay", "urn:xmpp:delay")).forEach(restamped.getElement()::remove);
+        final Element delayElement = restamped.addChildElement("delay", "urn:xmpp:delay");
+        delayElement.addAttribute("stamp", XMPPDateTimeFormat.format(setAt));
+        delayElement.addAttribute("from", this.getJID().toBareJID());
+        this.subject = restamped;
+        MUCPersistenceManager.updateRoomSubject(this);
+    }
+
+    /**
      * Merges history that another node of a federated room (XEP-0289) sent, and that this room did not hold yet: the
      * messages are added to the history of the room in order of their original time, delivered to the occupants of
      * this room that are connected to it directly as delayed messages, written to the conversation log, and announced

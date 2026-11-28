@@ -54,13 +54,13 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
 
     /**
      * Returns the settings as the system properties of the server set them, kept within bounds (see
-     * {@link #withinBounds()}). Hold and repeat is not offered yet, so it is off, and the limit on held stanzas has its
-     * default.
+     * {@link #withinBounds()}).
      *
      * @return the settings in effect.
      */
     static FMUCSettings fromProperties() {
-        final FMUCSettings defaults = defaults();
+        final Boolean holdAndRepeat = FMUCHandler.HOLD_AND_REPEAT.getValue();
+        final Integer maxUnconfirmed = FMUCHandler.MAX_UNCONFIRMED.getValue();
         return new FMUCSettings(
             FMUCHandler.JOIN_TIMEOUT.getValue(),
             FMUCHandler.RETRY_INITIAL.getValue(),
@@ -69,8 +69,8 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             FMUCHandler.PROBE_INTERVAL.getValue(),
             FMUCHandler.PROBE_TIMEOUT.getValue(),
             FMUCHandler.LINK_TIMEOUT.getValue(),
-            false,
-            defaults.maxUnconfirmed()
+            Boolean.TRUE.equals(holdAndRepeat),
+            maxUnconfirmed == null ? defaults().maxUnconfirmed() : maxUnconfirmed
         ).withinBounds();
     }
 
@@ -88,7 +88,8 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
 
     /**
      * Returns these settings with every duration between {@link #MIN_DURATION} and {@link #MAX_DURATION}, and the
-     * maximum retry interval no shorter than the initial one. A missing duration takes its default.
+     * maximum retry interval no shorter than the initial one, and at least one stanza held for repeating. A missing
+     * duration takes its default.
      *
      * @return the settings within bounds.
      */
@@ -105,7 +106,7 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             bound(probeTimeout, d.probeTimeout),
             bound(linkTimeout, d.linkTimeout),
             holdAndRepeat,
-            maxUnconfirmed
+            Math.max(1, maxUnconfirmed)
         );
     }
 

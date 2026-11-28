@@ -304,9 +304,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * A set of addresses of MUC rooms (typically on a remote XMPP domain) that defines the list of rooms that is
      * permitted to federate with the local room.
      *
-     * A null value is to be interpreted as allowing all rooms to be permitted.
-     *
-     * An empty set of addresses is to be interpreted as disallowing all rooms to be permitted.
+     * Both a null value and an empty set permit no room: a room federates only with the rooms that are listed here
+     * (XEP-0289 leaves the policy to the joined room). Earlier versions of Openfire read a null value as permitting every room.
      */
     private Set<JID> fmucInboundNodes;
 
@@ -3507,9 +3506,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * A set of addresses of MUC rooms (typically on a remote XMPP domain) that defines the list of rooms that is
      * permitted to federate with the local room.
      *
-     * A null value is to be interpreted as allowing all rooms to be permitted.
-     *
-     * An empty set of addresses is to be interpreted as disallowing all rooms to be permitted.
+     * Both a null value and an empty set permit no room: a room federates only with the rooms that are listed here
+     * (XEP-0289 leaves the policy to the joined room). Earlier versions of Openfire read a null value as permitting every room.
      *
      * @param fmucInboundNodes A list of rooms allowed to join, possibly empty, possibly null
      */
@@ -3521,9 +3519,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * A set of addresses of MUC rooms (typically on a remote XMPP domain) that defines the list of rooms that is
      * permitted to federate with the local room.
      *
-     * A null value is to be interpreted as allowing all rooms to be permitted.
-     *
-     * An empty set of addresses is to be interpreted as disallowing all rooms to be permitted.
+     * Both a null value and an empty set permit no room: a room federates only with the rooms that are listed here
+     * (XEP-0289 leaves the policy to the joined room). Earlier versions of Openfire read a null value as permitting every room.
      *
      * @return A list of rooms allowed to join, possibly empty, possibly null
      */

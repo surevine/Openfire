@@ -222,6 +222,11 @@ public class FMUCHandler
     private static final int MAX_PEER_TEXT_LENGTH = 200;
 
     /**
+     * The value of a room's setting of who may send private messages that lets anyone send them.
+     */
+    private static final String ANYONE_MAY_SEND_PRIVATE_MESSAGES = "anyone";
+
+    /**
      * How far ahead of the local clock the time of a live subject change may be (R49).
      */
     static final Duration MAX_CLOCK_AHEAD = Duration.ofMinutes( 1 );
@@ -2422,18 +2427,18 @@ public class FMUCHandler
         if ( recipient == null ) {
             // R31: returned to the address it came from, from the address it was sent to, keeping its 'fmuc' element so
             // that the node can find its occupant.
-            final Message error = message.createCopy();
-            error.setType( Message.Type.error );
-            error.setError( PacketError.Condition.item_not_found );
-            error.setFrom( message.getTo() );
-            error.setTo( message.getFrom() );
-            final FMUCFederation federation = federationWith( node );
-            if ( federation != null ) {
-                sendVia( federation, error );
-            }
+            returnPrivateMessage( node, message, PacketError.Condition.item_not_found );
             return;
         }
         if ( recipient.getFmucNode() == null ) {
+            // R30: the room's own rule on who may send private messages applies before delivery to a local occupant. A
+            // remote occupant's announced role counts for nothing but voice and the subject (R39), so only a room that
+            // lets anyone send private messages delivers one from another node; any other refuses it as forbidden.
+            if ( !ANYONE_MAY_SEND_PRIVATE_MESSAGES.equals( room.getPrivateMessagePolicy() ) ) {
+                Log.debug( "(room: '{}'): Refusing a private message from '{}' by '{}': this room lets '{}' send private messages.", room.getJID(), node, sender.getUserAddress(), room.getPrivateMessagePolicy() );
+                returnPrivateMessage( node, message, PacketError.Condition.forbidden );
+                return;
+            }
             final Message stripped = FMUCStanzas.strip( message );
             stripped.setFrom( sender.getOccupantJID() );
             stripped.setTo( recipient.getOccupantJID() );
@@ -2453,6 +2458,27 @@ public class FMUCHandler
         toSend.setFrom( sender.getOccupantJID() );
         toSend.setTo( new JID( recipient.getFmucNode().getNode(), recipient.getFmucNode().getDomain(), recipient.getNickname() ) );
         sendVia( other, toSend );
+    }
+
+    /**
+     * Returns a private message that a node sent to the address it came from, from the address it was sent to, as an
+     * error with the given condition, keeping its 'fmuc' element so that the node can find its occupant (R30, R31).
+     *
+     * @param node the bare address of the node that sent the message.
+     * @param message the message as received.
+     * @param condition the condition of the error.
+     */
+    private void returnPrivateMessage( @Nonnull final JID node, @Nonnull final Message message, @Nonnull final PacketError.Condition condition )
+    {
+        final Message error = message.createCopy();
+        error.setType( Message.Type.error );
+        error.setError( condition );
+        error.setFrom( message.getTo() );
+        error.setTo( message.getFrom() );
+        final FMUCFederation federation = federationWith( node );
+        if ( federation != null ) {
+            sendVia( federation, error );
+        }
     }
 
     /**

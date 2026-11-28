@@ -16,11 +16,18 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.jivesoftware.Fixtures;
+import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.MUCOccupant;
+import org.jivesoftware.openfire.muc.Role;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import org.xmpp.packet.JID;
+import org.xmpp.packet.Message;
+import org.xmpp.packet.Packet;
+import org.xmpp.packet.PacketError;
 
 import java.util.List;
 
@@ -30,11 +37,14 @@ import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.WEST;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 
 /**
  * Verifies what another node may claim about its occupants (R44 as changed by decision 132): it may not announce a
  * user of a domain that this server hosts, so that it can neither speak for that user nor receive the private
- * messages sent to that user's nickname.
+ * messages sent to that user's nickname. A private message from another node's occupant is subject to this room's
+ * rule on who may send private messages (R30 as changed by decision 133).
  *
  * @author Matthew Vivian
  */
@@ -116,5 +126,57 @@ public class FederatedRoomPeerStandingTest
 
         // Assert
         assertTrue(h.sentTo(WEST).isEmpty(), "a private message to that nickname is not sent to the node: " + h.sentTo(WEST));
+    }
+
+    /**
+     * Federates a room whose setting of who may send private messages is given with WEST (Cy), and seats a local
+     * occupant, Ada; then Cy sends Ada a private message.
+     *
+     * @return the room, which records what it delivered.
+     */
+    private FMUCFakeRoom roomWhosePolicyIs(final String policy) {
+        final FMUCFakeRoom room = spy(new FMUCFakeRoom(FMUCTestHarness.ROOM, h.clock));
+        doReturn(policy).when(room).getPrivateMessagePolicy();
+        final FMUCHandler handler = new FMUCHandler(room, h.outbox, h.clock, h.settings::get, Runnable::run);
+        final JID ada = new JID("ada@" + Fixtures.XMPP_DOMAIN + "/laptop");
+        room.addLocalOccupant("Ada", ada, Role.participant, Affiliation.none, FMUCTestHarness.presence("<presence/>"));
+        room.permittedNodes.add(WEST);
+        final String cy = "cy@west.example/phone";
+        handler.process(FMUCTestHarness.presence(h.joinRequest(WEST, "Cy", cy)));
+        h.forget();
+        handler.process(FMUCTestHarness.message("<message type='chat' id='pm-1' from='" + WEST + "/Cy' to='" + FMUCTestHarness.ROOM + "/Ada'><body>A word</body>" + h.fmucElement(cy) + "</message>"));
+        return room;
+    }
+
+    @Test
+    public void testPrivateMessageFromAnotherNodeIsRefusedWhereNobodyMaySendThem() {
+        // Act
+        final FMUCFakeRoom room = roomWhosePolicyIs("none");
+
+        // Assert
+        final List<Packet> toWest = h.sentTo(WEST);
+        assertAll(
+            () -> assertTrue(room.privateDeliveries.isEmpty(), "a room that lets nobody send private messages delivers none from another node"),
+            () -> assertEquals(1, toWest.size(), "the message is returned to the sending node: " + toWest),
+            () -> assertEquals(PacketError.Condition.forbidden, toWest.get(0).getError().getCondition(), "it is returned as forbidden"),
+            () -> assertEquals(Message.Type.error, ((Message) toWest.get(0)).getType(), "it is returned as an error message"));
+    }
+
+    @Test
+    public void testPrivateMessageFromAnotherNodeIsRefusedWhereOnlyModeratorsMaySendThem() {
+        // Act
+        final FMUCFakeRoom room = roomWhosePolicyIs("moderators");
+
+        // Assert
+        assertTrue(room.privateDeliveries.isEmpty(), "the announced role of a remote occupant gives it no standing for private messages (R39), so only a room that lets anyone send them delivers one");
+    }
+
+    @Test
+    public void testPrivateMessageFromAnotherNodeIsDeliveredWhereAnyoneMaySendThem() {
+        // Act
+        final FMUCFakeRoom room = roomWhosePolicyIs("anyone");
+
+        // Assert
+        assertEquals(1, room.privateDeliveries.size(), "a room that lets anyone send private messages delivers one from another node");
     }
 }

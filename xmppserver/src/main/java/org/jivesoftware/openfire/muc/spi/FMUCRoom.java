@@ -97,6 +97,16 @@ interface FMUCRoom
      *
      * @return the occupants of the room.
      */
+    /**
+     * Returns who may send private messages in the room: "anyone", "participants", "moderators" or "none". A room that
+     * does not say lets anyone send them.
+     *
+     * @return the room's setting.
+     */
+    default String getPrivateMessagePolicy() {
+        return "anyone";
+    }
+
     Collection<MUCOccupant> getOccupants();
 
     /**

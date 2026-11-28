@@ -97,6 +97,11 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
     }
 
     @Override
+    public String getPrivateMessagePolicy() {
+        return room.canSendPrivateMessage();
+    }
+
+    @Override
     public Collection<MUCOccupant> getOccupants() {
         return room.getOccupants();
     }

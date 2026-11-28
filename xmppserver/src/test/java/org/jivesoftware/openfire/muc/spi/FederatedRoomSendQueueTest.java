@@ -142,6 +142,29 @@ public class FederatedRoomSendQueueTest
     }
 
     @Test
+    public void testOneFlushIsScheduledForManyStanzasAndANewOneOnceTheQueueWasSent() {
+        // Arrange
+        federateBothWays();
+
+        // Act
+        handler.stop();
+        final int tasksForTheEnd = executor.tasks.size();
+        final int stanzasQueued = outbox.sent.size();
+        executor.runAll();
+        final int sentByTheFirstFlush = outbox.sent.size();
+        room.outboundPeer = NORTH;
+        handler.applyConfigurationChanges();
+        final int tasksForTheNextStanza = executor.tasks.size();
+
+        // Assert
+        assertAll(
+            () -> assertEquals(0, stanzasQueued, "nothing is sent before the flush runs"),
+            () -> assertEquals(1, tasksForTheEnd, "the several leaves and end notices of the end must be sent by one scheduled flush, not one task each"),
+            () -> assertTrue(sentByTheFirstFlush >= 3, "the one flush must send everything that was queued: " + FMUCTestHarness.describe(outbox.sent)),
+            () -> assertEquals(1, tasksForTheNextStanza, "a stanza queued after the queue was sent must schedule a new flush"));
+    }
+
+    @Test
     public void testLeavesAndEndNoticesAreSentWhenTheRoomIsDestroyed() {
         // Arrange
         federateBothWays();

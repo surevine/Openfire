@@ -2332,20 +2332,23 @@ public class FMUCHandler
             Log.debug( "(room: '{}'): Dropping a message from '{}' by '{}', whose announced role '{}' has no voice in this moderated room.", room.getJID(), node, author.getUserAddress(), author.getRole() );
             return;
         }
-        // A room delivers a given message once (R28): a message that it already holds is dropped, also when it comes
-        // back in another way than it first arrived.
-        final String identity = parsed.originId();
-        if ( remembered( identity, message ) != null ) {
-            Log.trace( "(room: '{}'): Dropping a message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
-            return;
-        }
+        // The message as this room shows it: from its author's address here, whatever nickname the node put on it, so
+        // that the second key of R28 is built from the author's nickname as this room knows it and a node can collide
+        // only with its own occupants' messages.
         final Message stripped = withOccupantId( FMUCStanzas.strip( message ), author );
         stripped.setFrom( author.getOccupantJID() );
         stripped.setTo( room.getJID() );
+        // A room delivers a given message once (R28): a message that it already holds is dropped, also when it comes
+        // back in another way than it first arrived.
+        final String identity = parsed.originId();
+        if ( remembered( identity, stripped ) != null ) {
+            Log.trace( "(room: '{}'): Dropping a message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
+            return;
+        }
         // The identity is kept with the history and the conversation log as the room's own stanza-id. A message without
         // one is given none: a node never invents an identity for a message that it did not first accept.
         FMUCStanzas.setOwnStanzaId( stripped, room.getJID(), identity );
-        remember( identity, message, node, author.getUserAddress(), clock.instant() );
+        remember( identity, stripped, node, author.getUserAddress(), clock.instant() );
         final Message toPassOn = stripped.createCopy();
         room.deliverFederatedMessage( stripped, author );
         // Passed on to every other federated node with its author and identity unchanged (R22).

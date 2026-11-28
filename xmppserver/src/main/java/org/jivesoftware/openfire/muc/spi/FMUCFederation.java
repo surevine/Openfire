@@ -822,6 +822,23 @@ final class FMUCFederation implements Serializable
     }
 
     /**
+     * Records that the stanzas of a repeat could not all be sent again (R75): the federation is interrupted as by a
+     * failure without the layer (R56), so that a join repairs it, and the held stanzas are discarded. Without this, a
+     * stanza that was never sent again would be confirmed by the next answered probe.
+     *
+     * @param cause the reason.
+     * @param now the current time.
+     * @param s the settings.
+     * @return the Interrupted action, or nothing when the federation is not Federated.
+     */
+    List<Action> repeatFailed(String cause, Instant now, FMUCSettings s) {
+        if (phase != Phase.FEDERATED) {
+            return List.of();
+        }
+        return interrupt(cause, now, s);
+    }
+
+    /**
      * Discards the copies of the held stanzas that an answered probe confirms: those sent before the probe and not
      * since a failure (R73).
      *

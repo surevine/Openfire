@@ -881,6 +881,11 @@ final class FMUCStanzas
      * Rebuilds a stanza from the XML that a federation holds for sending again (R75): a message, presence or IQ, as
      * {@link Packet#toXML()} wrote it.
      *
+     * The text is parsed by SAXReaderUtil, whose readers refuse document type declarations and external entities
+     * (OF-2094). The calling thread waits for the parse, which takes no lock. Should the parser pool refuse the task
+     * because it is busy, the stanza cannot be rebuilt: the caller then re-establishes the federation by a join, as
+     * for any held stanza that cannot be sent again.
+     *
      * @param xml the stanza, as XML.
      * @return the stanza, or null when the text is not a message, presence or IQ that can be parsed.
      */
@@ -890,21 +895,26 @@ final class FMUCStanzas
             element = SAXReaderUtil.readRootElement(xml);
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
-            Log.debug("Interrupted while parsing a held FMUC stanza.", e);
+            Log.debug("Interrupted while parsing a held FMUC stanza: {}", xml, e);
             return null;
-        } catch (final ExecutionException e) {
+        } catch (final ExecutionException | RuntimeException e) {
             Log.debug("Could not parse a held FMUC stanza: {}", xml, e);
             return null;
         }
-        switch (element.getName()) {
-            case "message":
-                return new Message(element, true);
-            case "presence":
-                return new Presence(element, true);
-            case "iq":
-                return new IQ(element, true);
-            default:
-                return null;
+        try {
+            switch (element.getName()) {
+                case "message":
+                    return new Message(element, true);
+                case "presence":
+                    return new Presence(element, true);
+                case "iq":
+                    return new IQ(element, true);
+                default:
+                    return null;
+            }
+        } catch (final RuntimeException e) {
+            Log.debug("Could not rebuild a held FMUC stanza: {}", xml, e);
+            return null;
         }
     }
 

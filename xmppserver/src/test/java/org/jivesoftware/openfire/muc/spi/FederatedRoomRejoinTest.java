@@ -25,6 +25,7 @@ import org.xmpp.packet.PacketError;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.WEST;
@@ -95,6 +96,48 @@ public class FederatedRoomRejoinTest
             () -> assertTrue(h.room.removed.stream().anyMatch(removal -> "Cy".equals(removal.nickname()) && Integer.valueOf(333).equals(removal.statusCode())),
                 "the request's occupant is removed with status 333 once the link timeout has passed since the failure: " + h.room.removed),
             () -> assertNull(h.inbound(WEST), "the joined side forgets the federation"));
+    }
+
+    @Test
+    public void testNodeThatJoinsAgainJustBeforeTheLinkTimeoutHasTheJoinTimeoutToAnnounceItsOccupants() {
+        // Arrange
+        final MUCOccupant ada = h.localJoins("Ada");
+        final String cy = h.acceptJoinFrom(WEST, "Cy");
+        h.receive(h.peerPresence(WEST, "Dee", "dee@west.example/x", ""));
+        h.localSays(ada, "m1", "Hello");
+        h.returnUndelivered(h.messagesTo(WEST).get(0), PacketError.Condition.remote_server_not_found);
+        assertEquals(List.of("Cy", "Dee"), h.room.nicknamesThrough(WEST), "scenario: both occupants of the node must be listed when the link fails");
+        final Instant deadline = h.now().plus(h.settings.get().linkTimeout());
+        h.elapse(Duration.between(h.now(), deadline).minusSeconds(10));
+
+        // Act: the request arrives ten seconds before the link timeout, and the node's other presence fifteen seconds
+        // later, after an answer that took that long.
+        h.receive(h.joinRequest(WEST, "Cy", cy));
+        h.elapse(Duration.ofSeconds(15));
+        h.receive(h.peerPresence(WEST, "Dee", "dee@west.example/x", ""));
+        h.elapse(Duration.ofSeconds(5));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(h.room.removed.isEmpty(), "an occupant announced again within the join timeout of the request is not removed, though the link timeout since the failure has passed: " + h.room.removed),
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, h.inbound(WEST).getPhase(), "the federation is re-established"));
+    }
+
+    @Test
+    public void testNodeThatRetriesFasterThanTheJoinTimeoutIsStillLost() {
+        // Arrange
+        final String cy = westFailed();
+        final Instant end = h.now().plus(h.settings.get().linkTimeout()).plus(h.settings.get().joinTimeout()).plusSeconds(10);
+
+        // Act: requests every ten seconds, none of whose answers arrive.
+        while (h.now().isBefore(end)) {
+            h.receive(h.joinRequest(WEST, "Cy", cy));
+            h.elapse(Duration.ofSeconds(10));
+        }
+
+        // Assert
+        assertTrue(h.room.removed.stream().anyMatch(removal -> "Cy".equals(removal.nickname()) && Integer.valueOf(333).equals(removal.statusCode())),
+            "the grace of one join timeout is given once: a node that retries more often cannot keep its occupant listed: " + h.room.removed);
     }
 
     @Test

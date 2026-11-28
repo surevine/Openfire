@@ -51,4 +51,25 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             500
         );
     }
+
+    /**
+     * Returns the settings as the system properties of the server set them. Hold and repeat is not offered yet, so it
+     * is off, and the limit on held stanzas has its default.
+     *
+     * @return the settings in effect.
+     */
+    static FMUCSettings fromProperties() {
+        final FMUCSettings defaults = defaults();
+        return new FMUCSettings(
+            FMUCHandler.JOIN_TIMEOUT.getValue(),
+            FMUCHandler.RETRY_INITIAL.getValue(),
+            FMUCHandler.RETRY_MAX.getValue(),
+            FMUCHandler.CONFIRM_DELAY.getValue(),
+            FMUCHandler.PROBE_INTERVAL.getValue(),
+            FMUCHandler.PROBE_TIMEOUT.getValue(),
+            FMUCHandler.LINK_TIMEOUT.getValue(),
+            false,
+            defaults.maxUnconfirmed()
+        );
+    }
 }

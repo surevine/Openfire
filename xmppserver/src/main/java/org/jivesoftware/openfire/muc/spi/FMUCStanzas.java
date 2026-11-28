@@ -68,6 +68,12 @@ final class FMUCStanzas
     private static final String DELAY_NAMESPACE = "urn:xmpp:delay";
 
     /**
+     * Characters that end a line in some log viewers although they are not control characters.
+     */
+    private static final char LINE_SEPARATOR = (char) 0x2028;
+    private static final char PARAGRAPH_SEPARATOR = (char) 0x2029;
+
+    /**
      * The namespace of the element that marks a presence as a request to join a room (XEP-0045).
      */
     private static final String MUC_NAMESPACE = "http://jabber.org/protocol/muc";
@@ -277,7 +283,7 @@ final class FMUCStanzas
         final Element muc = presence.getElement().element(QName.get("x", "http://jabber.org/protocol/muc"));
         if (muc != null && !unavailable) {
             final boolean initial = "true".equals(fmuc.attributeValue("initial"));
-            final HistoryRequest history = muc.element("history") == null ? null : new HistoryRequest(muc);
+            final HistoryRequest history = muc.element("history") == null ? null : readHistoryRequest(muc);
             return new Parsed(Kind.JOIN_REQUEST, peer, author, from.getResource(), role, affiliation, stamp, null, initial, false, null, history, null, null, null);
         }
         if (unavailable && hasStatusCode(presence, "303")) {
@@ -321,6 +327,60 @@ final class FMUCStanzas
             return new Parsed(Kind.PRIVATE_MESSAGE, peer, author, from.getResource(), null, null, stamp, null, false, delayed, delayStamp, null, null, null, null);
         }
         return malformed(peer, "a message of type '" + message.getType() + "' is not one of the forms of the wire format");
+    }
+
+    /**
+     * Reads the 'history' element of a join request without logging an error for a value that cannot be read (R43,
+     * R72): a 'since' time that cannot be parsed, or that a date cannot hold, is left out, so that the request asks for
+     * all history, and this is logged at DEBUG. The other attributes are read as for a user's join, which ignores a
+     * value that is not a number.
+     */
+    private static HistoryRequest readHistoryRequest(@Nonnull final Element muc) {
+        final Element copy = muc.createCopy();
+        final Element history = copy.element("history");
+        final String since = history.attributeValue("since");
+        if (since != null) {
+            final Instant instant = readInstant(since);
+            String normalised = null;
+            if (instant != null) {
+                try {
+                    normalised = XMPPDateTimeFormat.format(Date.from(instant));
+                } catch (RuntimeException e) {
+                    normalised = null;
+                }
+            }
+            if (normalised == null) {
+                Log.debug("Ignoring the 'since' value of the history requested in an FMUC join request, as it is not a date and time that can be read: {}", printable(since, 100));
+                history.remove(history.attribute("since"));
+            } else {
+                history.addAttribute("since", normalised);
+            }
+        }
+        return new HistoryRequest(copy);
+    }
+
+    /**
+     * Returns text that another node supplied in a form that is safe to log and to keep: control characters (line
+     * breaks among them, which would let the text forge log lines) are replaced by spaces, and text longer than the
+     * given length is cut short.
+     *
+     * @param text the text, or null.
+     * @param maxLength the largest number of characters to keep.
+     * @return the safe text, or null when there was none.
+     */
+    static String printable(final String text, final int maxLength) {
+        if (text == null) {
+            return null;
+        }
+        final StringBuilder result = new StringBuilder(Math.min(text.length(), maxLength + 1));
+        for (int i = 0; i < text.length() && result.length() < maxLength; i++) {
+            final char c = text.charAt(i);
+            result.append(Character.isISOControl(c) || c == LINE_SEPARATOR || c == PARAGRAPH_SEPARATOR ? ' ' : c);
+        }
+        if (text.length() > maxLength) {
+            result.append("...");
+        }
+        return result.toString();
     }
 
     private static Parsed malformed(final JID peer, @Nonnull final String reason) {

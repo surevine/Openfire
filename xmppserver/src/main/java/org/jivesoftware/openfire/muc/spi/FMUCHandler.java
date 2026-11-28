@@ -437,6 +437,10 @@ public class FMUCHandler
             // Primary-replica mode is not offered: a room whose stored mode is primary-replica does not federate (R5).
             logPrimaryReplicaOnce();
             desiredConfig = null;
+        } else if ( room.getJID().equals( room.getOutboundPeer() ) ) {
+            // A room does not federate with itself (R2).
+            Log.debug( "(room: '{}'): The room is configured to join itself. It does not federate.", room.getJID() );
+            desiredConfig = null;
         } else if ( room.getOutboundPeer() != null ) {
             desiredConfig = new OutboundJoinConfiguration( room.getOutboundPeer(), room.getOutboundMode() );
         } else {
@@ -1355,12 +1359,37 @@ public class FMUCHandler
             throw new FMUCException( "FMUC functionality is not enabled." );
         }
 
-        if ( state.outboundJoinConfiguration != null && joiningPeer.equals(state.outboundJoinConfiguration.getPeer()) ) {
-            Log.info( "(room: '{}'): Rejecting join request of remote joining peer '{}': The local, joined node is set up to federate with the joining node (cannot have circular federation).", room.getJID(), joiningPeer );
-            throw new FMUCException( "The joined node is set up to federate with the joining node (cannot have circular federation)." );
+        final String refusal = refusalReason( joiningPeer );
+        if ( refusal != null ) {
+            Log.info( "(room: '{}'): Rejecting join request of remote joining peer '{}': {}", room.getJID(), joiningPeer, refusal );
+            throw new FMUCException( refusal );
         }
 
         Log.debug( "(room: '{}'): Accepting join request of remote joining peer '{}'.", room.getJID(), joiningPeer );
+    }
+
+    /**
+     * Decides whether a room may join the local room (R2, R3). A room may join only when its bare address is on the
+     * list of permitted rooms; an unset or empty list permits no room. A room never federates with itself, and does
+     * not accept a join from the room that it is itself configured to join.
+     *
+     * @param joiningPeer the bare address of the room that asks to join.
+     * @return the reason for refusing the room, or null when it may join.
+     */
+    @Nullable
+    private String refusalReason( @Nonnull final JID joiningPeer )
+    {
+        if ( joiningPeer.equals( room.getJID() ) ) {
+            return "A room does not federate with itself.";
+        }
+        if ( joiningPeer.equals( room.getOutboundPeer() ) ) {
+            return "This room is configured to join " + joiningPeer + ", so it does not accept a join from that room.";
+        }
+        final Set<JID> permitted = room.getPermittedNodes();
+        if ( permitted == null || !permitted.contains( joiningPeer ) ) {
+            return "This room does not permit " + joiningPeer + " to join it.";
+        }
+        return null;
     }
 
     /**
@@ -1372,7 +1401,8 @@ public class FMUCHandler
     private void rejectJoiningFMUCNode( @Nonnull final Presence joinRequest, @Nullable final String rejectionMessage )
     {
         Log.trace("(room: '{}'): Rejecting FMUC join request from '{}'.", room.getJID(), joinRequest.getFrom().asBareJID() );
-        final Presence rejection = FMUCStanzas.reject( this.room.getJID(), joinRequest.getFrom(), rejectionMessage );
+        // From the room's bare address to the joining room's bare address (R4).
+        final Presence rejection = FMUCStanzas.reject( this.room.getJID(), joinRequest.getFrom().asBareJID(), rejectionMessage );
         outbox.send( rejection );
     }
 

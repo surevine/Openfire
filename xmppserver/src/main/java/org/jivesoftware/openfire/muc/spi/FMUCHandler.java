@@ -1571,11 +1571,14 @@ public class FMUCHandler
             room.restampSubject( setAt );
             return;
         }
-        final Message stripped = FMUCStanzas.strip( subject );
-        stripped.getElement().elements( QName.get( "delay", "urn:xmpp:delay" ) ).forEach( stripped.getElement()::remove );
-        stripped.setFrom( peer );
-        stripped.setTo( room.getJID() );
-        room.applyFederatedSubject( stripped, setAt );
+        // Only the text is adopted: the room stores and shows this subject from its own bare address, which clients
+        // trust more than an occupant, so nothing else that the peer put on the stanza is carried over.
+        final Message adopted = new Message();
+        adopted.setType( Message.Type.groupchat );
+        adopted.setSubject( textOf( subject ) );
+        adopted.setFrom( peer );
+        adopted.setTo( room.getJID() );
+        room.applyFederatedSubject( adopted, setAt );
     }
 
     /**

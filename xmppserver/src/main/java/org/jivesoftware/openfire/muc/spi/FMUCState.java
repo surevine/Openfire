@@ -16,15 +16,19 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.xmpp.packet.JID;
+import org.xmpp.packet.Message;
+import org.xmpp.packet.Packet;
 import org.xmpp.packet.Presence;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.io.Serializable;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -68,6 +72,23 @@ final class FMUCState implements Serializable
          * The presences of the answer, by the real address of their author, in order of arrival.
          */
         final Map<JID, Presence> presences = new LinkedHashMap<>();
+
+        /**
+         * The history messages of the answer (messages with a delay), in order of arrival.
+         */
+        final List<Message> history = new ArrayList<>();
+
+        /**
+         * Live traffic that arrived during the join (messages without a delay, subject changes that do not complete
+         * the answer), held in order of arrival to be handled straight after the answer is applied (R76).
+         */
+        final List<Packet> held = new ArrayList<>();
+
+        /**
+         * Whether any stanza from the peer since the request carried a timestamp, which tells a peer of this profile
+         * from one that implements only the published XEP (R10).
+         */
+        boolean sawTimestamp;
 
         PendingAnswer(@Nonnull final JID requestAuthor, @Nonnull final String requestNickname) {
             this.requestAuthor = requestAuthor;

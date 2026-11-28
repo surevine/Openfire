@@ -221,6 +221,11 @@ public class FMUCHandler
     private static final int MAX_PEER_TEXT_LENGTH = 200;
 
     /**
+     * How far ahead of the local clock the time of a live subject change may be (R49).
+     */
+    static final Duration MAX_CLOCK_AHEAD = Duration.ofMinutes( 1 );
+
+    /**
      * The error conditions with which a stanza of any kind, a probe included, comes back when the server cannot deliver
      * it to the other server: a failure of the link (R55).
      */
@@ -1463,10 +1468,15 @@ public class FMUCHandler
      */
     private void applyJoinSubject( @Nonnull final JID peer, @Nonnull final Message subject )
     {
+        // R34: the joining node adopts the joined node's subject whatever the times say, keeping the time it came with:
+        // that of its delayed-delivery element, otherwise its timestamp, otherwise the time of receipt.
+        final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( subject, clock.instant() );
+        final Instant setAt = parsed.delayStamp() != null ? parsed.delayStamp() : parsed.stamp() != null ? parsed.stamp() : clock.instant();
         final Message stripped = FMUCStanzas.strip( subject );
+        stripped.getElement().elements( QName.get( "delay", "urn:xmpp:delay" ) ).forEach( stripped.getElement()::remove );
         stripped.setFrom( peer );
         stripped.setTo( room.getJID() );
-        room.applyFederatedSubject( stripped, clock.instant() );
+        room.applyFederatedSubject( stripped, setAt );
     }
 
     /**
@@ -1708,10 +1718,13 @@ public class FMUCHandler
         final Message current = room.getSubjectStanza();
         final Message subject = current == null ? FMUCStanzas.generateEmptySubject( room.getJID() ) : current;
         final Instant setAt = room.getSubjectTime();
-        final Message enriched = FMUCStanzas.enrich( subject, room.getJID(), setAt == null ? now : setAt, null );
+        // R34: from the room's bare address, with the time the subject was set as its delay and its timestamp.
+        final Instant subjectTime = setAt == null ? now : setAt;
+        final Message enriched = FMUCStanzas.enrich( subject, room.getJID(), subjectTime, null );
         enriched.setType( Message.Type.groupchat );
         enriched.setFrom( room.getJID() );
         enriched.setTo( peer );
+        FMUCStanzas.withDelay( enriched, subjectTime, room.getJID() );
         sendVia( inbound, enriched );
     }
 
@@ -2071,7 +2084,8 @@ public class FMUCHandler
      * as the room's subject, shown, passed on and announced to plugins when the room's own rule on who may change the
      * subject is satisfied by the role that the node announced for its author; otherwise it is dropped.
      *
-     * The subject is taken to have been set when it was received here.
+     * A change is applied only when it is later than the subject that the room holds (R33), and is stored with the
+     * time at which it was made.
      *
      * @param node the bare address of the node.
      * @param message the subject change.
@@ -2090,10 +2104,71 @@ public class FMUCHandler
             Log.debug( "(room: '{}'): Refusing a subject change from '{}' by '{}', whose announced role '{}' may not change the subject of this room.", room.getJID(), node, author.getUserAddress(), role );
             return;
         }
+        // R33 and R49: a change is ordered by the time it was made, as its node states it; one without a timestamp is
+        // given the time of receipt, and one dated more than a minute ahead of the local clock is refused.
+        final Instant now = clock.instant();
+        final Instant madeAt = parsed.stamp() == null ? now : parsed.stamp();
+        if ( madeAt.isAfter( now.plus( MAX_CLOCK_AHEAD ) ) ) {
+            Log.info( "(room: '{}'): Refusing a subject change from '{}' dated {}, which is more than {} ahead of this server's clock. The clocks of the two servers differ.", room.getJID(), node, madeAt, MAX_CLOCK_AHEAD );
+            return;
+        }
+        if ( !isLaterThanTheSubjectHeld( madeAt, message.getSubject() ) ) {
+            Log.trace( "(room: '{}'): Not applying a subject change from '{}' made at {}: the subject held is as late or later.", room.getJID(), node, madeAt );
+            return;
+        }
         final Message stripped = FMUCStanzas.strip( message );
         stripped.setFrom( author.getOccupantJID() );
         stripped.setTo( room.getJID() );
-        room.applyFederatedSubject( stripped, clock.instant() );
+        room.applyFederatedSubject( stripped, madeAt );
+    }
+
+    /**
+     * Decides whether a live subject change replaces the subject that the room holds (R33): when it was made later, or,
+     * for equal times, when its text is greater in code-point order. A subject received twice is therefore applied
+     * once, and two nodes whose occupants change the subject at the same moment end with the same subject.
+     *
+     * @param madeAt the time the change was made.
+     * @param text the text of the change.
+     * @return true when the change is to be applied.
+     */
+    private boolean isLaterThanTheSubjectHeld( @Nonnull final Instant madeAt, @Nullable final String text )
+    {
+        final Instant heldAt = room.getSubjectTime();
+        if ( heldAt == null ) {
+            return true;
+        }
+        final int byTime = madeAt.compareTo( heldAt );
+        if ( byTime != 0 ) {
+            return byTime > 0;
+        }
+        final Message held = room.getSubjectStanza();
+        final String heldText = held == null || held.getSubject() == null ? "" : held.getSubject();
+        return compareCodePoints( text == null ? "" : text, heldText ) > 0;
+    }
+
+    /**
+     * Compares two texts in code-point order (which differs from the order of {@link String#compareTo(String)} for
+     * characters outside the Basic Multilingual Plane).
+     *
+     * @param one a text.
+     * @param other another text.
+     * @return a negative number, zero or a positive number as the first text is smaller than, equal to or greater than
+     * the second.
+     */
+    static int compareCodePoints( @Nonnull final String one, @Nonnull final String other )
+    {
+        int i = 0;
+        int j = 0;
+        while ( i < one.length() && j < other.length() ) {
+            final int a = one.codePointAt( i );
+            final int b = other.codePointAt( j );
+            if ( a != b ) {
+                return Integer.compare( a, b );
+            }
+            i += Character.charCount( a );
+            j += Character.charCount( b );
+        }
+        return Integer.compare( one.length() - i, other.length() - j );
     }
 
     // ================================================================================================================

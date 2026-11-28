@@ -117,6 +117,17 @@ interface FMUCRoom
         return false;
     }
 
+    /**
+     * Returns the member of the room for whom a nickname is reserved.
+     *
+     * @param nickname the nickname, or null.
+     * @return the bare address of the member, or null when the nickname is reserved for none. A room that does not say
+     * has none reserved.
+     */
+    default JID getMemberForReservedNickname(String nickname) {
+        return null;
+    }
+
     Collection<MUCOccupant> getOccupants();
 
     /**

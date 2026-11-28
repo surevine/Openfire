@@ -46,7 +46,6 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import static org.jivesoftware.openfire.muc.spi.FMUCMode.MasterMaster;
 
@@ -348,17 +347,9 @@ public class MUCPersistenceManager {
                 room.setFmucOutboundNode( null );
                 room.setFmucOutboundMode( null );
             }
-            if ( rs.getString("fmucInboundNodes") != null ) {
-                final Set<JID> fmucInboundNodes = Stream.of(rs.getString("fmucInboundNodes").split("\n"))
-                                                        .map(String::trim)
-                                                        .map(JID::new)
-                                                        .collect(Collectors.toSet());
-                // A list, which is an 'allow only on list' configuration. Note that the list can be empty (effectively: disallow all).
-                room.setFmucInboundNodes(fmucInboundNodes);
-            } else {
-                // Null: this is an 'allow all' configuration.
-                room.setFmucInboundNodes(null);
-            }
+            // The rooms that may join this room, in the order in which they were entered. A null value and an empty list
+            // both permit no room.
+            room.setFmucInboundNodes(parseFmucInboundNodes(rs.getString("fmucInboundNodes")));
 
             room.setPersistent(true);
             DbConnectionManager.fastcloseStmt(rs, pstmt);
@@ -896,17 +887,9 @@ public class MUCPersistenceManager {
                         room.setFmucOutboundNode( null );
                         room.setFmucOutboundMode( null );
                     }
-                    if ( resultSet.getString("fmucInboundNodes") != null ) {
-                        final Set<JID> fmucInboundNodes = Stream.of(resultSet.getString("fmucInboundNodes").split("\n"))
-                            .map(String::trim)
-                            .map(JID::new)
-                            .collect(Collectors.toSet());
-                        // A list, which is an 'allow only on list' configuration. Note that the list can be empty (effectively: disallow all).
-                        room.setFmucInboundNodes(fmucInboundNodes);
-                    } else {
-                        // Null: this is an 'allow all' configuration.
-                        room.setFmucInboundNodes(null);
-                    }
+                    // The rooms that may join this room, in the order in which they were entered. A null value and an
+                    // empty list both permit no room.
+                    room.setFmucInboundNodes(parseFmucInboundNodes(resultSet.getString("fmucInboundNodes")));
 
                     room.setPersistent(true);
                     rooms.put(room.getID(), room);
@@ -1712,6 +1695,43 @@ public class MUCPersistenceManager {
         finally {
             DbConnectionManager.closeConnection(resultSet, statement, connection);
         }
+    }
+
+    /**
+     * Reads the stored list of the rooms that may join a federated room (XEP-0289): one bare room address on each line.
+     *
+     * The addresses are returned in the order in which they were stored, which is the order in which an administrator
+     * entered them. Blank lines are skipped, and so is a line that is not a bare room address (it is logged), so that
+     * one bad line does not stop the room from loading. An empty list permits no room, as does a missing one.
+     *
+     * @param stored the value of the column, or null when it has none.
+     * @return the addresses, in stored order, or null when the column has no value.
+     */
+    @VisibleForTesting
+    @Nullable
+    static Set<JID> parseFmucInboundNodes(@Nullable final String stored)
+    {
+        if (stored == null) {
+            return null;
+        }
+        final Set<JID> result = new LinkedHashSet<>();
+        for (final String line : stored.split("\\R")) {
+            final String value = line.trim();
+            if (value.isEmpty()) {
+                continue;
+            }
+            try {
+                final JID address = new JID(value);
+                if (address.getNode() == null || address.getNode().isEmpty() || address.getResource() != null) {
+                    Log.warn("Ignoring a stored room that may join a federated room, which is not a bare room address: {}", value);
+                    continue;
+                }
+                result.add(address);
+            } catch (final IllegalArgumentException e) {
+                Log.warn("Ignoring a stored room that may join a federated room, which is not a valid address: {}", value);
+            }
+        }
+        return result;
     }
 
     /**

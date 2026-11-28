@@ -43,9 +43,11 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
@@ -292,6 +294,13 @@ public class FMUCHandler
      * Whether it has been logged that the room does not federate because its stored outbound mode is primary-replica.
      */
     private boolean primaryReplicaLogged;
+
+    /**
+     * When an end notice was last sent to each room in answer to a stanza or a ping from a room with which this room
+     * is not federated (R48, R60). Only permitted rooms and the outbound peer are answered, so this holds few entries.
+     * Node-local and not part of the federation state: losing it costs at most one more notice.
+     */
+    private final Map<JID, Instant> lastStrayEndNotice = new HashMap<>();
 
     public FMUCHandler(@Nonnull MUCRoom chatroom) {
         this.room = new MUCRoomFMUCAdapter(chatroom);
@@ -585,7 +594,7 @@ public class FMUCHandler
         final JID outboundPeer = room.getOutboundPeer() == null ? null : room.getOutboundPeer().asBareJID();
         if ( isPermitted( peer ) || peer.equals( outboundPeer ) ) {
             Log.debug( "(room: '{}'): Received a ping from '{}', with which this room is not federated. Sending it an end notice.", room.getJID(), peer );
-            send( FMUCStanzas.endNotice( room.getJID(), peer, !peer.equals( outboundPeer ) ) );
+            sendStrayEndNotice( peer, !peer.equals( outboundPeer ) );
         }
     }
 
@@ -617,6 +626,28 @@ public class FMUCHandler
             return FMUCStanzas.endNotice( missingRoom, parsed.peer(), true );
         }
         return null;
+    }
+
+    /**
+     * Sends an end notice to a room with which this room is not federated, in answer to a stanza or a ping from it
+     * (R48, R60), at most once in each initial retry interval for each room. A room that has been told needs that long
+     * before it joins again, so further notices in that time would tell it nothing; an answer of many stanzas that
+     * arrives after the federation was given up is answered once, not once a stanza.
+     *
+     * @param peer the bare address of the room.
+     * @param fromJoinedNode true when the notice is from the side that is joined (it then carries 'left' as well).
+     */
+    private void sendStrayEndNotice( @Nonnull final JID peer, final boolean fromJoinedNode )
+    {
+        final Instant now = clock.instant();
+        final Duration interval = settings.get().retryInitial();
+        lastStrayEndNotice.values().removeIf( sent -> !now.isBefore( sent.plus( interval ) ) );
+        if ( lastStrayEndNotice.containsKey( peer ) ) {
+            Log.trace( "(room: '{}'): Not sending '{}' another end notice so soon after the last.", room.getJID(), peer );
+            return;
+        }
+        lastStrayEndNotice.put( peer, now );
+        send( FMUCStanzas.endNotice( room.getJID(), peer, fromJoinedNode ) );
     }
 
     /**
@@ -1552,7 +1583,7 @@ public class FMUCHandler
             final JID outboundPeer = room.getOutboundPeer() == null ? null : room.getOutboundPeer().asBareJID();
             if ( isPermitted( peer ) || peer.equals( outboundPeer ) ) {
                 Log.debug( "(room: '{}'): Answering a stanza from '{}', with which this room is not federated, with an end notice: {}", room.getJID(), peer, stanza.toXML() );
-                send( FMUCStanzas.endNotice( room.getJID(), peer, !peer.equals( outboundPeer ) ) );
+                sendStrayEndNotice( peer, !peer.equals( outboundPeer ) );
                 return;
             }
         }

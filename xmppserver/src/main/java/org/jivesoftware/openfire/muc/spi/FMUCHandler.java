@@ -1083,7 +1083,7 @@ public class FMUCHandler
 
     private static boolean isRequestOccupant( @Nonnull final MUCOccupant occupant, @Nonnull final FMUCState.PendingAnswer pending )
     {
-        return pending.requestAuthor.equals( occupant.getUserAddress() ) && pending.requestNickname.equals( occupant.getNickname() );
+        return pending.requestAuthor.equals( occupant.getUserAddress() ) && sameNickname( pending.requestNickname, occupant.getNickname() );
     }
 
     /**
@@ -1348,7 +1348,7 @@ public class FMUCHandler
         }
         final boolean knownByFullAddress = occupantThrough( node, author ) != null;
         final boolean nicknameHeldByAnother = occupantsThrough( node ).stream()
-            .anyMatch( occupant -> parsed.nickname().equals( occupant.getNickname() ) && !author.asBareJID().equals( occupant.getUserAddress().asBareJID() ) );
+            .anyMatch( occupant -> sameNickname( parsed.nickname(), occupant.getNickname() ) && !author.asBareJID().equals( occupant.getUserAddress().asBareJID() ) );
         if ( knownByFullAddress || nicknameHeldByAnother ) {
             reset( inbound, request, parsed );
             return;
@@ -1382,7 +1382,7 @@ public class FMUCHandler
         inbound.confirmed( author );
         for ( final MUCOccupant stale : occupantsThrough( node ) ) {
             // The node now gives this nickname to another user: the occupant that held it is gone.
-            if ( parsed.nickname().equals( stale.getNickname() ) && !author.asBareJID().equals( stale.getUserAddress().asBareJID() ) && inbound.isAwaitingConfirmation( stale.getUserAddress() ) ) {
+            if ( sameNickname( parsed.nickname(), stale.getNickname() ) && !author.asBareJID().equals( stale.getUserAddress().asBareJID() ) && inbound.isAwaitingConfirmation( stale.getUserAddress() ) ) {
                 inbound.confirmed( stale.getUserAddress() );
                 room.removeRemoteOccupant( stale, null );
             }
@@ -1466,7 +1466,7 @@ public class FMUCHandler
     {
         final MUCOccupant known = occupantThrough( node, parsed.author() );
         if ( known != null ) {
-            if ( Objects.equals( known.getNickname(), parsed.nickname() ) ) {
+            if ( sameNickname( known.getNickname(), parsed.nickname() ) ) {
                 applyUpdate( known, presence, parsed );
             } else {
                 Log.debug( "(room: '{}'): Ignoring a presence of '{}' from '{}' under a new nickname: renames are not applied yet.", room.getJID(), parsed.author(), node );
@@ -1496,7 +1496,7 @@ public class FMUCHandler
                 Log.debug( "(room: '{}'): Dropping the announcement by '{}' of '{}', who is already in the room.", room.getJID(), node, author );
                 return;
             }
-            if ( parsed.nickname().equals( occupant.getNickname() ) && occupant.getUserAddress() != null && !author.asBareJID().equals( occupant.getUserAddress().asBareJID() ) ) {
+            if ( sameNickname( parsed.nickname(), occupant.getNickname() ) && occupant.getUserAddress() != null && !author.asBareJID().equals( occupant.getUserAddress().asBareJID() ) ) {
                 Log.debug( "(room: '{}'): Dropping the announcement by '{}' of '{}' under the nickname '{}', which another user holds.", room.getJID(), node, author, parsed.nickname() );
                 return;
             }
@@ -1840,6 +1840,19 @@ public class FMUCHandler
     private boolean isEnabled()
     {
         return room.isFederationEnabled() && FMUC_ENABLED.getValue();
+    }
+
+    /**
+     * Compares two nicknames as the room does: without regard to case (XEP-0045, and MUCRoom when it checks whether a
+     * nickname is in use).
+     *
+     * @param one a nickname, or null.
+     * @param other another nickname, or null.
+     * @return true when both are given and equal, ignoring case.
+     */
+    private static boolean sameNickname( @Nullable final String one, @Nullable final String other )
+    {
+        return one != null && one.equalsIgnoreCase( other );
     }
 
     /**

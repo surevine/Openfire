@@ -37,13 +37,10 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.EAST;
-import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.FMUC_NS;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.NORTH;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.ROOM;
-import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.START;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.WEST;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.describe;
-import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.fmucAttribute;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;

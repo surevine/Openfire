@@ -5,19 +5,19 @@ model_version: claude-fable-5-2
 purpose: implementation_plan
 status: draft
 human_reviewer: matthewvivian
-implementation_tracking: not_started
+implementation_tracking: in_review
 tags: [muc, fmuc, xep-0289, federation, resynchronisation]
 jira_ticket: OF-2922
 session_status:
-  session_1_restructure: not-started
-  session_2_presence_subject_events: not-started
-  session_3_federation_lifecycle: not-started
-  session_4_failure_detection_and_interruption: not-started
-  session_5_messages_history_resynchronisation: not-started
-  session_6_validation_standing_private_messages: not-started
-  session_7_nickname_collisions: not-started
-  session_8_admin_console_and_logging: not-started
-  session_9_hold_and_repeat: not-started
+  session_1_restructure: completed (2026-11-27)
+  session_2_presence_subject_events: completed (2026-11-28)
+  session_3_federation_lifecycle: completed (2026-11-28)
+  session_4_failure_detection_and_interruption: completed (2026-11-28)
+  session_5_messages_history_resynchronisation: completed (2026-11-28)
+  session_6_validation_standing_private_messages: completed (2026-11-28)
+  session_7_nickname_collisions: completed (2026-11-28)
+  session_8_admin_console_and_logging: completed (2026-11-28)
+  session_9_hold_and_repeat: completed (2026-11-28)
 ---
 
 # Federated MUC (XEP-0289): what Openfire's implementation must do

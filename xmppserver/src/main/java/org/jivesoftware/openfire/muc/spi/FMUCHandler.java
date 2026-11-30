@@ -615,6 +615,47 @@ public class FMUCHandler
     }
 
     /**
+     * Acts on a server-to-server session that closed (R58): every federation of the room that is Federated with a room
+     * on the given domain, and for which no probe awaits its answer, probes the link at once. A peer whose server
+     * stopped or crashed is then found out without waiting for the probe interval; a session that Openfire closed for
+     * being idle is opened again by the probe, which is answered (R67). Nothing is done for a federation in any other
+     * phase, or for a domain on which no peer room is. To be invoked while holding the lock of the room.
+     *
+     * @param domain a domain that the session that closed served, compared with the domain of each peer room's address
+     *               (for example a conference service of the other server).
+     * @return true when a probe was sent, so that the room needs to be synchronised with the cluster.
+     */
+    synchronized boolean serverSessionClosed(@Nonnull final String domain) {
+        if ( !isEnabled() ) {
+            return false;
+        }
+        final List<FMUCFederation> federations = new ArrayList<>( state.getInbound() );
+        final FMUCFederation outbound = state.getOutbound();
+        if ( outbound != null ) {
+            federations.add( 0, outbound );
+        }
+        boolean changed = false;
+        final Instant now = clock.instant();
+        for ( final FMUCFederation federation : federations ) {
+            if ( !domain.equalsIgnoreCase( federation.getPeer().getDomain() ) ) {
+                continue;
+            }
+            final List<FMUCFederation.Action> actions = federation.serverSessionClosed( now );
+            if ( !actions.isEmpty() ) {
+                Log.debug( "(room: '{}'): A server-to-server session for '{}' closed. Probing the link to '{}'.", room.getJID(), domain, federation.getPeer() );
+                changed = true;
+            }
+            for ( final FMUCFederation.Action action : actions ) {
+                actOnLinkAction( federation, action );
+            }
+        }
+        if ( changed ) {
+            updateTicker();
+        }
+        return changed;
+    }
+
+    /**
      * Sends again the stanzas that a federation held while its link was Unconfirmed (R75), in the order given.
      *
      * @param federation the federation that returned the actions.

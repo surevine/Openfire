@@ -19,6 +19,7 @@ import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.HistoryRequest;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.Role;
+import org.mockito.invocation.InvocationOnMock;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
@@ -35,10 +36,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.withSettings;
 
 /**
  * A room for unit tests of {@link FMUCHandler}: it holds settings, occupants, a subject and history that a test sets,
@@ -235,31 +235,68 @@ final class FMUCFakeRoom implements FMUCRoom
         entries.forEach(entry -> entry.sentDirectly.clear());
     }
 
+    /**
+     * Adds an occupant: a mock of {@link MUCOccupant} that answers from its entry.
+     *
+     * The mock has one answer for all its methods instead of a stubbing for each, and records none of its invocations:
+     * a test of the limits of R79 makes a thousand occupants, and for each one it admits the handler looks at every
+     * occupant already in the room. Stubbing each mock, and recording every call to it, made such a test take seconds
+     * and hundreds of megabytes on a machine with a small default heap. Methods without an answer here return what an
+     * unstubbed mock returns.
+     */
     private Entry add(JID node, JID user, String nickname, Role role, Affiliation affiliation, Presence presence) {
-        final MUCOccupant occupant = mock(MUCOccupant.class);
+        final Entry[] self = new Entry[1];
+        final MUCOccupant occupant = mock(MUCOccupant.class, withSettings().stubOnly().defaultAnswer(invocation -> answer(self[0], invocation)));
         final Entry entry = new Entry(occupant, node, user, nickname, role, affiliation, inRoom(presence, nickname));
-        lenient().when(occupant.getNickname()).thenAnswer(invocation -> entry.nickname);
-        lenient().when(occupant.getUserAddress()).thenAnswer(invocation -> entry.user);
-        lenient().when(occupant.getOccupantJID()).thenAnswer(invocation -> new JID(jid.getNode(), jid.getDomain(), entry.nickname));
-        lenient().when(occupant.getRole()).thenAnswer(invocation -> entry.role);
-        lenient().when(occupant.getAffiliation()).thenAnswer(invocation -> entry.affiliation);
-        lenient().when(occupant.getPresence()).thenAnswer(invocation -> entry.presence.createCopy());
-        lenient().when(occupant.getFmucNode()).thenAnswer(invocation -> entry.node);
-        lenient().when(occupant.isRemoteFmuc()).thenAnswer(invocation -> entry.node != null);
-        lenient().when(occupant.getReportedFmucAddress()).thenAnswer(invocation -> entry.node != null ? entry.user : null);
-        lenient().when(occupant.getOccupantId()).thenAnswer(invocation -> "occupant-id-of-" + entry.user);
-        lenient().when(occupant.toString()).thenAnswer(invocation -> "occupant " + entry.nickname + " (" + entry.user + ")");
-        lenient().doAnswer(invocation -> {
-            entry.sentDirectly.add(((Packet) invocation.getArgument(0)).createCopy());
-            return null;
-        }).when(occupant).send(any(Packet.class));
-        doAnswer(invocation -> {
-            entry.presence = inRoom(invocation.getArgument(0), entry.nickname);
-            return null;
-        }).when(occupant).setPresence(any(Presence.class));
+        self[0] = entry;
         entries.add(entry);
         byOccupant.put(occupant, entry);
         return entry;
+    }
+
+    /**
+     * What the mock of an occupant answers to a call, from the occupant's entry.
+     */
+    private Object answer(Entry entry, InvocationOnMock invocation) throws Throwable {
+        switch (invocation.getMethod().getName()) {
+            case "getNickname":
+                return entry.nickname;
+            case "getUserAddress":
+                return entry.user;
+            case "getOccupantJID":
+                return new JID(jid.getNode(), jid.getDomain(), entry.nickname);
+            case "getRole":
+                return entry.role;
+            case "getAffiliation":
+                return entry.affiliation;
+            case "getPresence":
+                return entry.presence.createCopy();
+            case "getFmucNode":
+                return entry.node;
+            case "isRemoteFmuc":
+                return entry.node != null;
+            case "getReportedFmucAddress":
+                return entry.node != null ? entry.user : null;
+            case "getOccupantId":
+                return "occupant-id-of-" + entry.user;
+            case "toString":
+                return "occupant " + entry.nickname + " (" + entry.user + ")";
+            case "send":
+                if (invocation.getArguments().length == 1 && invocation.getArgument(0) instanceof Packet) {
+                    entry.sentDirectly.add(((Packet) invocation.getArgument(0)).createCopy());
+                    return null;
+                }
+                break;
+            case "setPresence":
+                if (invocation.getArguments().length == 1 && invocation.getArgument(0) instanceof Presence) {
+                    entry.presence = inRoom(invocation.getArgument(0), entry.nickname);
+                    return null;
+                }
+                break;
+            default:
+                break;
+        }
+        return RETURNS_DEFAULTS.answer(invocation);
     }
 
     private Presence inRoom(Presence presence, String nickname) {

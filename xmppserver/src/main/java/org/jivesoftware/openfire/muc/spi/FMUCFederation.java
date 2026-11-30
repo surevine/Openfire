@@ -973,13 +973,7 @@ final class FMUCFederation implements Serializable
                     actions.addAll(failure("a probe was not answered within the probe timeout", now, s));
                 }
             } else if (isProbeDue(now, s)) {
-                pendingProbeId = FMUCStanzas.PROBE_ID_PREFIX + UUID.randomUUID();
-                pendingProbeSentAt = now;
-                pendingProbeCovers = nextSequence - 1;
-                pendingProbeFailures = failureCount;
-                // The probe covers everything sent before it.
-                firstUncoveredSentAt = null;
-                actions.add(new SendProbe(pendingProbeId));
+                actions.add(probe(now));
             }
         }
         if (phase == Phase.JOINING && joinDeadline != null && !now.isBefore(joinDeadline)) {
@@ -1004,6 +998,39 @@ final class FMUCFederation implements Serializable
             actions.add(new Lost(cause));
         }
         return actions;
+    }
+
+    /**
+     * Records that a server-to-server session with the peer's server closed (R58). A Federated federation for which no
+     * probe awaits its answer probes the link at once, so that a peer whose server stopped or crashed is found out
+     * without waiting for the probe interval. The probe awaits its answer as any other: unanswered within the probe
+     * timeout it is a failure (R55), answered it confirms the link (R54). In any other phase nothing is done, and
+     * neither while the link is Unconfirmed, as it is then probed on its own schedule (R74).
+     *
+     * @param now the current time.
+     * @return the actions to carry out: a SendProbe, or nothing.
+     */
+    List<Action> serverSessionClosed(Instant now) {
+        if (phase != Phase.FEDERATED || link == Link.UNCONFIRMED || pendingProbeId != null) {
+            return List.of();
+        }
+        return List.of(probe(now));
+    }
+
+    /**
+     * Records that a probe is sent now, covering everything sent before it, and returns the action that sends it.
+     *
+     * @param now the current time.
+     * @return the SendProbe action.
+     */
+    private SendProbe probe(Instant now) {
+        pendingProbeId = FMUCStanzas.PROBE_ID_PREFIX + UUID.randomUUID();
+        pendingProbeSentAt = now;
+        pendingProbeCovers = nextSequence - 1;
+        pendingProbeFailures = failureCount;
+        // The probe covers everything sent before it.
+        firstUncoveredSentAt = null;
+        return new SendProbe(pendingProbeId);
     }
 
     /**

@@ -46,7 +46,7 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             Duration.ofSeconds(5),
             Duration.ofMinutes(5),
             Duration.ofSeconds(30),
-            Duration.ofMinutes(2),
+            Duration.ofSeconds(10),
             false,
             500
         );

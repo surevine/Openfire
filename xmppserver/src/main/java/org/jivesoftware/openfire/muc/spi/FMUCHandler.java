@@ -170,7 +170,7 @@ public class FMUCHandler
     static final SystemProperty<Duration> LINK_TIMEOUT = SystemProperty.Builder.ofType(Duration.class)
         .setKey("xmpp.muc.room.fmuc.link.timeout")
         .setDynamic(true)
-        .setDefaultValue(Duration.ofMinutes(2))
+        .setDefaultValue(Duration.ofSeconds(10))
         .setChronoUnit(ChronoUnit.SECONDS)
         .build();
 

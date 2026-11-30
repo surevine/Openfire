@@ -1073,9 +1073,10 @@ final class FMUCFederation implements Serializable
 
     /**
      * Records that the peer joined again with the first-join marker, or was read as joining again (R15, R16): the
-     * occupants known through it now await confirmation. The deadline for confirming them counts from the failure
-     * that interrupted the federation (but leaves the peer at least the join timeout from this request to announce
-     * them again) or, when there was none, from this request; a further request does not move it.
+     * occupants known through it now await confirmation. The deadline for confirming them is the link timeout counted
+     * from the failure that interrupted the federation or, when there was none, from this request; in either case it
+     * leaves the peer at least the join timeout from this request to announce them again. A further request does not
+     * move it.
      *
      * @param occupants the real addresses of the occupants known through the peer.
      * @param now the current time.
@@ -1085,7 +1086,8 @@ final class FMUCFederation implements Serializable
         awaitingConfirmation.clear();
         awaitingConfirmation.addAll(occupants);
         if (confirmationDeadline == null) {
-            confirmationDeadline = linkDeadline != null ? later(linkDeadline, now.plus(s.joinTimeout())) : now.plus(s.linkTimeout());
+            final Instant counted = linkDeadline != null ? linkDeadline : now.plus(s.linkTimeout());
+            confirmationDeadline = later(counted, now.plus(s.joinTimeout()));
         }
     }
 

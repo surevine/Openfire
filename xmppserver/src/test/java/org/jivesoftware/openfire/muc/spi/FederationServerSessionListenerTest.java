@@ -15,6 +15,8 @@
  */
 package org.jivesoftware.openfire.muc.spi;
 
+import org.jivesoftware.openfire.Connection;
+import org.jivesoftware.openfire.ConnectionCloseListener;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.session.DomainPair;
 import org.jivesoftware.openfire.session.LocalIncomingServerSession;
@@ -30,8 +32,11 @@ import org.xmpp.packet.JID;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Executor;
 import java.util.concurrent.locks.Lock;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -42,9 +47,13 @@ import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.WEST;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.describe;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -64,6 +73,7 @@ public class FederationServerSessionListenerTest
     private final List<MUCRoom> synced = new ArrayList<>();
     private final List<String> looked = new ArrayList<>();
     private Collection<JID> roomsWithDeadlines;
+    private Executor executor;
     private FederationServerSessionListener listener;
 
     @BeforeAll
@@ -84,6 +94,7 @@ public class FederationServerSessionListenerTest
         doReturn(h.handler).when(room).getFmucHandler();
         lock = mock(Lock.class);
         roomsWithDeadlines = Set.of(ROOM);
+        executor = Runnable::run;
         listener = newListener(name -> ROOM.getNode().equals(name) ? room : null);
     }
 
@@ -96,7 +107,7 @@ public class FederationServerSessionListenerTest
         return new FederationServerSessionListener(ROOM.getDomain(), () -> roomsWithDeadlines, name -> lock, name -> {
             looked.add(name);
             return roomInMemory.apply(name);
-        }, synced::add);
+        }, synced::add, task -> executor.execute(task));
     }
 
     private void settle(JID node) {
@@ -219,7 +230,7 @@ public class FederationServerSessionListenerTest
         final Supplier<Collection<JID>> rooms = mock(Supplier.class);
         @SuppressWarnings("unchecked")
         final Function<String, Lock> locks = mock(Function.class);
-        listener = new FederationServerSessionListener(ROOM.getDomain(), rooms, locks, name -> room, synced::add);
+        listener = new FederationServerSessionListener(ROOM.getDomain(), rooms, locks, name -> room, synced::add, Runnable::run);
         final LocalIncomingServerSession session = incomingValidatedFor(NORTH.getDomain());
 
         // Act
@@ -231,5 +242,196 @@ public class FederationServerSessionListenerTest
         verify(rooms, never().description("with FMUC off no room is looked at")).get();
         verify(locks, never().description("with FMUC off no lock is taken")).apply(anyString());
         verify(session, never().description("with FMUC off the session is not even read")).getValidatedDomains();
+    }
+
+    // --- Close listeners registered on the connection of a created session -------------------------------------------
+
+    /**
+     * A connection that records the close listeners registered on it, keyed by listener as Openfire's connections key
+     * them, and runs them when it is closed. A listener registered once the connection is closed is run at once, as
+     * Openfire's connections do.
+     */
+    private static final class FakeConnection
+    {
+        final Connection connection = mock(Connection.class);
+        final Map<ConnectionCloseListener, Object> listeners = new LinkedHashMap<>();
+        boolean closed;
+
+        FakeConnection() {
+            doAnswer(invocation -> {
+                final ConnectionCloseListener listener = invocation.getArgument(0);
+                if (closed) {
+                    listener.onConnectionClosing(invocation.getArgument(1)).join();
+                } else {
+                    listeners.put(listener, invocation.getArgument(1));
+                }
+                return null;
+            }).when(connection).registerCloseListener(any(ConnectionCloseListener.class), any());
+        }
+
+        void close() {
+            closed = true;
+            for (final Map.Entry<ConnectionCloseListener, Object> entry : listeners.entrySet()) {
+                entry.getKey().onConnectionClosing(entry.getValue()).join();
+            }
+            listeners.clear();
+        }
+    }
+
+    private static LocalOutgoingServerSession outgoingOn(FakeConnection connection, String... remoteDomains) {
+        final LocalOutgoingServerSession session = outgoingTo(remoteDomains);
+        doReturn(connection.connection).when(session).getConnection();
+        return session;
+    }
+
+    private static LocalIncomingServerSession incomingOn(FakeConnection connection, String... domains) {
+        final LocalIncomingServerSession session = incomingValidatedFor(domains);
+        doReturn(connection.connection).when(session).getConnection();
+        return session;
+    }
+
+    @Test
+    @Tag("fmuc-R58")
+    public void testCreatedOutgoingSessionWhoseConnectionClosesProbesThePeer() {
+        // Arrange
+        h.federateWithNorth();
+        settle(NORTH);
+        final FakeConnection connection = new FakeConnection();
+        listener.sessionCreated(outgoingOn(connection, NORTH.getDomain()));
+        assertTrue(h.sent().isEmpty(), "scenario: a created session alone sends nothing: " + describe(h.sent()));
+
+        // Act
+        connection.close();
+
+        // Assert
+        assertAll(
+            () -> assertEquals(1, h.probesTo(NORTH).size(), "when the connection of an outgoing session to the peer room's domain closes, the room's handler probes the peer: " + describe(h.sent())),
+            () -> assertEquals(List.of(room), synced, "the room is synchronised with the cluster after its handler changed"));
+    }
+
+    @Test
+    @Tag("fmuc-R58")
+    public void testCreatedIncomingDialbackSessionWhoseConnectionClosesProbesThePeer() {
+        // Arrange
+        h.localJoins("Ada");
+        h.acceptJoinFrom(WEST, "Cy");
+        settle(WEST);
+        final FakeConnection connection = new FakeConnection();
+        final LocalIncomingServerSession session = incomingOn(connection, WEST.getDomain());
+        listener.sessionCreated(session);
+        listener.sessionCreated(session);
+
+        // Act
+        connection.close();
+
+        // Assert
+        assertEquals(1, h.probesTo(WEST).size(), "when the connection of an incoming session validated for the peer room's domain closes, the room's handler probes the peer, once: " + describe(h.sent()));
+        verify(connection.connection, times(1).description("a second announcement of the same session registers no second close listener")).registerCloseListener(any(ConnectionCloseListener.class), any());
+    }
+
+    @Test
+    @Tag("fmuc-R58")
+    public void testSecondAnnouncementOfTheSameOutgoingSessionRegistersNoSecondListener() {
+        // Arrange: the outgoing session is announced again when it is reused for a domain pair it already serves.
+        h.federateWithNorth();
+        settle(NORTH);
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingOn(connection, NORTH.getDomain());
+
+        // Act
+        listener.sessionCreated(session);
+        listener.sessionCreated(session);
+        connection.close();
+
+        // Assert
+        verify(connection.connection, times(1).description("the close listener is registered on a connection once")).registerCloseListener(any(ConnectionCloseListener.class), any());
+        assertEquals(1, h.probesTo(NORTH).size(), "the closed connection is acted on once: " + describe(h.sent()));
+    }
+
+    @Test
+    @Tag("fmuc-R58")
+    public void testSessionCreatedWhileFmucIsOffIsSeenOnceFmucIsOn() {
+        // Arrange
+        h.federateWithNorth();
+        settle(NORTH);
+        final FakeConnection connection = new FakeConnection();
+        FMUCTestHarness.setFmucEnabledForServer(false);
+        listener.sessionCreated(outgoingOn(connection, NORTH.getDomain()));
+        FMUCTestHarness.setFmucEnabledForServer(true);
+
+        // Act
+        connection.close();
+
+        // Assert
+        assertEquals(1, h.probesTo(NORTH).size(), "a session created before FMUC was switched on is acted on when its connection closes with FMUC on: " + describe(h.sent()));
+    }
+
+    @Test
+    @Tag("fmuc-R1")
+    public void testConnectionThatClosesWithFmucOffDoesNothing() {
+        // Arrange
+        h.federateWithNorth();
+        settle(NORTH);
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingOn(connection, NORTH.getDomain());
+        listener.sessionCreated(session);
+        FMUCTestHarness.setFmucEnabledForServer(false);
+
+        // Act
+        connection.close();
+
+        // Assert
+        assertAll(
+            () -> assertTrue(h.sent().isEmpty(), "with FMUC switched off when the connection closes, nothing is sent: " + describe(h.sent())),
+            () -> assertTrue(looked.isEmpty(), "no room is looked at: " + looked));
+        verify(session, never().description("with FMUC off the closed session is not read")).getOutgoingDomainPairs();
+        verify(lock, never().description("with FMUC off no lock is taken")).lock();
+    }
+
+    @Test
+    @Tag("fmuc-R58")
+    public void testRoomWorkOfAClosedConnectionIsHandedToAnotherThread() {
+        // Arrange
+        h.federateWithNorth();
+        settle(NORTH);
+        final List<Runnable> handedOff = new ArrayList<>();
+        executor = handedOff::add;
+        final FakeConnection connection = new FakeConnection();
+        listener.sessionCreated(outgoingOn(connection, NORTH.getDomain()));
+
+        // Act
+        connection.close();
+        final boolean lockedOnTheClosingThread = !mockingDetails(lock).getInvocations().isEmpty();
+        final int probesOnTheClosingThread = h.probesTo(NORTH).size();
+        handedOff.forEach(Runnable::run);
+
+        // Assert
+        assertAll(
+            () -> assertFalse(lockedOnTheClosingThread, "no room lock is taken on the thread that closes the connection"),
+            () -> assertEquals(0, probesOnTheClosingThread, "the room is not acted on by the thread that closes the connection"),
+            () -> assertEquals(1, handedOff.size(), "the room work is handed to another thread"),
+            () -> assertEquals(1, h.probesTo(NORTH).size(), "the handed-off work probes the peer: " + describe(h.sent())));
+    }
+
+    @Test
+    @Tag("fmuc-R58")
+    public void testSessionWhoseConnectionIsAlreadyClosedHandsItsRoomWorkToAnotherThread() {
+        // Arrange
+        h.federateWithNorth();
+        settle(NORTH);
+        final List<Runnable> handedOff = new ArrayList<>();
+        executor = handedOff::add;
+        final FakeConnection connection = new FakeConnection();
+        connection.closed = true;
+
+        // Act
+        listener.sessionCreated(outgoingOn(connection, NORTH.getDomain()));
+        final int probesOnTheAnnouncingThread = h.probesTo(NORTH).size();
+        handedOff.forEach(Runnable::run);
+
+        // Assert
+        assertAll(
+            () -> assertEquals(0, probesOnTheAnnouncingThread, "the thread that announces the session does no room work, even when the connection is already closed"),
+            () -> assertEquals(1, h.probesTo(NORTH).size(), "the handed-off work probes the peer: " + describe(h.sent())));
     }
 }

@@ -151,7 +151,8 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
 
     /**
      * Tells the FMUC handlers of the rooms of this service that a server-to-server session closed (R58). Does nothing
-     * while FMUC is switched off for the server. Null until the service is initialised.
+     * but register a close listener on each new server connection while FMUC is switched off for the server. Null until
+     * the service is initialised.
      */
     private FederationServerSessionListener fmucServerSessionListener;
 
@@ -1787,6 +1788,8 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
         MUCEventDispatcher.removeListener(occupantManager);
         if (fmucServerSessionListener != null) {
             ServerSessionEventDispatcher.removeListener(fmucServerSessionListener);
+            // The close listeners it registered on connections stay until those close, and do nothing from now on.
+            fmucServerSessionListener.stop();
             fmucServerSessionListener = null;
         }
         // Sends what FMUC has queued, then stops its sending thread. The thread is shared by every service and started
@@ -2764,10 +2767,12 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
         mucVCardHandler = new IQMUCvCardHandler(this);
         MUCEventDispatcher.addListener(occupantManager);
         // R58: a closed server-to-server session makes a Federated room of this service probe its peer. The listener
-        // returns at once while FMUC is switched off for the server, and looks only at rooms in memory.
+        // registers a close listener on the connection of each server session that is announced as created; that close
+        // listener returns at once while FMUC is switched off for the server. Rooms are acted on by the task engine,
+        // not by the thread that closes the connection, and only rooms in memory are looked at.
         if (fmucServerSessionListener == null) {
             fmucServerSessionListener = new FederationServerSessionListener(getServiceDomain(), FMUCTicker.getInstance()::getRooms,
-                this::getChatRoomLock, localMUCRoomManager::get, this::syncChatRoom);
+                this::getChatRoomLock, localMUCRoomManager::get, this::syncChatRoom, TaskEngine.getInstance()::submit);
             ServerSessionEventDispatcher.addListener(fmucServerSessionListener);
         }
 

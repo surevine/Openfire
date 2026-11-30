@@ -122,8 +122,10 @@ public class HoldAndRepeatOutageTest
         final FMUCFederation federation = new FMUCFederation(PEER, FMUCFederation.Role.JOINED);
         federation.joinCompleted(T0);
         federation.failure("a probe was not answered within the probe timeout", T0, OFF);
-        final Instant deadline = federation.getLinkDeadline();
         federation.rejoined(T0.plusSeconds(10), ON);
+        // The deadline as the rejoin left it: counted from the first failure, but no sooner than the join timeout after
+        // the request (R15), which is later than the link timeout of ten seconds.
+        final Instant deadline = federation.getLinkDeadline();
 
         // Act
         federation.stanzaToSend(message("one"), T0.plusSeconds(11), ON);

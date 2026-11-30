@@ -4075,6 +4075,206 @@ public class FMUCHandlerTest
                 () -> assertEquals(1, h.probesTo(NORTH).size(), "when nothing has been received from the peer for the probe interval, the node sends a probe: " + describe(h.sentTo(NORTH))));
         }
 
+        // --- R58: a server-to-server session with the peer's server closes ----------------------------------------------
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionWithTheJoinedNodesServerSendsAProbeAtOnce() {
+            // Arrange
+            h.federateWithNorth();
+            settle(NORTH);
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain());
+
+            // Assert
+            final List<IQ> probes = h.probesTo(NORTH);
+            assertEquals(1, probes.size(), "when a server-to-server session with the peer's server closes while the federation is Federated, one probe is sent at once, without waiting for the probe interval: " + describe(h.sent()));
+            assertAll(
+                () -> assertEquals(ROOM, probes.get(0).getFrom(), "the probe comes from the room's bare address"),
+                () -> assertEquals(NORTH, probes.get(0).getTo(), "the probe goes to the peer room's bare address"),
+                () -> assertEquals(1, h.sent().size(), "nothing but the probe is sent: " + describe(h.sent())));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionWithTheJoiningNodesServerSendsAProbeAtOnce() {
+            // Arrange
+            h.localJoins("Ada");
+            h.acceptJoinFrom(WEST, "Cy");
+            settle(WEST);
+
+            // Act
+            h.handler.serverSessionClosed(WEST.getDomain());
+
+            // Assert
+            assertEquals(1, h.probesTo(WEST).size(), "a joined node whose federation with a joining node is Federated also probes at once when a session with that node's server closes: " + describe(h.sent()));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionSendsNoSecondProbeWhileOneIsPending() {
+            // Arrange
+            final MUCOccupant ada = h.federateWithNorth();
+            settle(NORTH);
+            h.localSays(ada, "m1", "Hello");
+            final IQ pending = h.elapseUntilProbe(NORTH, h.settings.get().confirmDelay().plusSeconds(3));
+            assertNotNull(pending, "scenario: a probe must follow the message and await its answer");
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain());
+
+            // Assert
+            assertTrue(h.probesTo(NORTH).isEmpty(), "no probe is sent when a session closes while a probe is already pending: " + describe(h.sent()));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        @Tag("fmuc-needs-R54")
+        public void testClosedSessionSendsAProbeWhileAStanzaAwaitsItsConfirmationDelay() {
+            // Arrange: a message was sent, and the probe that confirms it is not yet due, so no probe is pending.
+            final MUCOccupant ada = h.federateWithNorth();
+            settle(NORTH);
+            h.localSays(ada, "m1", "Hello");
+            assertTrue(h.probesTo(NORTH).isEmpty(), "scenario: no probe may have been sent yet");
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain());
+
+            // Assert
+            assertEquals(1, h.probesTo(NORTH).size(), "a stanza that awaits its probe is not a pending probe: the closed session is probed at once: " + describe(h.sent()));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionSendsNothingWhileAJoinIsInProgress() {
+            // Arrange
+            h.room.outboundPeer = NORTH;
+            h.localJoins("Ada");
+            assertEquals(Phase.JOINING, outboundPhase(), "scenario: a join must be in progress");
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain());
+
+            // Assert
+            assertTrue(h.sent().isEmpty(), "a federation that is Joining is not Federated: a closed session sends nothing: " + describe(h.sent()));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionSendsNothingWhileTheJoiningNodeIsWaiting() {
+            // Arrange
+            northFailedWithBenAndCyListed();
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain());
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.WAITING, outboundPhase(), "the federation is still Waiting"),
+                () -> assertTrue(h.sent().isEmpty(), "a federation that is Waiting is not Federated: a closed session sends nothing: " + describe(h.sent())));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionSendsNothingWhileTheJoinedNodeIsInterrupted() {
+            // Arrange
+            final MUCOccupant ada = h.localJoins("Ada");
+            h.acceptJoinFrom(WEST, "Cy");
+            h.localSays(ada, "m1", "Hello");
+            h.returnUndelivered(chatTo(WEST).get(0), PacketError.Condition.remote_server_not_found);
+            assertEquals(Phase.INTERRUPTED, inboundPhase(WEST), "scenario: the failure must interrupt the federation");
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(WEST.getDomain());
+
+            // Assert
+            assertTrue(h.sent().isEmpty(), "a federation that is Interrupted is not Federated: a closed session sends nothing: " + describe(h.sent()));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionSendsNothingForARoomThatIsNotFederated() {
+            // Arrange: a room with an outbound peer and a permitted node, but no contributed occupant and no join.
+            h.room.outboundPeer = NORTH;
+            h.room.permittedNodes.add(WEST);
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain());
+            h.handler.serverSessionClosed(WEST.getDomain());
+
+            // Assert
+            assertTrue(h.sent().isEmpty(), "a room that is not federated sends nothing when a session closes: " + describe(h.sent()));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionWithAnotherServerSendsNothing() {
+            // Arrange
+            h.federateWithNorth();
+            h.acceptJoinFrom(WEST, "Cy");
+            h.elapse(h.settings.get().confirmDelay().plusSeconds(2));
+            for (final IQ probe : h.probesTo(NORTH)) {
+                h.answerProbe(probe);
+            }
+            for (final IQ probe : h.probesTo(WEST)) {
+                h.answerProbe(probe);
+            }
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(EAST.getDomain());
+            h.handler.serverSessionClosed("elsewhere.example");
+
+            // Assert
+            assertTrue(h.sent().isEmpty(), "a session that closes with a server that is not a peer's sends nothing to any peer: " + describe(h.sent()));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        @Tag("fmuc-needs-R55")
+        public void testProbeAfterAClosedSessionThatIsNotAnsweredInterruptsTheFederation() {
+            // Arrange
+            h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            settle(NORTH);
+            h.handler.serverSessionClosed(NORTH.getDomain());
+            assertEquals(1, h.probesTo(NORTH).size(), "scenario: the closed session must be probed");
+
+            // Act
+            h.elapse(h.settings.get().probeTimeout().plusSeconds(2));
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.WAITING, outboundPhase(), "a probe sent because a session closed is a probe like any other: unanswered within the probe timeout, it is a failure"),
+                () -> assertEquals(List.of("Ben"), h.room.nicknamesThrough(NORTH), "the peer's occupants stay listed for the grace of the link timeout"));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        @Tag("fmuc-R67")
+        public void testProbeAfterAClosedSessionThatIsAnsweredKeepsTheFederation() {
+            // Arrange
+            h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            settle(NORTH);
+            h.handler.serverSessionClosed(NORTH.getDomain());
+            final List<IQ> probes = h.probesTo(NORTH);
+            assertEquals(1, probes.size(), "scenario: the closed session must be probed");
+
+            // Act: as when Openfire closed the session for being idle, the probe opens a new one and is answered.
+            h.answerProbe(probes.get(0));
+            h.elapse(h.settings.get().probeTimeout().plusSeconds(2));
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "an answered probe confirms the link: the federation stands"),
+                () -> assertTrue(h.room.events.isEmpty(), "occupants see no change: " + h.room.events));
+        }
+
         @Test
         @Tag("fmuc-R58")
         public void testTrafficFromThePeerPostponesTheIdleProbe() {

@@ -45,6 +45,7 @@ import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.START;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.STRANGER;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.WEST;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.describe;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.endNotice;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.localUser;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.refusal;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.stamp;
@@ -234,6 +235,78 @@ public class FMUCValidationTest
         assertAll(
             () -> assertTrue(logged.isEmpty(), "a message that names an unknown author is dropped without an ERROR line in the log, and no exception is raised and caught on the way: " + logged),
             () -> assertNothingHappened("a message that names an unknown author is dropped"));
+    }
+
+    /**
+     * An 'fmuc from' that is not a valid address. A refusal, an end notice and the subject of a join need no 'fmuc from'
+     * ("Wire format"), but one that is present and is not a valid address makes the stanza malformed (R43).
+     */
+    private static final String INVALID_FMUC_FROM = "not a valid address@";
+
+    @Test
+    @Tag("fmuc-R43")
+    @Tag("fmuc-needs-R13")
+    public void testRefusalWithAnInvalidFmucFromIsDroppedAsMalformed() {
+        // Arrange: the room asks NORTH to join it.
+        h.room.outboundPeer = NORTH;
+        h.handler.applyConfigurationChanges();
+        assertEquals(Phase.JOINING, h.handler.getOutboundFederation().getPhase(), "scenario: the room must be joining NORTH");
+        h.forget();
+
+        // Act
+        h.receive("<presence from='" + NORTH + "' to='" + ROOM + "'><fmuc xmlns='" + FMUC_NS + "' from='" + INVALID_FMUC_FROM + "'><reject>No.</reject></fmuc></presence>");
+        final Phase afterTheMalformedRefusal = h.handler.getOutboundFederation().getPhase();
+        h.receive(refusal(NORTH, "No."));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(Phase.JOINING, afterTheMalformedRefusal, "a refusal whose 'fmuc from' is not a valid address is malformed and dropped: the join is still in progress"),
+            () -> assertEquals(Phase.WAITING, h.handler.getOutboundFederation().getPhase(), "control: the same refusal without the invalid address ends the join attempt"));
+    }
+
+    @Test
+    @Tag("fmuc-R43")
+    @Tag("fmuc-needs-R52")
+    public void testEndNoticeWithAnInvalidFmucFromIsDroppedAsMalformed() {
+        // Arrange
+        h.forget();
+
+        // Act
+        h.receive("<presence from='" + WEST + "' to='" + ROOM + "'><fmuc xmlns='" + FMUC_NS + "' from='" + INVALID_FMUC_FROM + "'><left/><stop/></fmuc></presence>");
+        final Phase afterTheMalformedNotice = h.inbound(WEST).getPhase();
+        final List<String> listedAfterTheMalformedNotice = h.room.nicknamesThrough(WEST);
+        h.receive(endNotice(WEST, "<left/><stop/>"));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(Phase.FEDERATED, afterTheMalformedNotice, "an end notice whose 'fmuc from' is not a valid address is malformed and dropped: the federation stands"),
+            () -> assertEquals(List.of("Cy"), listedAfterTheMalformedNotice, "the node's occupant stays listed"),
+            () -> assertTrue(h.room.nicknamesThrough(WEST).isEmpty(), "control: the same end notice without the invalid address ends the federation and removes the node's occupants"));
+    }
+
+    @Test
+    @Tag("fmuc-R43")
+    @Tag("fmuc-needs-R10")
+    public void testSubjectOfAJoinWithAnInvalidFmucFromIsDroppedAsMalformed() {
+        // Arrange: the room asks NORTH to join it, and NORTH sends an occupant of its answer.
+        h.room.outboundPeer = NORTH;
+        h.handler.applyConfigurationChanges();
+        h.receive(h.peerPresence(NORTH, "Ben", "ben@north.example/desk", ""));
+        h.forget();
+
+        // Act
+        h.receive("<message type='groupchat' from='" + NORTH + "' to='" + ROOM + "'><subject>Malformed</subject>"
+            + "<delay xmlns='urn:xmpp:delay' from='" + NORTH + "' stamp='" + stamp(START.minusSeconds(60)) + "'/>"
+            + "<fmuc xmlns='" + FMUC_NS + "' from='" + INVALID_FMUC_FROM + "' sync_stamp='" + stamp(START.minusSeconds(60)) + "'/></message>");
+        final Phase afterTheMalformedSubject = h.handler.getOutboundFederation().getPhase();
+        final List<String> eventsAfterTheMalformedSubject = List.copyOf(h.room.events);
+        h.receive(h.joinSubject(NORTH, "Well formed", START.minusSeconds(60)));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(Phase.JOINING, afterTheMalformedSubject, "the subject of a join whose 'fmuc from' is not a valid address is malformed and dropped: it does not complete the join"),
+            () -> assertTrue(eventsAfterTheMalformedSubject.isEmpty(), "nothing of the answer is applied, and its subject is not stored: " + eventsAfterTheMalformedSubject),
+            () -> assertEquals(Phase.FEDERATED, h.handler.getOutboundFederation().getPhase(), "control: the same subject without the invalid address completes the join"));
     }
 
     @Test

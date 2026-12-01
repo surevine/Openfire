@@ -176,6 +176,7 @@
     pageContext.setAttribute( "fmucOutboundJID", room.getFmucOutboundNode() == null ? "" : room.getFmucOutboundNode().toString());
     pageContext.setAttribute( "fmucInboundJIDs", permittedRooms == null ? "" : permittedRooms.stream().map(JID::toString).collect(Collectors.joining("\n")));
     pageContext.setAttribute( "federations", room.getFmucHandler().getFederationStatus() );
+    pageContext.setAttribute( "unavailableReason", room.getFmucHandler().getUnavailableReason() );
 %>
 
 <html>
@@ -327,6 +328,14 @@
     <fmt:message key="muc.room.federation.state.descr" />
 </p>
 
+<c:choose>
+<c:when test="${not empty unavailableReason}">
+<admin:infoBox type="warning">
+    <c:out value="${unavailableReason}"/>
+</admin:infoBox>
+</c:when>
+<c:otherwise>
+
 <div class="jive-table">
     <table>
         <thead>
@@ -383,6 +392,8 @@
         </tbody>
     </table>
 </div>
+</c:otherwise>
+</c:choose>
 
 </body>
 </html>

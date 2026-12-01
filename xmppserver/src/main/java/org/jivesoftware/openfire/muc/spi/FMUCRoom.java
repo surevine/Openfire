@@ -51,6 +51,13 @@ interface FMUCRoom
     boolean isFederationEnabled();
 
     /**
+     * Returns whether clustering is started on the server of this room. While it is, the room does not federate (R81).
+     *
+     * @return true while clustering is started.
+     */
+    boolean isClusteringStarted();
+
+    /**
      * Returns the room that this room is configured to join.
      *
      * @return the bare address of the outbound peer, or null when there is none.

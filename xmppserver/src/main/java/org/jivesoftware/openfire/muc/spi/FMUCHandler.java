@@ -430,7 +430,7 @@ public class FMUCHandler
                         // joining for good (finding 7).
                         Log.warn( "(room: '{}'): Could not send a join request to '{}'. The room tries again later.", room.getJID(), outbound.getPeer(), e );
                         state.pending = null;
-                        outbound.joinFailed( "a join request could not be sent", now, s );
+                        outbound.joinFailed( FMUCCause.JOIN_REQUEST_NOT_SENT, now, s );
                     }
                 } else if ( action instanceof FMUCFederation.Lost ) {
                     Log.info( "(room: '{}'): The link timeout passed without the federation with '{}' being re-established. Its occupants are removed.", room.getJID(), outbound.getPeer() );
@@ -539,7 +539,7 @@ public class FMUCHandler
             Log.debug( "(room: '{}'): An error returned by '{}' is not a failure of the link, and changes nothing: {}", room.getJID(), stanza.getFrom(), stanza.toXML() );
             return true;
         }
-        linkFailed( federation, "a " + stanza.getElement().getName() + " came back with the error '" + condition.toXMPP() + "'" );
+        linkFailed( federation, FMUCCause.returnedWithError( stanza.getElement().getName(), condition.toXMPP() ) );
         updateTicker();
         return true;
     }
@@ -600,7 +600,7 @@ public class FMUCHandler
         }
         final PacketError.Condition condition = answer.getType() == IQ.Type.error ? conditionOf( answer ) : null;
         if ( condition != null && LINK_FAILURES.contains( condition ) ) {
-            linkFailed( federation, "a probe came back with the error '" + condition.toXMPP() + "'" );
+            linkFailed( federation, FMUCCause.returnedWithError( "probe", condition.toXMPP() ) );
             updateTicker();
             return true;
         }
@@ -682,7 +682,7 @@ public class FMUCHandler
             if ( stanza == null ) {
                 // Not expected: the federation holds only what this room built and sent.
                 Log.warn( "(room: '{}'): Could not send again a stanza held for '{}'. Nothing held is sent, and the federation is re-established by a join.", room.getJID(), federation.getPeer() );
-                for ( final FMUCFederation.Action interrupted : federation.repeatFailed( "a held stanza could not be sent again", clock.instant(), settings.get() ) ) {
+                for ( final FMUCFederation.Action interrupted : federation.repeatFailed( FMUCCause.REPEAT_FAILED, clock.instant(), settings.get() ) ) {
                     actOnLinkAction( federation, interrupted );
                 }
                 return;
@@ -983,6 +983,27 @@ public class FMUCHandler
         }
 
         /**
+         * @return the key in openfire_i18n.properties of the text with which the admin console shows the reason for the
+         * last change of state, or null when there is none. The text takes {@link #getLastCauseParameters()}.
+         */
+        @Nullable
+        public String getLastCauseKey() {
+            final FMUCCause.Description description = FMUCCause.describe( lastCause );
+            return description == null ? null : description.key();
+        }
+
+        /**
+         * @return the details of the reason for the last change of state, in the order in which the text of
+         * {@link #getLastCauseKey()} takes them; empty when there is no reason or it has no details. A detail can come
+         * from the other room (the reason it gave for a refusal), so the page escapes it.
+         */
+        @Nonnull
+        public List<String> getLastCauseParameters() {
+            final FMUCCause.Description description = FMUCCause.describe( lastCause );
+            return description == null ? List.of() : description.parameters();
+        }
+
+        /**
          * @return in how many seconds this room next asks to join the other room, or null when no attempt is scheduled.
          */
         @Nullable
@@ -1017,7 +1038,7 @@ public class FMUCHandler
      */
     public synchronized void stop()
     {
-        endAll( "the room was destroyed" );
+        endAll( FMUCCause.ROOM_DESTROYED );
         updateTicker();
     }
 
@@ -1030,7 +1051,7 @@ public class FMUCHandler
             return;
         }
         for ( final FMUCFederation inbound : new ArrayList<>( state.getInbound() ) ) {
-            endInbound( inbound, "stopped by an administrator" );
+            endInbound( inbound, FMUCCause.STOPPED_BY_ADMINISTRATOR );
         }
         updateTicker();
     }
@@ -1051,7 +1072,7 @@ public class FMUCHandler
         }
         final FMUCFederation inbound = state.getInbound( peer );
         if ( inbound != null ) {
-            endInbound( inbound, "stopped by an administrator" );
+            endInbound( inbound, FMUCCause.STOPPED_BY_ADMINISTRATOR );
         }
         updateTicker();
     }
@@ -1068,7 +1089,7 @@ public class FMUCHandler
         }
         final FMUCFederation outbound = state.getOutbound();
         if ( outbound != null && outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
-            endOutbound( outbound, "stopped by an administrator", true );
+            endOutbound( outbound, FMUCCause.STOPPED_BY_ADMINISTRATOR, true );
         }
         updateTicker();
     }
@@ -1089,7 +1110,7 @@ public class FMUCHandler
         final FMUCFederation outbound = state.getOutbound();
         if ( outbound != null && !outbound.getPeer().equals( desired ) ) {
             if ( outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
-                endOutbound( outbound, desired == null ? "the outbound peer was cleared" : "the outbound peer was changed to " + desired, false );
+                endOutbound( outbound, desired == null ? FMUCCause.OUTBOUND_PEER_CLEARED : FMUCCause.outboundPeerChanged( desired ), false );
             }
             state.setOutbound( null );
         }
@@ -1097,7 +1118,7 @@ public class FMUCHandler
         // A joining room that is taken off the permitted list is no longer federated (R51).
         for ( final FMUCFederation inbound : new ArrayList<>( state.getInbound() ) ) {
             if ( !isPermitted( inbound.getPeer() ) ) {
-                endInbound( inbound, "the room was taken off the list of permitted rooms" );
+                endInbound( inbound, FMUCCause.NO_LONGER_PERMITTED );
             }
         }
 
@@ -1247,7 +1268,7 @@ public class FMUCHandler
             final FMUCFederation federation = federationWith( parsed.peer() );
             final PacketError.Condition condition = parsed.error();
             if ( federation != null && condition != null && ( LINK_FAILURES.contains( condition ) || DELIVERY_FAILURES.contains( condition ) ) ) {
-                linkFailed( federation, "a " + stanza.getElement().getName() + " came back with the error '" + condition.toXMPP() + "'" );
+                linkFailed( federation, FMUCCause.returnedWithError( stanza.getElement().getName(), condition.toXMPP() ) );
                 updateTicker();
                 return;
             }
@@ -1443,7 +1464,7 @@ public class FMUCHandler
         FMUCFederation outbound = state.getOutbound();
         if ( outbound != null && !outbound.getPeer().equals( peer ) ) {
             if ( outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
-                endOutbound( outbound, "the outbound peer was changed to " + peer, false );
+                endOutbound( outbound, FMUCCause.outboundPeerChanged( peer ), false );
             }
             outbound = null;
         }
@@ -1467,7 +1488,7 @@ public class FMUCHandler
             // The outbound peer was changed or cleared and the handler not yet told: end the federation with the old
             // peer (R51), and join the new one, if any, at once.
             if ( desired == null ) {
-                endOutbound( outbound, "the outbound peer was cleared", false );
+                endOutbound( outbound, FMUCCause.OUTBOUND_PEER_CLEARED, false );
                 state.setOutbound( null );
             } else {
                 attemptOutbound();
@@ -1476,7 +1497,7 @@ public class FMUCHandler
         }
         final List<MUCOccupant> contributed = contributedTo( outbound.getPeer() );
         if ( contributed.isEmpty() ) {
-            outbound.ended( "no occupant is left to federate", false, false, clock.instant(), settings.get() );
+            outbound.ended( FMUCCause.NO_OCCUPANT_LEFT, false, false, clock.instant(), settings.get() );
             return;
         }
         sendJoinRequest( outbound, contributed.get( 0 ) );
@@ -1623,7 +1644,7 @@ public class FMUCHandler
             case PRESENCE_AVAILABLE:
                 pending.presences.put( parsed.author(), (Presence) stanza );
                 if ( pending.presences.size() > MAX_OCCUPANTS_THROUGH_ONE_NODE ) {
-                    discardAnswer( outbound, "the answer announced more than " + MAX_OCCUPANTS_THROUGH_ONE_NODE + " occupants" );
+                    discardAnswer( outbound, FMUCCause.tooManyOccupants( MAX_OCCUPANTS_THROUGH_ONE_NODE ) );
                 }
                 break;
             case PRESENCE_UNAVAILABLE:
@@ -1718,7 +1739,7 @@ public class FMUCHandler
     {
         pending.held.add( stanza );
         if ( pending.held.size() > MAX_HELD_DURING_JOIN ) {
-            discardAnswer( outbound, "more than " + MAX_HELD_DURING_JOIN + " live stanzas arrived during the join" );
+            discardAnswer( outbound, FMUCCause.tooManyLiveStanzas( MAX_HELD_DURING_JOIN ) );
         }
     }
 
@@ -1747,7 +1768,7 @@ public class FMUCHandler
         // The text is the peer's: keep it short and free of line breaks before it is logged or kept (finding 6).
         final String text = FMUCStanzas.printable( peerText, MAX_PEER_TEXT_LENGTH );
         state.pending = null;
-        outbound.joinFailed( "refused" + ( text == null || text.isBlank() ? "" : ": " + text ), clock.instant(), settings.get() );
+        outbound.joinFailed( FMUCCause.refused( text ), clock.instant(), settings.get() );
         Log.info( "(room: '{}'): The room '{}' refused the join request: {}", room.getJID(), outbound.getPeer(), text );
         // Occupants kept listed after a failure or an end notice (R57) are removed now, so the link timeout has
         // nothing left to remove.
@@ -1777,7 +1798,7 @@ public class FMUCHandler
             // A join applied in part would stand with nothing to repair it: fail it, so that the retry applies the
             // next answer by difference (R10).
             Log.warn( "(room: '{}'): An exception occurred while applying the answer of '{}'. The join has failed; the room tries again later.", room.getJID(), peer, e );
-            outbound.joinFailed( "the answer could not be applied", clock.instant(), settings.get() );
+            outbound.joinFailed( FMUCCause.ANSWER_NOT_APPLIED, clock.instant(), settings.get() );
         }
     }
 
@@ -1979,7 +2000,7 @@ public class FMUCHandler
             send( FMUCStanzas.endNotice( room.getJID(), peer, false ) );
         }
         state.pending = null;
-        outbound.ended( "the last occupant that this room contributes left", false, false, clock.instant(), settings.get() );
+        outbound.ended( FMUCCause.LAST_CONTRIBUTED_OCCUPANT_LEFT, false, false, clock.instant(), settings.get() );
         Log.info( "(room: '{}'): The federation with '{}' is over: the last occupant that this room contributes left.", room.getJID(), peer );
         removeOccupantsThrough( peer, null );
     }
@@ -2657,12 +2678,12 @@ public class FMUCHandler
             if ( !remaining.isEmpty() ) {
                 sendJoinRequest( outbound, remaining.get( 0 ) );
             } else {
-                outbound.ended( "the occupant of the join request was refused for its nickname, and no other occupant is left to federate", false, false, clock.instant(), settings.get() );
+                outbound.ended( FMUCCause.JOIN_OCCUPANT_REFUSED_FOR_NICKNAME, false, false, clock.instant(), settings.get() );
                 Log.info( "(room: '{}'): The room no longer federates with '{}': no occupant is left to federate.", room.getJID(), peer );
                 removeOccupantsThrough( peer, null );
             }
         } else if ( remaining.isEmpty() ) {
-            endOutbound( outbound, "the last occupant that this room contributes was refused for its nickname", false );
+            endOutbound( outbound, FMUCCause.LAST_CONTRIBUTED_OCCUPANT_REFUSED_FOR_NICKNAME, false );
         }
     }
 
@@ -2749,7 +2770,7 @@ public class FMUCHandler
         if ( federation.getRole() == FMUCFederation.Role.JOINED && last ) {
             Log.info( "(room: '{}'): The last occupant of '{}' left. The federation with it is over.", room.getJID(), node );
             state.removeInbound( node );
-            federation.ended( "the last occupant of the joining room left", false, false, clock.instant(), settings.get() );
+            federation.ended( FMUCCause.LAST_JOINING_OCCUPANT_LEFT, false, false, clock.instant(), settings.get() );
             send( FMUCStanzas.endNotice( room.getJID(), node, true ) );
         }
     }
@@ -3656,13 +3677,13 @@ public class FMUCHandler
         final Instant now = clock.instant();
         if ( federation.getRole() == FMUCFederation.Role.JOINED ) {
             state.removeInbound( peer );
-            federation.ended( "the joining room ended the federation", false, false, now, settings.get() );
+            federation.ended( FMUCCause.ENDED_BY_JOINING_ROOM, false, false, now, settings.get() );
             Log.info( "(room: '{}'): The room '{}' ended its federation with this room.", room.getJID(), peer );
             removeOccupantsThrough( peer, null );
             return;
         }
         final boolean retry = !contributedTo( peer ).isEmpty();
-        federation.ended( "the joined room ended the federation", retry, retry, now, settings.get() );
+        federation.ended( FMUCCause.ENDED_BY_JOINED_ROOM, retry, retry, now, settings.get() );
         if ( retry ) {
             Log.info( "(room: '{}'): The room '{}' ended the federation with this room. Its occupants stay listed, and the room joins it again later.", room.getJID(), peer );
         } else {
@@ -3768,7 +3789,7 @@ public class FMUCHandler
     @Nonnull
     private String switchedOffCause()
     {
-        return isStoppedByClustering() ? "clustering is started on this server" : "federation was switched off";
+        return isStoppedByClustering() ? FMUCCause.CLUSTERING : FMUCCause.SWITCHED_OFF;
     }
 
     /**
@@ -3956,7 +3977,7 @@ public class FMUCHandler
         }
         final FMUCFederation outbound = state.getOutbound();
         if ( outbound != null && outbound.getPhase() == FMUCFederation.Phase.JOINING ) {
-            endOutbound( outbound, "stopped by an administrator", true );
+            endOutbound( outbound, FMUCCause.STOPPED_BY_ADMINISTRATOR, true );
         }
         updateTicker();
     }

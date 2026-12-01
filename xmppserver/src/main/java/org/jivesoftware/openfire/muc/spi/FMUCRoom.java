@@ -98,14 +98,11 @@ interface FMUCRoom
      * @return the occupants of the room.
      */
     /**
-     * Returns who may send private messages in the room: "anyone", "participants", "moderators" or "none". A room that
-     * does not say lets anyone send them.
+     * Returns who may send private messages in the room: "anyone", "participants", "moderators" or "none".
      *
      * @return the room's setting.
      */
-    default String getPrivateMessagePolicy() {
-        return "anyone";
-    }
+    String getPrivateMessagePolicy();
 
     /**
      * Returns whether a nickname is reserved for a member of the room, which other users may not take.
@@ -267,7 +264,5 @@ interface FMUCRoom
      *
      * @return the largest number of messages that the history of the room holds.
      */
-    default int getHistoryLimit() {
-        throw new UnsupportedOperationException("Not implemented.");
-    }
+    int getHistoryLimit();
 }

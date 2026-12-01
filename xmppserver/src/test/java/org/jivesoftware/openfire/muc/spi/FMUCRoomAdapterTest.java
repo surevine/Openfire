@@ -44,6 +44,7 @@ import org.xmpp.packet.PacketError;
 import org.xmpp.packet.Presence;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -117,6 +118,8 @@ public class FMUCRoomAdapterTest
         doReturn("talk").when(service).getServiceName();
         doReturn(SERVICE_DOMAIN).when(service).getServiceDomain();
         doReturn(new ReentrantLock()).when(service).getChatRoomLock(any());
+        // The service's history settings, which a room takes as its own: Openfire's defaults (the last 25 messages).
+        doReturn(new org.jivesoftware.openfire.muc.HistoryStrategy(null, null)).when(service).getHistoryStrategy();
         // A name of its own for each test: the history of a room outlives the room object.
         room = new MUCRoom(service, "harbour-" + UUID.randomUUID());
         room.unlock(Affiliation.owner);
@@ -392,6 +395,120 @@ public class FMUCRoomAdapterTest
                 "a room whose list of permitted rooms was never set permits no room: the request is refused: " + FMUCTestHarness.describe(outbox.sent)),
             () -> assertTrue(nicknames().isEmpty(), "the occupant of a refused request is not in the room: " + nicknames()),
             () -> assertTrue(events.isEmpty(), "nothing is shown to the room: " + events));
+    }
+
+    // --- R63 with a full history: what the room missed is not pushed out by what it is sent ------------------------------
+
+    private static final JID NORTH = new JID("orchard@rooms.north.example");
+    private static final String BEN = "ben@north.example/desk";
+
+    /**
+     * A local occupant says something: the room stores the message in its history, as it does when it broadcasts it,
+     * and the handler propagates it.
+     */
+    private void says(FMUCHandler handler, MUCOccupant occupant, String body) {
+        final Message message = new Message();
+        message.setType(Message.Type.groupchat);
+        message.setFrom(occupant.getOccupantJID());
+        message.setTo(room.getJID());
+        message.setID("m-" + UUID.randomUUID());
+        message.setBody(body);
+        message.addChildElement("stanza-id", "urn:xmpp:sid:0").addAttribute("by", room.getJID().toBareJID()).addAttribute("id", UUID.randomUUID().toString());
+        room.getRoomHistory().addMessage(message.createCopy());
+        handler.propagate(message, occupant);
+    }
+
+    private String presenceOfBen() {
+        return "<presence from='" + NORTH + "/Ben' to='" + room.getJID() + "'>"
+            + "<fmuc xmlns='" + FMUCTestHarness.FMUC_NS + "' from='" + BEN + "' sync_stamp='" + FMUCTestHarness.stamp(Instant.now()) + "'/>"
+            + FMUCTestHarness.item("participant", "none", BEN) + "</presence>";
+    }
+
+    private String historyOfBen(String body, Instant original) {
+        return "<message type='groupchat' id='h-" + UUID.randomUUID() + "' from='" + NORTH + "/Ben' to='" + room.getJID() + "'><body>" + body + "</body>"
+            + "<delay xmlns='urn:xmpp:delay' from='" + NORTH + "' stamp='" + FMUCTestHarness.stamp(original) + "'/>"
+            + "<fmuc xmlns='" + FMUCTestHarness.FMUC_NS + "' from='" + BEN + "' sync_stamp='" + FMUCTestHarness.stamp(original) + "' origin_id='" + UUID.randomUUID() + "'/></message>";
+    }
+
+    private String subjectOfNorth(Instant setAt) {
+        return "<message type='groupchat' from='" + NORTH + "' to='" + room.getJID() + "'><subject></subject>"
+            + "<delay xmlns='urn:xmpp:delay' from='" + NORTH + "' stamp='" + FMUCTestHarness.stamp(setAt) + "'/>"
+            + "<fmuc xmlns='" + FMUCTestHarness.FMUC_NS + "' from='" + NORTH + "' sync_stamp='" + FMUCTestHarness.stamp(setAt) + "'/></message>";
+    }
+
+    /**
+     * R12 and R63 send the joined node, straight after the join completes (R10, which merges the answer's history),
+     * every message in the joining room's history that did not come from the peer and was accepted after the room last
+     * had confirmation. R36 merges the answer's history in order of each message's original time, and R37 limits the
+     * history to what the room keeps (25 messages by default). A message said here while the link was down is newer
+     * than anything the joined node sends from before the failure, so merging that older history into a full room must
+     * not push it out of the history before R63 reads it.
+     *
+     * The profile does not say in so many words whether R63 reads the history before or after the merge; this test
+     * takes the reading that loses fewer messages, under which the message is sent either way.
+     */
+    @Test
+    @Tag("fmuc-R63")
+    @Tag("fmuc-needs-R36")
+    @Tag("fmuc-needs-R37")
+    public void testMessageSaidWhileTheLinkWasDownIsSentBackAlsoWhenTheMergedHistoryFillsTheRoomsHistory() throws Exception {
+        // Arrange: muc 'harbour' joins NORTH, and Ada talks.
+        final FMUCTestHarness.MutableClock clock = new FMUCTestHarness.MutableClock(Instant.now());
+        final FMUCTestHarness.RecordingOutbox outbox = new FMUCTestHarness.RecordingOutbox();
+        room.setFmucEnabled(true);
+        room.setFmucOutboundNode(NORTH);
+        room.setFmucOutboundMode(FMUCMode.MasterMaster);
+        final FMUCHandler handler = new FMUCHandler(adapter, outbox, clock, FMUCSettings::defaults, Runnable::run);
+        final MUCOccupant ada = localJoins("Ada");
+        handler.join(ada);
+        handler.propagate(ada.getPresence(), ada);
+        assertTrue(outbox.sent.stream().anyMatch(FMUCTestHarness::isJoinRequest), "scenario: the room must ask NORTH to join it: " + FMUCTestHarness.describe(outbox.sent));
+        handler.process(FMUCTestHarness.parse(presenceOfBen()));
+        handler.process(FMUCTestHarness.parse(subjectOfNorth(clock.instant().minusSeconds(86400))));
+        assertEquals(FMUCFederation.Phase.FEDERATED, handler.getOutboundFederation().getPhase(), "scenario: the room must have joined NORTH: " + FMUCTestHarness.describe(outbox.sent));
+        final Instant beforeTheFailure = clock.instant();
+
+        // The link fails: a message that Ada says comes back undelivered.
+        outbox.sent.clear();
+        says(handler, ada, "said before the failure");
+        final Packet sent = outbox.sent.stream().filter(stanza -> stanza instanceof Message).findFirst().orElseThrow();
+        handler.processPeerError(FMUCTestHarness.parse("<message type='error' id='" + sent.getID() + "' from='" + NORTH + "' to='" + sent.getFrom() + "'>"
+            + "<error type='cancel'><remote-server-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></message>"));
+        assertEquals(FMUCFederation.Phase.WAITING, handler.getOutboundFederation().getPhase(), "scenario: the failure must interrupt the federation");
+
+        // While the link is down Ada says the message under test, and ten more.
+        clock.advance(Duration.ofSeconds(1));
+        says(handler, ada, "said while the link was down");
+        for (int i = 1; i <= 10; i++) {
+            says(handler, ada, "said later " + i);
+        }
+        outbox.sent.clear();
+
+        // Act: the room joins again, and NORTH answers with twenty messages of its history from before the failure.
+        for (int i = 0; i < FMUCSettings.defaults().retryInitial().toSeconds() + 2 && outbox.sent.stream().noneMatch(FMUCTestHarness::isJoinRequest); i++) {
+            clock.advance(Duration.ofSeconds(1));
+            handler.tick(clock.instant());
+        }
+        assertTrue(outbox.sent.stream().anyMatch(FMUCTestHarness::isJoinRequest), "scenario: the room must join NORTH again: " + FMUCTestHarness.describe(outbox.sent));
+        outbox.sent.clear();
+        handler.process(FMUCTestHarness.parse(presenceOfBen()));
+        for (int i = 0; i < 20; i++) {
+            handler.process(FMUCTestHarness.parse(historyOfBen("said in the north " + i, beforeTheFailure.minusSeconds(600 - i))));
+        }
+        handler.process(FMUCTestHarness.parse(subjectOfNorth(clock.instant().minusSeconds(86400))));
+
+        // Assert
+        final List<String> sentBack = outbox.sent.stream().filter(stanza -> stanza instanceof Message && ((Message) stanza).getBody() != null)
+            .map(stanza -> ((Message) stanza).getBody()).collect(Collectors.toList());
+        assertAll(
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, handler.getOutboundFederation().getPhase(), "the join completes"),
+            () -> assertEquals(25, historyOfTheRoom().size(), "scenario: the room's history is full, holding the 25 messages it keeps of the 32 said here and merged: "
+                + historyOfTheRoom().stream().map(Message::getBody).collect(Collectors.toList())),
+            () -> assertTrue(historyOfTheRoom().stream().anyMatch(message -> message.getBody() != null && message.getBody().startsWith("said in the north")),
+                "scenario: the history that the join brought was merged into the room's history: " + historyOfTheRoom().stream().map(Message::getBody).collect(Collectors.toList())),
+            () -> assertTrue(sentBack.contains("said while the link was down"), "a message said while the link was down is sent back after the join, also when the history that the join merged fills the room's history: " + sentBack),
+            () -> assertTrue(sentBack.containsAll(List.of("said later 1", "said later 10")), "so are the messages said after it: " + sentBack),
+            () -> assertTrue(sentBack.stream().noneMatch(body -> body.startsWith("said in the north")), "nothing that came from NORTH is sent back to it: " + sentBack));
     }
 
     private List<String> nicknames() {

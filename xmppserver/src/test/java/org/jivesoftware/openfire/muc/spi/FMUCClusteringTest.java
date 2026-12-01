@@ -44,6 +44,7 @@ import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.describe;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.endNotice;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -303,6 +304,38 @@ public class FMUCClusteringTest
         assertAll(
             () -> assertEquals(1, aboutClustering(first).size(), "the warning is logged when clustering first takes effect: " + first),
             () -> assertEquals(1, aboutClustering(second).size(), "and again, once, when it takes effect again after clustering stopped: " + second));
+    }
+
+    // --- What the admin console shows ----------------------------------------------------------------------------------
+
+    /**
+     * The Federation page of a room shows the reason in place of the federation's state. The page reads what it shows
+     * from the room's handler: {@link FMUCHandler#getFederationStatus()} for the state of each federation, and
+     * {@code getUnavailableReason()} for why federation does not run although the settings say it should, or null when
+     * nothing stops it.
+     */
+    @Test
+    @Tag("fmuc-R81")
+    @Tag("fmuc-R71")
+    public void testAdminConsoleIsGivenTheReasonInPlaceOfTheStateWhileClusteringIsStarted() {
+        // Arrange
+        h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+        final String reasonBefore = h.handler.getUnavailableReason();
+
+        // Act
+        h.room.clusteringStarted = true;
+        h.handler.applyConfigurationChanges();
+        final String reasonWhileClustered = h.handler.getUnavailableReason();
+        final List<FMUCHandler.FederationStatus> statusWhileClustered = h.handler.getFederationStatus();
+        h.room.clusteringStarted = false;
+        h.handler.applyConfigurationChanges();
+
+        // Assert
+        assertAll(
+            () -> assertNull(reasonBefore, "while nothing stops federation, the page is given no reason"),
+            () -> assertTrue(reasonWhileClustered != null && reasonWhileClustered.toLowerCase(Locale.ROOT).contains("cluster"), "while clustering is started, the page is given a reason that names clustering: " + reasonWhileClustered),
+            () -> assertTrue(statusWhileClustered.isEmpty(), "no federation is shown as under way while clustering is started: " + statusWhileClustered.size()),
+            () -> assertNull(h.handler.getUnavailableReason(), "when clustering stops, the page is given no reason any more"));
     }
 
     // --- When clustering stops, the settings apply again --------------------------------------------------------------

@@ -47,6 +47,9 @@ import org.xmpp.packet.Presence;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -418,6 +421,53 @@ public class FMUCRoomAdapterTest
         handler.propagate(message, occupant);
     }
 
+    /**
+     * The wall clock, which a room stamps the messages that it stores with, moved on by what a test advances it by: a
+     * handler given this clock measures time as the room does, and can still be made to reach its deadlines at once.
+     */
+    private static final class WallClock extends Clock
+    {
+        private Duration offset = Duration.ZERO;
+
+        void advance(Duration duration) {
+            offset = offset.plus(duration);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return Instant.now().plus(offset);
+        }
+    }
+
+    /**
+     * The newest time with which the room stamped a message of its history.
+     */
+    private Instant newestStampInTheRoomsHistory() {
+        return historyOfTheRoom().stream()
+            .map(message -> Instant.parse(message.getChildElement("delay", "urn:xmpp:delay").attributeValue("stamp")))
+            .max(Instant::compareTo).orElseThrow();
+    }
+
+    /**
+     * Waits until the wall clock, to the millisecond to which the room stamps what it stores, is past a time, so that
+     * what the room stores next is stamped later than it.
+     */
+    private static void untilTheWallClockIsPast(Instant instant) {
+        while (!Instant.now().truncatedTo(ChronoUnit.MILLIS).isAfter(instant)) {
+            Thread.onSpinWait();
+        }
+    }
+
     private String presenceOfBen() {
         return "<presence from='" + NORTH + "/Ben' to='" + room.getJID() + "'>"
             + "<fmuc xmlns='" + FMUCTestHarness.FMUC_NS + "' from='" + BEN + "' sync_stamp='" + FMUCTestHarness.stamp(Instant.now()) + "'/>"
@@ -522,8 +572,10 @@ public class FMUCRoomAdapterTest
     @Tag("fmuc-needs-R36")
     @Tag("fmuc-needs-R37")
     public void testMessageThatNewerMergedHistoryPushesOutOfTheRoomsHistoryIsStillSentBack() throws Exception {
-        // Arrange: the room's history is already nearly full when it joins NORTH.
-        final FMUCTestHarness.MutableClock clock = new FMUCTestHarness.MutableClock(Instant.now());
+        // Arrange: the room's history is already nearly full when it joins NORTH. The room stamps what it stores with the
+        // wall clock, so the handler is given the same clock (moved on only for its retry), and the times that R63
+        // compares are this server's own, as the profile says.
+        final WallClock clock = new WallClock();
         final FMUCTestHarness.RecordingOutbox outbox = new FMUCTestHarness.RecordingOutbox();
         room.setFmucEnabled(true);
         room.setFmucOutboundNode(NORTH);
@@ -538,17 +590,23 @@ public class FMUCRoomAdapterTest
             earlier.setBody("said before the federation " + i);
             room.getRoomHistory().addMessage(earlier);
         }
+        final Instant olderMessagesStored = newestStampInTheRoomsHistory();
+        untilTheWallClockIsPast(olderMessagesStored);
         handler.join(ada);
         handler.propagate(ada.getPresence(), ada);
         handler.process(FMUCTestHarness.parse(presenceOfBen()));
         handler.process(FMUCTestHarness.parse(subjectOfNorth(clock.instant().minusSeconds(86400))));
+        final Instant joined = clock.instant();
         assertEquals(FMUCFederation.Phase.FEDERATED, handler.getOutboundFederation().getPhase(), "scenario: the room must have joined NORTH: " + FMUCTestHarness.describe(outbox.sent));
+        assertTrue(joined.isAfter(olderMessagesStored), "scenario: by the handler's clock the join completes after the older messages were stored: " + joined + " and " + olderMessagesStored);
 
         // Ada says the message under test, which fills the room's history, and the link fails before it is confirmed:
         // it comes back undelivered.
         outbox.sent.clear();
-        Thread.sleep(5);
+        untilTheWallClockIsPast(joined);
         says(handler, ada, "said just before the failure");
+        final Instant underTestStored = newestStampInTheRoomsHistory();
+        assertTrue(underTestStored.isAfter(joined), "scenario: the message under test is stored after the join completed: " + underTestStored + " and " + joined);
         assertEquals(25, historyOfTheRoom().size(), "scenario: the room's history must be full once the message is said");
         final Packet sent = outbox.sent.stream().filter(stanza -> stanza instanceof Message).findFirst().orElseThrow();
         handler.processPeerError(FMUCTestHarness.parse("<message type='error' id='" + sent.getID() + "' from='" + NORTH + "' to='" + sent.getFrom() + "'>"
@@ -557,24 +615,23 @@ public class FMUCRoomAdapterTest
 
         // While the link is down Ada says five more messages.
         for (int i = 1; i <= 5; i++) {
-            Thread.sleep(2);
             says(handler, ada, "said while the link was down " + i);
         }
         outbox.sent.clear();
 
-        // Act: the room joins again, and NORTH answers with twenty-two messages said on its side while the link was down,
-        // newer than the message under test.
+        // Act: the room joins again, and NORTH answers with twenty-five messages said on its side while the link was down,
+        // each newer than anything the room holds, so that merging them leaves none of the room's own messages in its
+        // history.
         for (int i = 0; i < FMUCSettings.defaults().retryInitial().toSeconds() + 2 && outbox.sent.stream().noneMatch(FMUCTestHarness::isJoinRequest); i++) {
             clock.advance(Duration.ofSeconds(1));
             handler.tick(clock.instant());
         }
         assertTrue(outbox.sent.stream().anyMatch(FMUCTestHarness::isJoinRequest), "scenario: the room must join NORTH again: " + FMUCTestHarness.describe(outbox.sent));
         outbox.sent.clear();
-        Thread.sleep(5);
-        final Instant answered = Instant.now();
+        final Instant newestHere = newestStampInTheRoomsHistory();
         handler.process(FMUCTestHarness.parse(presenceOfBen()));
-        for (int i = 0; i < 22; i++) {
-            handler.process(FMUCTestHarness.parse(historyOfBen("said in the north while the link was down " + i, answered.minusMillis(22 - i))));
+        for (int i = 0; i < 25; i++) {
+            handler.process(FMUCTestHarness.parse(historyOfBen("said in the north while the link was down " + i, newestHere.plusMillis(i + 1))));
         }
         handler.process(FMUCTestHarness.parse(subjectOfNorth(clock.instant().minusSeconds(86400))));
 

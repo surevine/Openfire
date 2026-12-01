@@ -1216,9 +1216,16 @@ public class FMUCHandler
     public synchronized void process( @Nonnull final Packet stanza )
     {
         if ( !isEnabled() ) {
-            // R1: an IQ request is answered with 'service-unavailable'; anything else is ignored.
+            // R1: an IQ request is answered with 'service-unavailable'; anything else is ignored. The answer is sent at
+            // once, not through the queue, so that a room for which FMUC is off never starts the thread that sends FMUC
+            // stanzas. That thread exists so that a room never routes to another room of this server while holding its
+            // own lock; with FMUC off no room sends FMUC stanzas, so the request does not come from such a room.
             if ( stanza instanceof IQ && ((IQ) stanza).isRequest() ) {
-                send( FMUCStanzas.serviceUnavailable( (IQ) stanza ) );
+                try {
+                    outbox.send( FMUCStanzas.serviceUnavailable( (IQ) stanza ) );
+                } catch ( final RuntimeException e ) {
+                    Log.warn( "(room: '{}'): Could not answer an FMUC IQ request from '{}'.", room.getJID(), stanza.getFrom(), e );
+                }
             }
             return;
         }

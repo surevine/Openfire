@@ -372,7 +372,13 @@
                     <c:otherwise><fmt:message key="muc.room.federation.state.seconds_ago"><fmt:param value="${federation.secondsSinceLastReceived}"/></fmt:message></c:otherwise>
                 </c:choose>
             </td>
-            <td><c:out value="${federation.lastCause}"/></td>
+            <td>
+                <c:if test="${not empty federation.lastCauseKey}">
+                    <fmt:message key="${federation.lastCauseKey}">
+                        <c:forEach var="detail" items="${federation.lastCauseParameters}"><fmt:param value="${fn:escapeXml(detail)}"/></c:forEach>
+                    </fmt:message>
+                </c:if>
+            </td>
             <td>
                 <c:if test="${not empty federation.secondsUntilNextAttempt}">
                     <fmt:message key="muc.room.federation.state.seconds_from_now"><fmt:param value="${federation.secondsUntilNextAttempt}"/></fmt:message>

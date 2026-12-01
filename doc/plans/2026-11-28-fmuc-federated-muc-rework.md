@@ -469,6 +469,7 @@ Every rule is proved by at least one test. Kinds: **unit** (in `xmppserver`, no 
 |---|---|---|---|---|
 | R1 | `FMUCDisabledTest`*, `MUCRoomTest` | `FmucMessagingIT` (unfederated control), the default run of the repository | | |
 | R2 to R5 | `FMUCHandlerTest`* | `FmucAccessIT` | `FmucJoinedNodeWireIT`* | |
+| R81 | `FMUCClusteringTest`* | | | |
 | R76, R79 | `FMUCHandlerTest`*, `FMUCValidationTest`* | | `FmucJoiningNodeWireIT`* (live traffic, and an answer without end, during a join) | yes |
 | R77 | `FMUCHandlerTest`* | `FmucOccupantsIT` (with the idle kick and idle ping set) | | |
 | R78 | `FMUCHandlerTest`* | `FmucResilienceIT` (the joined room destroyed) | `FmucJoinedNodeWireIT`* | |

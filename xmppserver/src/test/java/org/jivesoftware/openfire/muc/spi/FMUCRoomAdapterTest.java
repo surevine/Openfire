@@ -20,6 +20,7 @@ import org.jivesoftware.Fixtures;
 import org.jivesoftware.openfire.PacketRouter;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.muc.Affiliation;
+import org.jivesoftware.openfire.muc.ForbiddenException;
 import org.jivesoftware.openfire.muc.MUCEventDispatcher;
 import org.jivesoftware.openfire.muc.MUCEventListener;
 import org.jivesoftware.openfire.muc.MUCOccupant;
@@ -56,7 +57,6 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -664,7 +664,7 @@ public class FMUCRoomAdapterTest
 
         // Assert
         assertAll(
-            () -> assertNotNull(toModerator, "a request to make an occupant known through another node a moderator is refused, not silently ignored (R40: refused with not-allowed)"),
+            () -> assertTrue(toModerator instanceof ForbiddenException, "a request to make an occupant known through another node a moderator is refused with ForbiddenException, the refusal that the method declares (R40), but was: " + toModerator),
             () -> assertEquals(Role.participant, cy.getRole(), "the remote occupant keeps the role its node announced"),
             () -> assertTrue(room.getOccupants().contains(cy), "the remote occupant is still in the room"));
     }

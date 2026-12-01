@@ -693,11 +693,30 @@ public class FMUCHandler
     }
 
     /**
+     * Returns whether a ping from the bare address of another room is for FMUC, so that the service hands it to
+     * {@link #probeReceived(JID)}: the local room has a federation with that room, in any phase, or that room is its
+     * outbound peer or on its permitted list (R54, R60). Any other ping is answered as before FMUC, and the handler is
+     * not told of it. Always false while the room may not federate (R1, R81).
+     *
+     * @param from the address that sent the ping.
+     * @return true when the ping is for FMUC.
+     */
+    synchronized boolean isProbeFromPeer(@Nonnull JID from) {
+        if ( !isEnabled() ) {
+            return false;
+        }
+        final JID peer = from.asBareJID();
+        final JID outboundPeer = room.getOutboundPeer() == null ? null : room.getOutboundPeer().asBareJID();
+        return federationWith( peer ) != null || isPermitted( peer ) || peer.equals( outboundPeer );
+    }
+
+    /**
      * Informs the handler that a ping addressed to the local room was received from the bare address of another room
-     * (R60). A ping from a node with which the room is federated counts as something received from it (R58). A ping
-     * from a room to which R48 would answer an FMUC stanza with an end notice (a permitted room or the outbound peer,
-     * with neither a federation in the Federated state nor a join in progress or awaiting its retry) is followed by an
-     * end notice, so that a node whose peer restarted learns it within one probe interval.
+     * (R60), one for which {@link #isProbeFromPeer(JID)} is true. A ping from a node with which the room is federated
+     * counts as something received from it (R58). A ping from a room to which R48 would answer an FMUC stanza with an
+     * end notice (a permitted room or the outbound peer, with neither a federation in the Federated state nor a join in
+     * progress or awaiting its retry) is followed by an end notice, so that a node whose peer restarted learns it
+     * within one probe interval.
      *
      * @param from the address that sent the ping.
      */

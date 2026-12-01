@@ -15,6 +15,12 @@
  */
 package org.jivesoftware.openfire.muc.spi;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Configuration;
+import org.apache.logging.log4j.core.config.Property;
 import org.dom4j.DocumentException;
 import org.dom4j.DocumentHelper;
 import org.dom4j.Element;
@@ -40,6 +46,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -271,6 +278,18 @@ final class FMUCTestHarness
         return room.addLocalOccupant(nickname, user, Role.participant, Affiliation.none, localPresence(nickname, user, payload));
     }
 
+    /**
+     * A user of another server joins the room under test directly (over a server-to-server connection, not through a
+     * federated node), with a presence that has no payload. The room holds this user as a local occupant whose real
+     * address is on a domain that this server does not host.
+     */
+    MUCOccupant localJoinsFromAnotherServer(String nickname, JID user) {
+        final MUCOccupant occupant = room.addLocalOccupant(nickname, user, Role.participant, Affiliation.none, localPresence(nickname, user, ""));
+        handler.join(occupant);
+        handler.propagate(occupant.getPresence(), occupant);
+        return occupant;
+    }
+
     private Presence localPresence(String nickname, JID user, String payload) {
         return presence("<presence to='" + ROOM + "/" + nickname + "'>" + payload
             + "<x xmlns='" + MUC_USER_NS + "'><item jid='" + user + "' affiliation='none' role='participant'/></x></presence>");
@@ -371,6 +390,39 @@ final class FMUCTestHarness
      */
     void receive(String xml) {
         handler.process(parse(xml));
+    }
+
+    /**
+     * Does something and returns what was logged meanwhile that a dropped stanza must not cause (R43, R72): any line at
+     * level ERROR, and any line, at any level, that carries an exception. Each is described as its logger, level, message
+     * and exception.
+     */
+    static List<String> errorsAndExceptionsLoggedDuring(Runnable action) {
+        final List<String> logged = Collections.synchronizedList(new ArrayList<>());
+        final LoggerContext context = LoggerContext.getContext(false);
+        final Configuration config = context.getConfiguration();
+        final AbstractAppender recorder = new AbstractAppender(
+            "fmuc-errors-and-exceptions-" + System.nanoTime(), null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(final LogEvent event) {
+                if (event.getLevel().isMoreSpecificThan(Level.ERROR) || event.getThrown() != null) {
+                    logged.add(event.getLoggerName() + " " + event.getLevel() + ": " + event.getMessage().getFormattedMessage() + ": " + event.getThrown());
+                }
+            }
+        };
+        recorder.start();
+        config.addAppender(recorder);
+        config.getRootLogger().addAppender(recorder, Level.ALL, null);
+        context.updateLoggers();
+        try {
+            action.run();
+        } finally {
+            config.getRootLogger().removeAppender(recorder.getName());
+            config.getAppenders().remove(recorder.getName());
+            recorder.stop();
+            context.updateLoggers();
+        }
+        return new ArrayList<>(logged);
     }
 
     /**

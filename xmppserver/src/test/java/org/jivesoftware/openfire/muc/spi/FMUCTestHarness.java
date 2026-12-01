@@ -398,14 +398,26 @@ final class FMUCTestHarness
      * and exception.
      */
     static List<String> errorsAndExceptionsLoggedDuring(Runnable action) {
+        return loggedDuring(action, event -> event.getLevel().isMoreSpecificThan(Level.ERROR) || event.getThrown() != null);
+    }
+
+    /**
+     * Does something and returns the lines at level WARN or above that the group chat code logged meanwhile, each
+     * described as its logger, level, message and exception.
+     */
+    static List<String> warningsLoggedDuring(Runnable action) {
+        return loggedDuring(action, event -> event.getLevel().isMoreSpecificThan(Level.WARN) && event.getLoggerName().startsWith("org.jivesoftware.openfire.muc"));
+    }
+
+    private static List<String> loggedDuring(Runnable action, java.util.function.Predicate<LogEvent> wanted) {
         final List<String> logged = Collections.synchronizedList(new ArrayList<>());
         final LoggerContext context = LoggerContext.getContext(false);
         final Configuration config = context.getConfiguration();
         final AbstractAppender recorder = new AbstractAppender(
-            "fmuc-errors-and-exceptions-" + System.nanoTime(), null, null, true, Property.EMPTY_ARRAY) {
+            "fmuc-log-recorder-" + System.nanoTime(), null, null, true, Property.EMPTY_ARRAY) {
             @Override
             public void append(final LogEvent event) {
-                if (event.getLevel().isMoreSpecificThan(Level.ERROR) || event.getThrown() != null) {
+                if (wanted.test(event)) {
                     logged.add(event.getLoggerName() + " " + event.getLevel() + ": " + event.getMessage().getFormattedMessage() + ": " + event.getThrown());
                 }
             }

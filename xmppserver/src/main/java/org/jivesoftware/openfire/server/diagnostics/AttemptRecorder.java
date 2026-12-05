@@ -204,6 +204,7 @@ public final class AttemptRecorder
      */
     public synchronized void finish(final Outcome outcome)
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " finish " + String.valueOf(outcome));
         if (Objects.requireNonNull(outcome, "outcome") == Outcome.IN_PROGRESS) {
             throw new IllegalArgumentException("An attempt cannot finish as in progress.");
         }
@@ -241,6 +242,7 @@ public final class AttemptRecorder
 
     public synchronized void dns(final Dns dns)
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " dns " + String.valueOf(dns));
         if (!gaveUp) {
             milestones.dns(dns);
         }
@@ -248,6 +250,7 @@ public final class AttemptRecorder
 
     public synchronized void tcp(final Tcp tcp)
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " tcp " + String.valueOf(tcp));
         if (!gaveUp) {
             milestones.tcp(tcp);
             handshakeFailedOnThisConnection = false;
@@ -256,6 +259,7 @@ public final class AttemptRecorder
 
     public synchronized void stream(final Stream stream)
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " stream " + String.valueOf(stream));
         if (!gaveUp) {
             milestones.stream(stream);
         }
@@ -274,6 +278,7 @@ public final class AttemptRecorder
      */
     public synchronized void remoteStreamError(final String errorText)
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " remoteStreamError " + String.valueOf(errorText));
         if (gaveUp) {
             return;
         }
@@ -304,6 +309,7 @@ public final class AttemptRecorder
      */
     public synchronized void authenticationStarted()
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " authenticationStarted " + "");
         authenticationStarted = true;
     }
 
@@ -313,6 +319,7 @@ public final class AttemptRecorder
      */
     public synchronized void externalAccepted()
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " externalAccepted " + "");
         externalAccepted = true;
     }
 
@@ -323,6 +330,7 @@ public final class AttemptRecorder
      */
     public synchronized void directTls(final boolean directTls)
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " directTls " + String.valueOf(directTls));
         milestones.directTls(directTls);
     }
 
@@ -360,6 +368,7 @@ public final class AttemptRecorder
      */
     public synchronized void connectionClosed()
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " connectionClosed " + "");
         final AttemptMilestones recorded = milestones.build();
         if (gaveUp || recorded.getAuthentication().isPresent() || !nothingFailedSoFar(recorded)) {
             return;
@@ -387,6 +396,7 @@ public final class AttemptRecorder
      */
     public synchronized void gaveUpWaiting(final Duration waited)
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " gaveUpWaiting " + String.valueOf(waited));
         if (gaveUp) {
             return;
         }
@@ -420,6 +430,7 @@ public final class AttemptRecorder
 
     public synchronized void tls(final Tls tls)
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " tls " + String.valueOf(tls));
         if (!gaveUp) {
             milestones.tls(tls);
             if (tls.outcome() == Tls.Outcome.HANDSHAKE_FAILED || tls.outcome() == Tls.Outcome.CERTIFICATE_REJECTED || tls.outcome() == Tls.Outcome.NOT_TLS) {
@@ -438,6 +449,7 @@ public final class AttemptRecorder
      */
     public synchronized void negotiated(final Tls tls, final Certificate certificate)
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " negotiated " + String.valueOf(tls) + ", " + String.valueOf(certificate));
         if (handshakeFailedOnThisConnection) {
             return;
         }
@@ -447,6 +459,7 @@ public final class AttemptRecorder
 
     public synchronized void certificate(final Certificate certificate)
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " certificate " + String.valueOf(certificate));
         if (!gaveUp) {
             milestones.certificate(certificate);
         }
@@ -454,6 +467,7 @@ public final class AttemptRecorder
 
     public synchronized void authentication(final Authentication authentication)
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " authentication " + String.valueOf(authentication));
         if (!gaveUp) {
             milestones.authentication(authentication);
         }
@@ -468,6 +482,7 @@ public final class AttemptRecorder
      */
     public synchronized void diagnosticLog(final List<String> lines)
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " diagnosticLog " + String.valueOf(lines));
         int warnings = 0;
         int errors = 0;
         for (final String line : lines) {
@@ -533,6 +548,7 @@ public final class AttemptRecorder
      */
     public synchronized void loggedWarning()
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " loggedWarning " + "");
         warningsLoggedElsewhere++;
     }
 
@@ -543,6 +559,7 @@ public final class AttemptRecorder
      */
     public synchronized void loggedError()
     {
+        org.jivesoftware.util.Diag.print("recorder@" + System.identityHashCode(this) + " loggedError " + "");
         errorsLoggedElsewhere++;
     }
 

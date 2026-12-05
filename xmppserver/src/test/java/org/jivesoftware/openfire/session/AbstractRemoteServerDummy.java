@@ -41,7 +41,7 @@ public class AbstractRemoteServerDummy
     /**
      * When switched to 'true', most XMPP interaction will be printed to standard-out.
      */
-    public static final boolean doLog = false;
+    public static final boolean doLog = true;
     public static long lastLog = System.currentTimeMillis();
 
     public static final String XMPP_DOMAIN = "remote-dummy.example.org";
@@ -85,7 +85,7 @@ public class AbstractRemoteServerDummy
     public static void log(final String message) {
         if (doLog) {
             long delta = System.currentTimeMillis() - lastLog;
-            System.out.println(delta + "ms: " + message);
+            org.jivesoftware.util.Diag.print("dummy +" + delta + "ms: " + message);
             lastLog = System.currentTimeMillis();
         }
     }

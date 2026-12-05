@@ -135,6 +135,7 @@ public class NettyXMPPDecoder extends ByteToMessageDecoder {
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
         final NettyConnection connection = ctx.channel().attr(CONNECTION).get();
+        org.jivesoftware.util.Diag.print("decoder.exceptionCaught channel=" + ctx.channel().id() + " connectionClosed=" + (connection == null ? "no-connection" : connection.isClosed()) + " cause=" + org.jivesoftware.util.Diag.chain(cause));
 
         if (isSslHandshakeError(cause)) {
             Log.debug("SSL Handshake error caught, closing connection: {}", connection);

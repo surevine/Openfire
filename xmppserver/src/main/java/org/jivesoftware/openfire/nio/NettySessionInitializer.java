@@ -440,6 +440,7 @@ public class NettySessionInitializer {
             // Make sure we free up resources (worker group MultiThreadIoEventLoopGroup) when the channel is closed. A close
             // that this initialiser did not start is recorded as the connection closing.
             this.channel.closeFuture().addListener(future -> {
+                org.jivesoftware.util.Diag.print("initializer.closeListener channel=" + channel.id() + " isStopped=" + isStopped.get());
                 if (!isStopped.get()) {
                     AttemptRecorder.safely(recorder::connectionClosed);
                 }

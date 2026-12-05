@@ -140,6 +140,7 @@ public class NettyOutboundConnectionHandler extends NettyConnectionHandler<Respo
      */
     @Override
     public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+        if (evt instanceof SslHandshakeCompletionEvent) { final SslHandshakeCompletionEvent e = (SslHandshakeCompletionEvent) evt; final NettyConnection c = ctx.channel().attr(NettyConnectionHandler.CONNECTION).get(); org.jivesoftware.util.Diag.print("outbound.handshakeEvent channel=" + ctx.channel().id() + " success=" + e.isSuccess() + " sslInitDone=" + sslInitDone + " connectionClosed=" + (c == null ? "no-connection" : c.isClosed()) + " cause=" + org.jivesoftware.util.Diag.chain(e.cause())); }
         if (!sslInitDone && evt instanceof SslHandshakeCompletionEvent) {
             SslHandshakeCompletionEvent event = (SslHandshakeCompletionEvent) evt;
             RespondingServerStanzaHandler stanzaHandler = (RespondingServerStanzaHandler) ctx.channel().attr(NettyConnectionHandler.HANDLER).get();

@@ -1,0 +1,55 @@
+name: OF-3507 diagnostics (never merged)
+
+on: push
+
+jobs:
+  diagnose:
+    name: Windows Java 21, runner ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    runs-on: windows-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up JDK 21 zulu
+        uses: actions/setup-java@v6
+        with:
+          java-version: 21
+          distribution: zulu
+          cache: maven
+      - name: Build without running tests
+        shell: bash
+        run: ./mvnw -B install -DskipTests -Dmaven.gitcommitid.skip=true -pl xmppserver -am
+      - name: Repeat the certificate rejection cases
+        shell: bash
+        run: |
+          mkdir -p diag
+          end=$((SECONDS + 290 * 60))
+          i=0
+          failures=0
+          lost=0
+          while [ $SECONDS -lt $end ]; do
+            i=$((i + 1))
+            if ./mvnw -B -o surefire:test -pl xmppserver -Dtest=LocalOutgoingServerSessionTest -Ddiag.onlyRejection=true -Dsurefire.failIfNoSpecifiedTests=false -Dmaven.gitcommitid.skip=true > diag/run.log 2>&1; then
+              :
+            else
+              failures=$((failures + 1))
+              cp diag/run.log "diag/failure-$i.log"
+              cp -r xmppserver/target/surefire-reports "diag/reports-$i"
+            fi
+            if grep -q "CLOSED_AFTER_HANDSHAKE" diag/run.log xmppserver/target/surefire-reports/*-output.txt 2>/dev/null; then
+              lost=$((lost + 1))
+              cat diag/run.log xmppserver/target/surefire-reports/*-output.txt > "diag/lost-$i.log" 2>/dev/null || true
+            fi
+            grep -h "Tests run:" diag/run.log | tail -1 | sed "s/^/iteration $i failures $failures lost $lost: /"
+          done
+          cp diag/run.log diag/last-run.log
+          echo "iterations=$i failures=$failures lost=$lost" | tee diag/summary.txt
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: of-3507-diag-${{ matrix.runner }}
+          path: diag

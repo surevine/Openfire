@@ -246,6 +246,10 @@ public class LocalOutgoingServerSessionTest
         throws Exception
     {
         final ExpectedOutcome expected = ExpectedOutcome.generateExpectedOutcome(localServerSettings, remoteServerSettings);
+        if (System.getProperty("diag.onlyRejection") != null) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(localServerSettings.certificateState == ServerSettings.CertificateState.INVALID && remoteServerSettings.certificateState == ServerSettings.CertificateState.VALID && localServerSettings.encryptionPolicy != Connection.TLSPolicy.disabled && remoteServerSettings.encryptionPolicy != Connection.TLSPolicy.disabled);
+        }
+        org.jivesoftware.util.Diag.print("CASE START local=" + localServerSettings + " remote=" + remoteServerSettings);
         AbstractRemoteServerDummy.log("Executing test:\n - Local Server (Initiator, Openfire, System under test) Settings: " + localServerSettings + "\n - Remote Server (Recipient, dummy/mock server) Settings: " + remoteServerSettings + "\nExpected outcome: " + expected.getConnectionState());
 
         JiveGlobals.setProperty("xmpp.domain", Fixtures.XMPP_DOMAIN);
@@ -317,6 +321,7 @@ public class LocalOutgoingServerSessionTest
                 result = LocalOutgoingServerSession.createOutgoingSession(domainPair, port, recorder);
             }
             AbstractRemoteServerDummy.log("Execute system under test: (done with execution)");
+            org.jivesoftware.util.Diag.print("CASE RESULT result=" + result + " snapshot=" + recorder.snapshot());
 
             // Verify results
             AbstractRemoteServerDummy.log("Verify results (start)");
@@ -367,6 +372,7 @@ public class LocalOutgoingServerSessionTest
             AbstractRemoteServerDummy.log("Verify results (done)");
         } finally {
             // Teardown test fixture.
+            org.jivesoftware.util.Diag.print("CASE END");
             AbstractRemoteServerDummy.log("Teardown test fixture (start)");
             trustStore.delete("unit-test");
             AbstractRemoteServerDummy.log("Teardown test fixture (start)");

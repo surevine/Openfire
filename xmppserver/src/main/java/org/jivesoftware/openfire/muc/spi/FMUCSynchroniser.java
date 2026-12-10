@@ -43,8 +43,8 @@ import java.util.function.Supplier;
  * that a joining room is sent and the reset of what the room holds for a room that joins it again.
  *
  * It is one part of a {@link FMUCHandler}, built with it for each call and sharing its room and the state that the
- * coordinator of the room's service keeps for the room. It reaches the room's occupants, its history and the sending
- * of stanzas through that handler. Every method is to be invoked by the handler while it holds the monitor of the
+ * coordinator of the room's service keeps for the room. It reaches the room's occupants and the sending of stanzas
+ * through that handler, and the room's history through the handler's {@link FMUCMessageIdentity}. Every method is to be invoked by the handler while it holds the monitor of the
  * room's state.
  *
  * @author Matthew Vivian
@@ -500,7 +500,7 @@ class FMUCSynchroniser
         // R63: what the peer missed is taken from the history as it stands before the answer's history is merged into
         // it, as merging can push a message that was never sent out of a full history (R37). It is sent after the
         // presences, as R12 orders the catch-up.
-        final List<FMUCHandler.HeldMessage> toSendBack = missedBy( peer, sendBackAfter );
+        final List<FMUCMessageIdentity.HeldMessage> toSendBack = missedBy( peer, sendBackAfter );
 
         // Occupants: admit or update those of the answer, remove those that it does not list.
         final Set<JID> announced = new HashSet<>();
@@ -523,7 +523,7 @@ class FMUCSynchroniser
         // History: what the room does not hold yet is merged in order of its original time, delivered and passed on
         // (R36). Its timestamps count as received, since the answer that holds it was taken (R62): the history it
         // holds need not be sent again.
-        handler.acceptHistory( peer, pending.history );
+        handler.messageIdentity().acceptHistory( peer, pending.history );
         for ( final Message message : pending.history ) {
             outbound.received( clock.instant(), FMUCHandler.timestampToHandBack( FMUCStanzas.parse( message, clock.instant() ) ) );
         }
@@ -567,7 +567,7 @@ class FMUCSynchroniser
         final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( subject, clock.instant() );
         final Instant now = clock.instant();
         Instant setAt = parsed.delayStamp() != null ? parsed.delayStamp() : parsed.stamp() != null ? parsed.stamp() : now;
-        if ( setAt.isAfter( now.plus( FMUCHandler.MAX_CLOCK_AHEAD ) ) ) {
+        if ( FMUCPeerPolicy.isTooFarAhead( setAt, now ) ) {
             // R49's aim: a peer cannot fix the subject by dating it in the future, which would make every later live
             // change look older here and travel down to the rooms that join this one. The text is adopted all the same
             // (R34), with the time it arrived.
@@ -601,7 +601,7 @@ class FMUCSynchroniser
      * @param pending what was kept for the join that completed.
      * @param missed the messages to send back, oldest first, as {@link #missedBy(JID, Instant)} chose them.
      */
-    private void catchUp( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCState.PendingAnswer pending, @Nonnull final List<FMUCHandler.HeldMessage> missed )
+    private void catchUp( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCState.PendingAnswer pending, @Nonnull final List<FMUCMessageIdentity.HeldMessage> missed )
     {
         final JID peer = outbound.getPeer();
         final Instant now = clock.instant();
@@ -622,8 +622,8 @@ class FMUCSynchroniser
         }
         // R63: each as a groupchat message with its original time as a delay and its identity. The peer's memory of
         // messages (R28) drops what it had received after all.
-        for ( final FMUCHandler.HeldMessage held : missed ) {
-            handler.sendVia( outbound, handler.toSend( held, peer ) );
+        for ( final FMUCMessageIdentity.HeldMessage held : missed ) {
+            handler.sendVia( outbound, handler.messageIdentity().toSend( held, peer ) );
         }
     }
 
@@ -639,13 +639,13 @@ class FMUCSynchroniser
      * @return the messages to send back, oldest first; empty when there are none.
      */
     @Nonnull
-    private List<FMUCHandler.HeldMessage> missedBy( @Nonnull final JID peer, @Nullable final Instant after )
+    private List<FMUCMessageIdentity.HeldMessage> missedBy( @Nonnull final JID peer, @Nullable final Instant after )
     {
         if ( after == null ) {
             return List.of();
         }
-        final List<FMUCHandler.HeldMessage> result = new ArrayList<>();
-        for ( final FMUCHandler.HeldMessage held : handler.heldHistory() ) {
+        final List<FMUCMessageIdentity.HeldMessage> result = new ArrayList<>();
+        for ( final FMUCMessageIdentity.HeldMessage held : handler.messageIdentity().heldHistory() ) {
             final FMUCState.Remembered remembered = held.remembered();
             if ( remembered != null && peer.equals( remembered.node() ) ) {
                 continue;
@@ -707,8 +707,8 @@ class FMUCSynchroniser
             presence.setTo( peer );
             handler.sendVia( inbound, presence );
         }
-        for ( final FMUCHandler.HeldMessage held : handler.historyFor( historyRequest ) ) {
-            handler.sendVia( inbound, handler.toSend( held, peer ) );
+        for ( final FMUCMessageIdentity.HeldMessage held : handler.messageIdentity().historyFor( historyRequest ) ) {
+            handler.sendVia( inbound, handler.messageIdentity().toSend( held, peer ) );
         }
         final Message current = room.getSubjectStanza();
         final Message subject = current == null ? FMUCStanzas.generateEmptySubject( room.getJID() ) : current;

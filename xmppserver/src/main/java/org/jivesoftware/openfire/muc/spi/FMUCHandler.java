@@ -18,7 +18,6 @@ package org.jivesoftware.openfire.muc.spi;
 import org.dom4j.Element;
 import org.dom4j.QName;
 import org.jivesoftware.openfire.XMPPServer;
-import org.jivesoftware.openfire.muc.HistoryRequest;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MUCRoomFMUCAdapter;
@@ -53,7 +52,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
@@ -72,7 +70,9 @@ import java.util.stream.Collectors;
  * peer) and those with the rooms that join it. That state is held in {@link FMUCState}; deadlines are kept by each
  * {@link FMUCFederation} and acted on when the ticker of the room's service ({@link FMUCTicker}, owned by its
  * coordinator) calls {@link #tick(Instant)}. What a join moves (the request, the answer and the catch-up, and on the
- * joined side the answer and the reset) is done by its {@link FMUCSynchroniser}.
+ * joined side the answer and the reset) is done by its {@link FMUCSynchroniser}; which rooms may federate and what a
+ * peer may claim are decided by its {@link FMUCPeerPolicy}; the memory of messages and the room's history are kept by
+ * its {@link FMUCMessageIdentity}; and private messages are handled by its {@link FMUCPrivateMessages}.
  *
  * Every method that changes state is to be invoked while holding the lock of the room.
  */
@@ -219,11 +219,6 @@ public class FMUCHandler
     static final int MAX_PEER_TEXT_LENGTH = 200;
 
     /**
-     * The value of a room's setting of who may send private messages that lets anyone send them.
-     */
-    private static final String ANYONE_MAY_SEND_PRIVATE_MESSAGES = "anyone";
-
-    /**
      * How far ahead of the local clock the time of a live subject change may be (R49).
      */
     static final Duration MAX_CLOCK_AHEAD = Duration.ofMinutes( 1 );
@@ -311,6 +306,21 @@ public class FMUCHandler
     private final FMUCSynchroniser synchroniser;
 
     /**
+     * The part that decides which rooms may federate with the room and what a peer may claim.
+     */
+    private final FMUCPeerPolicy peerPolicy;
+
+    /**
+     * The part that remembers the messages the room accepted and handles the room's history for federations.
+     */
+    private final FMUCMessageIdentity messageIdentity;
+
+    /**
+     * The part that sends, routes and returns private messages that cross a federation.
+     */
+    private final FMUCPrivateMessages privateMessages;
+
+    /**
      * Creates a handler for a room, over the state that the given coordinator keeps for it, so that every handler for
      * the room, and every copy of the room, finds the same state. A room whose service has no coordinator gets state of
      * its own, which nothing keeps after the call.
@@ -342,6 +352,9 @@ public class FMUCHandler
             this.ticker = coordinator::getTicker;
         }
         this.synchroniser = new FMUCSynchroniser( this, room, clock, settings, state, local );
+        this.peerPolicy = new FMUCPeerPolicy( room );
+        this.messageIdentity = new FMUCMessageIdentity( this, room, clock, state );
+        this.privateMessages = new FMUCPrivateMessages( this, room, clock );
     }
 
     /**
@@ -366,6 +379,9 @@ public class FMUCHandler
         this.local = new FMUCRoomLocalState();
         this.forget = () -> {};
         this.synchroniser = new FMUCSynchroniser( this, room, clock, settings, state, local );
+        this.peerPolicy = new FMUCPeerPolicy( room );
+        this.messageIdentity = new FMUCMessageIdentity( this, room, clock, state );
+        this.privateMessages = new FMUCPrivateMessages( this, room, clock );
     }
 
     /**
@@ -377,6 +393,39 @@ public class FMUCHandler
     FMUCSynchroniser synchroniser()
     {
         return synchroniser;
+    }
+
+    /**
+     * Returns the part of this handler that decides which rooms may federate with the room and what a peer may claim.
+     *
+     * @return the peer policy, which reads this handler's room.
+     */
+    @Nonnull
+    FMUCPeerPolicy peerPolicy()
+    {
+        return peerPolicy;
+    }
+
+    /**
+     * Returns the part of this handler that remembers the messages the room accepted and handles its history.
+     *
+     * @return the message identity, which shares this handler's room and state.
+     */
+    @Nonnull
+    FMUCMessageIdentity messageIdentity()
+    {
+        return messageIdentity;
+    }
+
+    /**
+     * Returns the part of this handler that sends, routes and returns private messages that cross a federation.
+     *
+     * @return the private messages part, which shares this handler's room.
+     */
+    @Nonnull
+    FMUCPrivateMessages privateMessages()
+    {
+        return privateMessages;
     }
 
     // ================================================================================================================
@@ -673,8 +722,7 @@ public class FMUCHandler
                 return false;
             }
             final JID peer = from.asBareJID();
-            final JID outboundPeer = room.getOutboundPeer() == null ? null : room.getOutboundPeer().asBareJID();
-            return federationWith( peer ) != null || isPermitted( peer ) || peer.equals( outboundPeer );
+            return federationWith( peer ) != null || peerPolicy.isPermittedOrOutboundPeer( peer );
         }
     }
 
@@ -713,7 +761,7 @@ public class FMUCHandler
                 return;
             }
             final JID outboundPeer = room.getOutboundPeer() == null ? null : room.getOutboundPeer().asBareJID();
-            if ( isPermitted( peer ) || peer.equals( outboundPeer ) ) {
+            if ( peerPolicy.isPermittedOrOutboundPeer( peer ) ) {
                 Log.debug( "(room: '{}'): Received a ping from '{}', with which this room is not federated. Sending it an end notice.", room.getJID(), peer );
                 sendStrayEndNotice( peer, !peer.equals( outboundPeer ) );
             }
@@ -780,7 +828,7 @@ public class FMUCHandler
      * @return the federation, or null when there is none.
      */
     @Nullable
-    private FMUCFederation federationWith( @Nonnull final JID peer )
+    FMUCFederation federationWith( @Nonnull final JID peer )
     {
         final FMUCFederation outbound = state.getOutbound();
         if ( outbound != null && outbound.getPeer().equals( peer ) && outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
@@ -1111,7 +1159,7 @@ public class FMUCHandler
 
             // A joining room that is taken off the permitted list is no longer federated (R51).
             for ( final FMUCFederation inbound : new ArrayList<>( state.getInbound() ) ) {
-                if ( !isPermitted( inbound.getPeer() ) ) {
+                if ( !peerPolicy.isPermitted( inbound.getPeer() ) ) {
                     endInbound( inbound, FMUCCause.NO_LONGER_PERMITTED );
                 }
             }
@@ -1148,8 +1196,8 @@ public class FMUCHandler
                     // subject change) is passed on by this handler when it accepts it from that node (R22), with the author
                     // and identity it came with; the room's broadcast of it is not sent a second time.
                     Log.trace( "(room: '{}'): Not propagating a stanza of an occupant known through another node; it was passed on when it was accepted: {}", room.getJID(), stanza.toXML() );
-                } else if ( stanza instanceof Message && isPrivateMessage( (Message) stanza ) ) {
-                    sendPrivateMessage( (Message) stanza, sender );
+                } else if ( stanza instanceof Message && FMUCPrivateMessages.isPrivateMessage( (Message) stanza ) ) {
+                    privateMessages.sendPrivateMessage( (Message) stanza, sender );
                 } else if ( stanza instanceof Presence ) {
                     final Presence presence = (Presence) stanza;
                     final boolean leave = presence.getType() == Presence.Type.unavailable && !isNicknameChange( presence );
@@ -1171,7 +1219,7 @@ public class FMUCHandler
                     if ( message.getBody() != null ) {
                         // A message of a local occupant is given its identity here; one accepted from a node carries the
                         // identity that the handler wrote as the room's own stanza-id when it accepted it (R28).
-                        identity = sender.getFmucNode() == null ? identifyLocalMessage( message, sender ) : FMUCStanzas.ownStanzaId( message, room.getJID() );
+                        identity = sender.getFmucNode() == null ? messageIdentity.identifyLocalMessage( message, sender ) : FMUCStanzas.ownStanzaId( message, room.getJID() );
                     }
                     sendToFederatedNodes( message, sender, identity );
                 } else {
@@ -1312,7 +1360,7 @@ public class FMUCHandler
      * @param template what happened, as an SLF4J message template without the room.
      * @param args the arguments of the template.
      */
-    private void dropped( @Nullable final JID sender, @Nullable final Packet stanza, @Nonnull final String template, @Nonnull final Object... args )
+    void dropped( @Nullable final JID sender, @Nullable final Packet stanza, @Nonnull final String template, @Nonnull final Object... args )
     {
         // A peer chooses some of what is logged here (addresses, nicknames, reasons): it is kept on one line.
         final String what = MessageFormatter.arrayFormat( template, args ).getMessage().replaceAll( "\\p{Cntrl}", " " );
@@ -1495,42 +1543,6 @@ public class FMUCHandler
     // ================================================================================================================
 
     /**
-     * Decides whether a room may join the local room (R2, R3). A room may join only when its bare address is on the
-     * list of permitted rooms; an unset or empty list permits no room. A room never federates with itself, and does
-     * not accept a join from the room that it is itself configured to join.
-     *
-     * @param joiningPeer the bare address of the room that asks to join.
-     * @return the reason for refusing the room, or null when it may join.
-     */
-    @Nullable
-    private String refusalReason( @Nonnull final JID joiningPeer )
-    {
-        if ( joiningPeer.equals( room.getJID() ) ) {
-            return "A room does not federate with itself.";
-        }
-        final JID outboundPeer = room.getOutboundPeer();
-        if ( outboundPeer != null && joiningPeer.equals( outboundPeer.asBareJID() ) ) {
-            return "This room is configured to join " + joiningPeer + ", so it does not accept a join from that room.";
-        }
-        if ( !isPermitted( joiningPeer ) ) {
-            return "This room does not permit " + joiningPeer + " to join it.";
-        }
-        return null;
-    }
-
-    /**
-     * Returns whether a room is on the list of rooms that are permitted to join the local room (R3).
-     *
-     * @param peer the bare address of the room.
-     * @return true when the room is listed.
-     */
-    private boolean isPermitted( @Nonnull final JID peer )
-    {
-        final Set<JID> permitted = room.getPermittedNodes();
-        return permitted != null && permitted.contains( peer );
-    }
-
-    /**
      * Refuses a join request (R4): one presence from the room's bare address to the joining room's bare address.
      *
      * @param peer the bare address of the joining room.
@@ -1551,7 +1563,7 @@ public class FMUCHandler
     private void processFromRoomThatIsNotFederated( @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
     {
         if ( parsed.kind() == FMUCStanzas.Kind.JOIN_REQUEST ) {
-            final String reason = refusalReason( parsed.peer() );
+            final String reason = peerPolicy.refusalReason( parsed.peer() );
             if ( reason != null ) {
                 refuse( parsed.peer(), reason );
             } else {
@@ -1564,7 +1576,7 @@ public class FMUCHandler
             // that it joins again.
             final JID peer = parsed.peer();
             final JID outboundPeer = room.getOutboundPeer() == null ? null : room.getOutboundPeer().asBareJID();
-            if ( isPermitted( peer ) || peer.equals( outboundPeer ) ) {
+            if ( peerPolicy.isPermittedOrOutboundPeer( peer ) ) {
                 Log.debug( "(room: '{}'): Answering a stanza from '{}', with which this room is not federated, with an end notice: {}", room.getJID(), peer, stanza.toXML() );
                 sendStrayEndNotice( peer, !peer.equals( outboundPeer ) );
                 return;
@@ -1606,7 +1618,7 @@ public class FMUCHandler
     {
         inbound.received( clock.instant(), timestampToHandBack( parsed ) );
         if ( parsed.kind() == FMUCStanzas.Kind.JOIN_REQUEST ) {
-            if ( !isPermitted( parsed.peer() ) ) {
+            if ( !peerPolicy.isPermitted( parsed.peer() ) ) {
                 refuse( parsed.peer(), "This room does not permit " + parsed.peer() + " to join it." );
                 return;
             }
@@ -1629,7 +1641,7 @@ public class FMUCHandler
      */
     private void processJoinRequestFromInterruptedNode( @Nonnull final FMUCFederation inbound, @Nonnull final Presence request, @Nonnull final FMUCStanzas.Parsed parsed )
     {
-        final String reason = refusalReason( parsed.peer() );
+        final String reason = peerPolicy.refusalReason( parsed.peer() );
         if ( reason != null ) {
             refuse( parsed.peer(), reason );
             return;
@@ -1672,10 +1684,10 @@ public class FMUCHandler
                 if ( federation.isConfirming() ) {
                     synchroniser.removeUnconfirmed( federation );
                 }
-                routePrivateMessage( node, (Message) stanza, parsed );
+                privateMessages.routePrivateMessage( node, (Message) stanza, parsed );
                 break;
             case ERROR:
-                returnedPrivateMessage( node, stanza, parsed );
+                privateMessages.returnedPrivateMessage( node, stanza, parsed );
                 break;
             case COLLISION:
                 collisionReceived( federation, stanza, parsed );
@@ -1687,7 +1699,7 @@ public class FMUCHandler
                 }
                 if ( parsed.delayed() ) {
                     // History passed on by the node, or messages that it sends back after a join (R36, R63).
-                    acceptHistory( node, List.of( (Message) stanza ) );
+                    messageIdentity.acceptHistory( node, List.of( (Message) stanza ) );
                 } else {
                     deliverMessage( node, (Message) stanza, parsed );
                 }
@@ -1851,7 +1863,7 @@ public class FMUCHandler
     private void admit( @Nonnull final JID node, @Nonnull final Presence presence, @Nonnull final FMUCStanzas.Parsed parsed )
     {
         final JID author = parsed.author();
-        if ( isOfThisServer( author ) ) {
+        if ( FMUCPeerPolicy.isOfThisServer( author ) ) {
             // R44: a node may not announce a user of a domain this server hosts, so that it can neither speak for that
             // user nor receive the private messages sent to that user's nickname (R30).
             dropped( presence.getFrom(), presence, "Dropping the announcement by '{}' of '{}', a user of a domain that this server hosts.", node, author );
@@ -2122,14 +2134,14 @@ public class FMUCHandler
         // A room delivers a given message once (R28): a message that it already holds is dropped, also when it comes
         // back in another way than it first arrived.
         final String identity = parsed.originId();
-        if ( remembered( identity, stripped ) != null ) {
+        if ( messageIdentity.remembered( identity, stripped ) != null ) {
             Log.trace( "(room: '{}'): Dropping a message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
             return;
         }
         // The identity is kept with the history and the conversation log as the room's own stanza-id. A message without
         // one is given none: a node never invents an identity for a message that it did not first accept.
         FMUCStanzas.setOwnStanzaId( stripped, room.getJID(), identity );
-        remember( identity, stripped, node, author.getUserAddress(), clock.instant() );
+        messageIdentity.remember( identity, stripped, node, author.getUserAddress(), clock.instant() );
         final Message toPassOn = stripped.createCopy();
         room.deliverFederatedMessage( stripped, author );
         // Passed on to every other federated node with its author and identity unchanged (R22).
@@ -2148,203 +2160,13 @@ public class FMUCHandler
      * @return the same stanza.
      */
     @Nonnull
-    private static <S extends Packet> S withOccupantId( @Nonnull final S stanza, @Nullable final MUCOccupant author )
+    static <S extends Packet> S withOccupantId( @Nonnull final S stanza, @Nullable final MUCOccupant author )
     {
         stanza.getElement().elements( OCCUPANT_ID ).forEach( stanza.getElement()::remove );
         if ( author != null && author.getOccupantId() != null ) {
             stanza.getElement().addElement( OCCUPANT_ID ).addAttribute( "id", author.getOccupantId() );
         }
         return stanza;
-    }
-
-    // ================================================================================================================
-    // Private messages (R30, R31)
-    // ================================================================================================================
-
-    /**
-     * Returns whether a message that the room hands to the handler is a private message: one that is not a groupchat
-     * message or an error, addressed to an occupant's nickname.
-     *
-     * @param message the message.
-     * @return true for a private message.
-     */
-    private static boolean isPrivateMessage( @Nonnull final Message message )
-    {
-        return message.getType() != Message.Type.groupchat && message.getType() != Message.Type.error
-            && message.getTo() != null && message.getTo().getResource() != null;
-    }
-
-    /**
-     * Returns the occupant that holds a nickname in the room, compared without regard to case.
-     *
-     * @param nickname the nickname.
-     * @return the occupant, or null when no occupant holds it.
-     */
-    @Nullable
-    private MUCOccupant occupantWithNickname( @Nullable final String nickname )
-    {
-        if ( nickname == null ) {
-            return null;
-        }
-        for ( final MUCOccupant occupant : room.getOccupants() ) {
-            if ( sameNickname( nickname, occupant.getNickname() ) ) {
-                return occupant;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * Sends a private message of a local occupant to an occupant known through a node (R30): to that occupant's
-     * nickname in the room of the node it is known through, from the sender's occupant address, with 'fmuc from' the
-     * sender's real address. Never to the occupant's real address (R23). The room has applied its own rule on who may
-     * send private messages before it hands the message over. A message for an occupant that is not known through a
-     * node, or whose federation does not let anything be sent, is not sent.
-     *
-     * @param message the private message, as the room hands it over.
-     * @param sender the local occupant that sent it.
-     */
-    private void sendPrivateMessage( @Nonnull final Message message, @Nonnull final MUCOccupant sender )
-    {
-        final MUCOccupant recipient = occupantWithNickname( message.getTo().getResource() );
-        if ( recipient == null || recipient.getFmucNode() == null || sender.getUserAddress() == null || sender.getOccupantJID() == null ) {
-            Log.trace( "(room: '{}'): Not sending a private message that is not for an occupant known through another node: {}", room.getJID(), message.toXML() );
-            return;
-        }
-        final FMUCFederation federation = federationWith( recipient.getFmucNode() );
-        if ( federation == null ) {
-            Log.debug( "(room: '{}'): Not sending a private message to '{}': the room has no federation with '{}'.", room.getJID(), recipient.getNickname(), recipient.getFmucNode() );
-            return;
-        }
-        final Message toSend = FMUCStanzas.enrich( message, sender.getUserAddress(), clock.instant(), null );
-        toSend.setFrom( sender.getOccupantJID() );
-        toSend.setTo( new JID( recipient.getFmucNode().getNode(), recipient.getFmucNode().getDomain(), recipient.getNickname() ) );
-        sendVia( federation, toSend );
-    }
-
-    /**
-     * Routes a private message that a node sent for one of the occupants known through it (R30, R31). A message for a
-     * local occupant is delivered to them from the sender's occupant address in the local room; one for an occupant
-     * known through another node is passed on to that node; one for a nickname that is not in the room is returned to
-     * the sending node as an error ('item-not-found') with its 'fmuc' element. A message whose sender the room does not
-     * know through the sending node is dropped (R44), and so is one for an occupant known through the sending node.
-     *
-     * @param node the bare address of the node that sent the message.
-     * @param message the message.
-     * @param parsed the message as parsed.
-     */
-    private void routePrivateMessage( @Nonnull final JID node, @Nonnull final Message message, @Nonnull final FMUCStanzas.Parsed parsed )
-    {
-        final MUCOccupant sender = occupantThrough( node, parsed.author() );
-        if ( sender == null ) {
-            dropped( message.getFrom(), message, "Dropping a private message from '{}' for '{}', which the room does not know through that node.", node, parsed.author() );
-            return;
-        }
-        final MUCOccupant recipient = occupantWithNickname( message.getTo().getResource() );
-        if ( recipient == null ) {
-            // R31: returned to the address it came from, from the address it was sent to, keeping its 'fmuc' element so
-            // that the node can find its occupant.
-            returnPrivateMessage( node, message, PacketError.Condition.item_not_found );
-            return;
-        }
-        if ( recipient.getFmucNode() == null ) {
-            // R30: the room's own rule on who may send private messages applies before delivery to a local occupant. A
-            // remote occupant's announced role counts for nothing but voice and the subject (R39), so only a room that
-            // lets anyone send private messages delivers one from another node; any other refuses it as forbidden.
-            if ( !ANYONE_MAY_SEND_PRIVATE_MESSAGES.equals( room.getPrivateMessagePolicy() ) ) {
-                dropped( message.getFrom(), message, "Refusing a private message from '{}' by '{}': this room lets '{}' send private messages.", node, sender.getUserAddress(), room.getPrivateMessagePolicy() );
-                returnPrivateMessage( node, message, PacketError.Condition.forbidden );
-                return;
-            }
-            final Message stripped = withOccupantId( FMUCStanzas.strip( message ), sender );
-            stripped.setFrom( sender.getOccupantJID() );
-            stripped.setTo( recipient.getOccupantJID() );
-            room.deliverFederatedPrivateMessage( stripped, sender, recipient );
-            return;
-        }
-        if ( recipient.getFmucNode().equals( node ) ) {
-            dropped( message.getFrom(), message, "Dropping a private message from '{}' for '{}', an occupant known through that same node.", node, recipient.getNickname() );
-            return;
-        }
-        final FMUCFederation other = federationWith( recipient.getFmucNode() );
-        if ( other == null ) {
-            Log.debug( "(room: '{}'): Not passing on a private message to '{}': the room has no federation with '{}'.", room.getJID(), recipient.getNickname(), recipient.getFmucNode() );
-            return;
-        }
-        final Message toSend = withOccupantId( FMUCStanzas.enrich( message, sender.getUserAddress(), clock.instant(), null ), sender );
-        toSend.setFrom( sender.getOccupantJID() );
-        toSend.setTo( new JID( recipient.getFmucNode().getNode(), recipient.getFmucNode().getDomain(), recipient.getNickname() ) );
-        sendVia( other, toSend );
-    }
-
-    /**
-     * Returns a private message that a node sent to the address it came from, from the address it was sent to, as an
-     * error with the given condition, keeping its 'fmuc' element so that the node can find its occupant (R30, R31).
-     *
-     * @param node the bare address of the node that sent the message.
-     * @param message the message as received.
-     * @param condition the condition of the error.
-     */
-    private void returnPrivateMessage( @Nonnull final JID node, @Nonnull final Message message, @Nonnull final PacketError.Condition condition )
-    {
-        final Message error = message.createCopy();
-        error.setType( Message.Type.error );
-        error.setError( condition );
-        error.setFrom( message.getTo() );
-        error.setTo( message.getFrom() );
-        final FMUCFederation federation = federationWith( node );
-        if ( federation != null ) {
-            sendVia( federation, error );
-        }
-    }
-
-    /**
-     * Handles an error with an 'fmuc' element that a node returned (R31): a private message that could not be delivered
-     * there, which comes back as a message with the condition 'item-not-found'. When 'fmuc from' names a local occupant, the error is delivered to them, without the 'fmuc' element, from
-     * the occupant address in the local room that the message was sent to. When it names an occupant known through
-     * another node, the error is passed back to that node. Any other error is logged and changes nothing (R55).
-     *
-     * @param node the bare address of the node that returned the error.
-     * @param stanza the error stanza.
-     * @param parsed the error as parsed.
-     */
-    private void returnedPrivateMessage( @Nonnull final JID node, @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
-    {
-        if ( !( stanza instanceof Message ) || parsed.error() != PacketError.Condition.item_not_found || parsed.author() == null || parsed.nickname() == null ) {
-            Log.debug( "(room: '{}'): An error returned by '{}' changes nothing: {}", room.getJID(), node, stanza.toXML() );
-            return;
-        }
-        // A node returns only what was sent to one of its own occupants: the nickname it comes from must be held by an
-        // occupant known through that node (R44), or anything could be delivered to any local occupant from any name.
-        final MUCOccupant returnedBy = occupantWithNickname( parsed.nickname() );
-        if ( returnedBy == null || !node.equals( returnedBy.getFmucNode() ) ) {
-            dropped( stanza.getFrom(), stanza, "Dropping an error returned by '{}' from '{}', which is not the nickname of an occupant known through that node.", node, parsed.nickname() );
-            return;
-        }
-        final JID from = new JID( room.getJID().getNode(), room.getJID().getDomain(), parsed.nickname() );
-        for ( final MUCOccupant occupant : room.getOccupants() ) {
-            if ( !parsed.author().equals( occupant.getUserAddress() ) ) {
-                continue;
-            }
-            if ( occupant.getFmucNode() == null ) {
-                final Message error = FMUCStanzas.strip( (Message) stanza );
-                error.setFrom( from );
-                error.setTo( occupant.getUserAddress() );
-                occupant.send( error );
-                return;
-            }
-            if ( !occupant.getFmucNode().equals( node ) ) {
-                final FMUCFederation other = federationWith( occupant.getFmucNode() );
-                if ( other != null ) {
-                    final Message error = (Message) stanza.createCopy();
-                    error.setFrom( from );
-                    error.setTo( new JID( occupant.getFmucNode().getNode(), occupant.getFmucNode().getDomain(), occupant.getNickname() ) );
-                    sendVia( other, error );
-                }
-                return;
-            }
-        }
-        Log.debug( "(room: '{}'): An error returned by '{}' names no occupant that it can be given to: {}", room.getJID(), node, stanza.toXML() );
     }
 
     /**
@@ -2376,7 +2198,7 @@ public class FMUCHandler
         // given the time of receipt, and one dated more than a minute ahead of the local clock is refused.
         final Instant now = clock.instant();
         final Instant madeAt = parsed.stamp() == null ? now : parsed.stamp();
-        if ( madeAt.isAfter( now.plus( MAX_CLOCK_AHEAD ) ) ) {
+        if ( FMUCPeerPolicy.isTooFarAhead( madeAt, now ) ) {
             dropped( message.getFrom(), message, "Refusing a subject change from '{}' dated {}, which is more than {} ahead of this server's clock. The clocks of the two servers differ.", node, madeAt, MAX_CLOCK_AHEAD );
             return;
         }
@@ -2453,331 +2275,6 @@ public class FMUCHandler
             j += Character.charCount( b );
         }
         return Integer.compare( one.length() - i, other.length() - j );
-    }
-
-    // ================================================================================================================
-    // Message identity (R28)
-    // ================================================================================================================
-
-    /**
-     * Fills the memory of messages from the room's history, once: it is kept in memory only, so after a restart (or
-     * when FMUC is first used for the room) the messages that the history holds are remembered by the keys they still
-     * carry. A message stored before a restart, or before this profile existed, has no identity of its own and is
-     * recognised by its second key. Where such a message came from is not known.
-     */
-    private void ensureMemory()
-    {
-        if ( state.isMemoryBuilt() ) {
-            return;
-        }
-        state.memoryBuilt();
-        for ( final Message stored : room.getHistory( null ) ) {
-            if ( stored.getBody() == null ) {
-                continue;
-            }
-            state.rememberMessage( new FMUCState.Remembered( FMUCStanzas.ownStanzaId( stored, room.getJID() ),
-                FMUCStanzas.fallbackKey( stored ).orElse( null ), FMUCState.Source.UNKNOWN, null, null, FMUCStanzas.acceptedStamp( stored ) ) );
-        }
-    }
-
-    /**
-     * Returns what the room remembers of a message, matching either key (R28).
-     *
-     * @param originIdOrNull the identity of the message, or null.
-     * @param message the message, whose nickname, 'id' attribute and body give the second key.
-     * @return what is remembered, or null when the room does not hold the message.
-     */
-    @Nullable
-    private FMUCState.Remembered remembered( @Nullable final String originIdOrNull, @Nonnull final Message message )
-    {
-        ensureMemory();
-        return state.findMessage( originIdOrNull, FMUCStanzas.fallbackKey( message ).orElse( null ) );
-    }
-
-    /**
-     * Remembers a message that the room accepted (R28).
-     *
-     * @param originIdOrNull the identity of the message, or null when it has none.
-     * @param message the message, whose nickname, 'id' attribute and body give the second key.
-     * @param node the bare address of the node it came from, or null for a message of a local occupant.
-     * @param author the real address of its author.
-     * @param acceptedAt the time at which the room accepted it.
-     */
-    private void remember( @Nullable final String originIdOrNull, @Nonnull final Message message, @Nullable final JID node, @Nullable final JID author, @Nonnull final Instant acceptedAt )
-    {
-        ensureMemory();
-        state.rememberMessage( new FMUCState.Remembered( originIdOrNull, FMUCStanzas.fallbackKey( message ).orElse( null ),
-            node == null ? FMUCState.Source.LOCAL : FMUCState.Source.NODE, node, author, acceptedAt ) );
-    }
-
-    /**
-     * Returns the identity of a message that a local occupant sent, and remembers the message (R28): the 'id' of the
-     * stanza-id that the room gave it, or a new UUID where stanza ids are switched off.
-     *
-     * @param message the message, as the room broadcasts it.
-     * @param sender the local occupant that sent it.
-     * @return the identity of the message.
-     */
-    @Nonnull
-    private String identifyLocalMessage( @Nonnull final Message message, @Nonnull final MUCOccupant sender )
-    {
-        final String own = FMUCStanzas.ownStanzaId( message, room.getJID() );
-        final String identity = own != null ? own : UUID.randomUUID().toString();
-        remember( identity, message, null, sender.getUserAddress(), clock.instant() );
-        return identity;
-    }
-
-    // ================================================================================================================
-    // History (R35 to R37)
-    // ================================================================================================================
-
-    /**
-     * A message in the history of the room, with what the room remembers of it.
-     *
-     * @param message the message as the room holds it.
-     * @param remembered what the room remembers of it, or null when it remembers nothing.
-     * @param acceptedAt the time at which the room accepted it: as remembered, otherwise the time that its last
-     * delayed-delivery element states, or null when neither is known.
-     */
-    record HeldMessage( Message message, FMUCState.Remembered remembered, Instant acceptedAt ) {}
-
-    /**
-     * Returns the messages in the history of the room, oldest first, with what the room remembers of each.
-     *
-     * @return the history.
-     */
-    @Nonnull
-    List<HeldMessage> heldHistory()
-    {
-        ensureMemory();
-        final List<HeldMessage> result = new ArrayList<>();
-        for ( final Message stored : room.getHistory( null ) ) {
-            if ( stored.getBody() == null ) {
-                continue;
-            }
-            final FMUCState.Remembered remembered = state.findMessage( FMUCStanzas.ownStanzaId( stored, room.getJID() ), FMUCStanzas.fallbackKey( stored ).orElse( null ) );
-            final Instant acceptedAt = remembered != null && remembered.acceptedAt() != null ? remembered.acceptedAt() : FMUCStanzas.acceptedStamp( stored );
-            result.add( new HeldMessage( stored, remembered, acceptedAt ) );
-        }
-        return result;
-    }
-
-    /**
-     * Returns the history that the answer to a join request holds (R35): all the history that the room holds, or, when
-     * the request has a 'history' element, as much as that asks for, as it is honoured for a user, except that 'since'
-     * and 'seconds' are compared with the time at which this room accepted each message.
-     *
-     * @param request the history that the request asked for, or null.
-     * @return the history to send, oldest first.
-     */
-    @Nonnull
-    List<HeldMessage> historyFor( @Nullable final HistoryRequest request )
-    {
-        final List<HeldMessage> all = heldHistory();
-        if ( request == null || ( request.getMaxChars() < 0 && request.getMaxStanzas() < 0 && request.getSeconds() < 0 && request.getSince() == null ) ) {
-            return all;
-        }
-        if ( request.getMaxChars() == 0 ) {
-            return Collections.emptyList();
-        }
-        final Instant now = clock.instant();
-        final Instant since = request.getSince() == null ? null : request.getSince().toInstant();
-        final LinkedList<HeldMessage> result = new LinkedList<>();
-        int characters = 0;
-        int stanzas = 0;
-        for ( int i = all.size() - 1; i >= 0; i-- ) {
-            final HeldMessage held = all.get( i );
-            final Instant acceptedAt = held.acceptedAt();
-            if ( since != null && acceptedAt != null && acceptedAt.isBefore( since ) ) {
-                continue;
-            }
-            if ( request.getSeconds() > -1 && acceptedAt != null && Duration.between( acceptedAt, now ).getSeconds() >= request.getSeconds() ) {
-                continue;
-            }
-            characters += held.message().getBody().length();
-            if ( request.getMaxChars() > -1 && characters > request.getMaxChars() ) {
-                break;
-            }
-            stanzas++;
-            if ( request.getMaxStanzas() > -1 && stanzas > request.getMaxStanzas() ) {
-                break;
-            }
-            result.addFirst( held );
-        }
-        return result;
-    }
-
-    /**
-     * Builds the stanza with which a message of the room's history is sent to another node (R35, R63): with its
-     * original time, its author, the time this room accepted it and its identity where the room has one. A stored
-     * message for which the room has no identity is sent without one.
-     *
-     * @param held the message.
-     * @param to the address to send it to.
-     * @return the stanza to send.
-     */
-    @Nonnull
-    Message toSend( @Nonnull final HeldMessage held, @Nonnull final JID to )
-    {
-        final Message stored = held.message();
-        final String own = FMUCStanzas.ownStanzaId( stored, room.getJID() );
-        final String identity = own != null ? own : held.remembered() == null ? null : held.remembered().originId();
-        final Instant acceptedAt = held.acceptedAt() == null ? clock.instant() : held.acceptedAt();
-        return FMUCStanzas.storedMessage( stored, room.getJID(), to, authorOf( held ), acceptedAt, identity );
-    }
-
-    /**
-     * Returns the real address of the author of a message of the room's history: as remembered, otherwise as the
-     * delayed-delivery element records it where the room is not anonymous, otherwise the author's occupant address.
-     *
-     * @param held the message.
-     * @return the address to name as its author.
-     */
-    @Nonnull
-    private JID authorOf( @Nonnull final HeldMessage held )
-    {
-        if ( held.remembered() != null && held.remembered().author() != null ) {
-            return held.remembered().author();
-        }
-        final Message stored = held.message();
-        final Element delay = stored.getChildElement( "delay", "urn:xmpp:delay" );
-        if ( delay != null && delay.attributeValue( "from" ) != null ) {
-            try {
-                final JID recorded = new JID( delay.attributeValue( "from" ) );
-                if ( recorded.getNode() != null && !recorded.asBareJID().equals( room.getJID() ) ) {
-                    return recorded;
-                }
-            } catch ( final IllegalArgumentException e ) {
-                Log.trace( "(room: '{}'): The delayed-delivery element of a stored message names no valid address.", room.getJID() );
-            }
-        }
-        final String nickname = stored.getFrom() == null ? null : stored.getFrom().getResource();
-        return new JID( room.getJID().getNode(), room.getJID().getDomain(), nickname );
-    }
-
-    /**
-     * Accepts history from a node (R36, R46): history of a join answer, history that the node passes on, or messages
-     * that it sends back after a join. Each message that the room does not already hold (R28) and whose author may be
-     * named (R46) is merged into the room's history in order of its original time, written to the conversation log,
-     * announced to plugins and delivered to every local occupant present as a delayed message, by the room; and is
-     * passed on with its delay to every other federated node.
-     *
-     * @param node the bare address of the node that sent the messages.
-     * @param received the messages as received, in order of arrival.
-     */
-    void acceptHistory( @Nonnull final JID node, @Nonnull final List<Message> received )
-    {
-        final Instant now = clock.instant();
-        final List<AcceptedHistory> accepted = new ArrayList<>();
-        for ( final Message message : received ) {
-            final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( message, now );
-            if ( parsed.kind() != FMUCStanzas.Kind.MESSAGE || !parsed.delayed() ) {
-                continue;
-            }
-            final String identity = parsed.originId();
-            if ( remembered( identity, message ) != null ) {
-                Log.trace( "(room: '{}'): Dropping a history message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
-                continue;
-            }
-            final String refusal = historyRefusal( node, parsed );
-            if ( refusal != null ) {
-                dropped( message.getFrom(), message, "Refusing a history message from '{}': {}.", node, refusal );
-                continue;
-            }
-            Instant original = parsed.delayStamp() == null ? now : parsed.delayStamp();
-            if ( original.isAfter( now.plus( MAX_CLOCK_AHEAD ) ) ) {
-                // As R49 for a subject: a node cannot make its messages the newest of the room's history for good by
-                // dating them in the future. Such a message is kept with the time it arrived.
-                Log.debug( "(room: '{}'): A history message from '{}' is dated {}, more than {} ahead of this server's clock; it is kept with the time it arrived.", room.getJID(), node, original, MAX_CLOCK_AHEAD );
-                original = now;
-            }
-            // The author of history may have left, so no occupant identifier of this room can be given to it.
-            final Message stripped = withOccupantId( FMUCStanzas.strip( message ), null );
-            stripped.setFrom( new JID( room.getJID().getNode(), room.getJID().getDomain(), parsed.nickname() ) );
-            stripped.setTo( room.getJID() );
-            FMUCStanzas.withDelay( stripped, original, room.getJID() );
-            FMUCStanzas.setOwnStanzaId( stripped, room.getJID(), identity );
-            remember( identity, message, node, parsed.author(), now );
-            accepted.add( new AcceptedHistory( stripped, parsed.author(), identity, original ) );
-        }
-        if ( accepted.isEmpty() ) {
-            return;
-        }
-        // In order of original time; messages of the same time keep their order of arrival.
-        accepted.sort( Comparator.comparing( AcceptedHistory::original ) );
-        room.mergeHistory( accepted.stream().map( AcceptedHistory::message ).collect( Collectors.toList() ),
-            accepted.stream().map( AcceptedHistory::author ).collect( Collectors.toList() ) );
-        passOnHistory( node, accepted, now );
-    }
-
-    /**
-     * A history message that the room accepted from a node.
-     *
-     * @param message the message as the room holds it.
-     * @param author the real address of its author.
-     * @param identity its identity, or null.
-     * @param original its original time.
-     */
-    private record AcceptedHistory( Message message, JID author, String identity, Instant original ) {}
-
-    /**
-     * Decides whether a new history message may be accepted from a node (R46): a peer cannot add to the room's
-     * permanent record words attributed to an occupant that the room knows locally or through another node, or to a
-     * user of a domain that this server hosts.
-     *
-     * @param node the bare address of the node that sent the message.
-     * @param parsed the message as parsed.
-     * @return the reason for refusing it, or null when it may be accepted.
-     */
-    @Nullable
-    private String historyRefusal( @Nonnull final JID node, @Nonnull final FMUCStanzas.Parsed parsed )
-    {
-        final JID author = parsed.author();
-        if ( isOfThisServer( author ) ) {
-            return "its author is a user of this server";
-        }
-        if ( room.isNicknameReserved( parsed.nickname() ) ) {
-            return "its nickname is reserved for a member of this room";
-        }
-        for ( final MUCOccupant occupant : room.getOccupants() ) {
-            if ( node.equals( occupant.getFmucNode() ) ) {
-                continue;
-            }
-            if ( author.equals( occupant.getUserAddress() ) ) {
-                return "its author is an occupant that the room knows other than through that node";
-            }
-            if ( sameNickname( parsed.nickname(), occupant.getNickname() ) ) {
-                return "its nickname is held by an occupant that the room knows other than through that node";
-            }
-        }
-        return null;
-    }
-
-    /**
-     * Passes history that the room accepted from a node on to every other federated node (R22, R36), with its original
-     * time, its author and its identity unchanged.
-     *
-     * @param source the bare address of the node that the history came from.
-     * @param accepted the history, in order of original time.
-     * @param acceptedAt the time at which the room accepted it.
-     */
-    private void passOnHistory( @Nonnull final JID source, @Nonnull final List<AcceptedHistory> accepted, @Nonnull final Instant acceptedAt )
-    {
-        final List<FMUCFederation> others = new ArrayList<>();
-        final FMUCFederation outbound = state.getOutbound();
-        if ( outbound != null && outbound.getPhase() == FMUCFederation.Phase.FEDERATED && !outbound.getPeer().equals( source ) ) {
-            others.add( outbound );
-        }
-        for ( final FMUCFederation inbound : state.getInbound() ) {
-            if ( inbound.getPhase() == FMUCFederation.Phase.FEDERATED && !inbound.getPeer().equals( source ) ) {
-                others.add( inbound );
-            }
-        }
-        for ( final FMUCFederation other : others ) {
-            for ( final AcceptedHistory history : accepted ) {
-                sendVia( other, FMUCStanzas.storedMessage( history.message(), room.getJID(), other.getPeer(), history.author(), acceptedAt, history.identity() ) );
-            }
-        }
     }
 
     // ================================================================================================================
@@ -3131,20 +2628,6 @@ public class FMUCHandler
     private boolean isStoppedByClustering()
     {
         return room.isFederationEnabled() && FMUC_ENABLED.getValue() && room.isClusteringStarted();
-    }
-
-    /**
-     * Returns whether an address is on a domain that this server hosts: its own XMPP domain, or the domain of one of
-     * its components (such as a conference service, whose occupant addresses name the users of its rooms). A node may
-     * not announce such an address (R44), nor attribute history to it (R46).
-     *
-     * @param address an address that a node sent.
-     * @return true when the address belongs to this server.
-     */
-    private static boolean isOfThisServer( @Nonnull final JID address )
-    {
-        final XMPPServer server = XMPPServer.getInstance();
-        return server.isLocal( address ) || server.matchesComponent( address );
     }
 
     /**

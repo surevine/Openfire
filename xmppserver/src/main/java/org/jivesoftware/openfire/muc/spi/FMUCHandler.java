@@ -427,7 +427,7 @@ public class FMUCHandler
                         retryJoin( outbound );
                     } catch ( final RuntimeException e ) {
                         // Keep a retry scheduled, so that one failure to build a request does not stop the room
-                        // joining for good (finding 7).
+                        // joining for good.
                         Log.warn( "(room: '{}'): Could not send a join request to '{}'. The room tries again later.", room.getJID(), outbound.getPeer(), e );
                         state.pending = null;
                         outbound.joinFailed( FMUCCause.JOIN_REQUEST_NOT_SENT, now, s );
@@ -1784,7 +1784,7 @@ public class FMUCHandler
      */
     private void refused( @Nonnull final FMUCFederation outbound, @Nullable final String peerText )
     {
-        // The text is the peer's: keep it short and free of line breaks before it is logged or kept (finding 6).
+        // The text is the peer's: keep it short and free of line breaks before it is logged or kept.
         final String text = FMUCStanzas.printable( peerText, MAX_PEER_TEXT_LENGTH );
         state.pending = null;
         outbound.joinFailed( FMUCCause.refused( text ), clock.instant(), settings.get() );

@@ -214,6 +214,19 @@ class FMUCSynchroniser
     }
 
     /**
+     * Returns whether a retry that is due would ask the same peer to join: the room's outbound peer is still the peer
+     * of the federation, and the room has an occupant to contribute. When it would not, there is no link to probe
+     * first, and {@link #retryJoin(FMUCFederation)} ends the federation or joins the new peer.
+     *
+     * @param outbound the federation with the outbound peer.
+     * @return true when a retry would send that peer a join request.
+     */
+    boolean wouldAskAgain( @Nonnull final FMUCFederation outbound )
+    {
+        return outbound.getPeer().equals( desiredOutboundPeer() ) && !handler.contributedTo( outbound.getPeer() ).isEmpty();
+    }
+
+    /**
      * Acts on a retry that is due (R14): sends a new join request for an occupant that is still present, or ends the
      * federation when the room has none left.
      *

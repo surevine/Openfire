@@ -834,7 +834,10 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                 // federation (FMUC never makes a local join wait).
                 try
                 {
-                    getFmucHandler().join(joiningOccupant);
+                    final FMUCServiceCoordinator fmuc = fmuc();
+                    if (fmuc != null) {
+                        fmuc.join(this, joiningOccupant);
+                    }
                 }
                 catch ( RuntimeException e )
                 {
@@ -1342,7 +1345,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * @return a future that completes when the update has been broadcast.
      * @throws IllegalArgumentException when the occupant is not a remote occupant.
      */
-    public CompletableFuture<Void> updateRemoteOccupant(@Nonnull final MUCOccupant occupant, @Nonnull final Role role, @Nonnull final Affiliation affiliation, @Nonnull final Presence presence)
+    CompletableFuture<Void> updateRemoteOccupant(@Nonnull final MUCOccupant occupant, @Nonnull final Role role, @Nonnull final Affiliation affiliation, @Nonnull final Presence presence)
     {
         if (!occupant.isRemoteFmuc()) {
             throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can be updated by one: " + occupant);
@@ -1391,7 +1394,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * @param presence the presence of the occupant, without FMUC payload (cannot be {@code null}).
      * @return the occupant that was added.
      */
-    public MUCOccupant admitRemoteOccupant(@Nonnull final JID node, @Nonnull final JID author, @Nonnull final String nickname, @Nonnull final Role role, @Nonnull final Affiliation affiliation, @Nonnull final Presence presence)
+    MUCOccupant admitRemoteOccupant(@Nonnull final JID node, @Nonnull final JID author, @Nonnull final String nickname, @Nonnull final Role role, @Nonnull final Affiliation affiliation, @Nonnull final Presence presence)
     {
         final MUCOccupant occupant = new MUCOccupant(this, nickname, role, affiliation, author, presence);
         occupant.setReportedFmucAddress(author);
@@ -1414,7 +1417,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * @param statusCode a status code to include in the leave that is shown, or {@code null} for none.
      * @throws IllegalArgumentException when the occupant is not a remote occupant.
      */
-    public void removeRemoteOccupant(@Nonnull final MUCOccupant occupant, @Nullable final Integer statusCode)
+    void removeRemoteOccupant(@Nonnull final MUCOccupant occupant, @Nullable final Integer statusCode)
     {
         if (!occupant.isRemoteFmuc()) {
             throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can be removed by one: " + occupant);
@@ -1480,7 +1483,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * @param occupant the local occupant (cannot be {@code null}).
      * @throws IllegalArgumentException when the occupant is known through another node.
      */
-    public void removeLocalOccupantForConflict(@Nonnull final MUCOccupant occupant)
+    void removeLocalOccupantForConflict(@Nonnull final MUCOccupant occupant)
     {
         if (occupant.isRemoteFmuc()) {
             throw new IllegalArgumentException("Only a local occupant can be removed for a nickname that another FMUC node refused: " + occupant);
@@ -1520,7 +1523,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * @param presence its presence under the new nickname, without FMUC payload (cannot be {@code null}).
      * @throws IllegalArgumentException when the occupant is not a remote occupant.
      */
-    public void renameRemoteOccupant(@Nonnull final MUCOccupant occupant, @Nonnull final String newNickname, @Nonnull final Presence presence)
+    void renameRemoteOccupant(@Nonnull final MUCOccupant occupant, @Nonnull final String newNickname, @Nonnull final Presence presence)
     {
         if (!occupant.isRemoteFmuc()) {
             throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can be renamed by one: " + occupant);
@@ -1560,7 +1563,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * @param recipient the local occupant that it is for (cannot be {@code null}).
      * @throws IllegalArgumentException when the sender is not a remote occupant or the recipient is one.
      */
-    public void deliverFederatedPrivateMessage(@Nonnull final Message message, @Nonnull final MUCOccupant sender, @Nonnull final MUCOccupant recipient)
+    void deliverFederatedPrivateMessage(@Nonnull final Message message, @Nonnull final MUCOccupant sender, @Nonnull final MUCOccupant recipient)
     {
         if (!sender.isRemoteFmuc() || recipient.isRemoteFmuc()) {
             throw new IllegalArgumentException("Only a private message from a remote occupant to a local occupant can be delivered for FMUC: from " + sender + " to " + recipient);
@@ -1584,7 +1587,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * @param node the bare address of the room that sent the subject (cannot be {@code null}).
      * @param setAt the time at which the subject is taken to have been set (cannot be {@code null}).
      */
-    public void applyFederatedJoinSubject(@Nonnull final Message packet, @Nonnull final JID node, @Nonnull final Instant setAt)
+    void applyFederatedJoinSubject(@Nonnull final Message packet, @Nonnull final JID node, @Nonnull final Instant setAt)
     {
         final MUCOccupant actor = MUCOccupant.createRoomSelfRepresentation(this);
         actor.setReportedFmucAddress(node.asBareJID());
@@ -1602,7 +1605,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      *
      * @param setAt the time at which the subject was set (cannot be {@code null}).
      */
-    public void restampFederatedSubject(@Nonnull final Instant setAt)
+    void restampFederatedSubject(@Nonnull final Instant setAt)
     {
         if (this.subject == null) {
             return;
@@ -1628,7 +1631,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * time, in order of that time (cannot be {@code null}).
      * @param authors the real address of the author of each message, in the same order (cannot be {@code null}).
      */
-    public void mergeFederatedHistory(@Nonnull final List<Message> messages, @Nonnull final List<JID> authors)
+    void mergeFederatedHistory(@Nonnull final List<Message> messages, @Nonnull final List<JID> authors)
     {
         if (messages.size() != authors.size()) {
             throw new IllegalArgumentException("Expected an author for each message, but got " + authors.size() + " authors for " + messages.size() + " messages.");
@@ -1757,7 +1760,10 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     public void destroyRoom(JID alternateJID, String password, String reason) {
         Collection<MUCOccupant> removedOccupants = new CopyOnWriteArrayList<>();
 
-        getFmucHandler().stop();
+        final FMUCServiceCoordinator fmuc = fmuc();
+        if (fmuc != null) {
+            fmuc.roomDestroyed(this);
+        }
 
         // Remove each occupant from a copy of the list of occupants (to prevent ConcurrentModificationException).
         for (MUCOccupant leavingOccupant : getOccupants()) {
@@ -1965,7 +1971,10 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                 if (stanza instanceof Message) {
                     final Message toNode = (Message) immutable.createCopy();
                     toNode.setTo(occupant.getOccupantJID());
-                    getFmucHandler().propagate(toNode, sender);
+                    final FMUCServiceCoordinator fmuc = fmuc();
+                    if (fmuc != null) {
+                        fmuc.propagate(this, toNode, sender);
+                    }
                     MUCEventDispatcher.privateMessageRecieved(occupant.getUserAddress(), sender.getUserAddress(), (Message) immutable);
                 }
                 continue;
@@ -2047,7 +2056,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         // If FMUC is active, propagate the presence through FMUC first. Note that when a master-slave mode is active,
         // we need to wait for an echo back, before the message can be broadcast locally. The 'propagate' method will
         // return a CompletableFuture object that is completed as soon as processing can continue.
-        return getFmucHandler().propagate(stanza, sender)
+        return propagateThroughFmuc(stanza, sender)
             // DO NOT use 'thenRunAsync', as that will cause issues with clustering (it uses an executor that overrides the contextClassLoader, causing ClassNotFound exceptions in ClusterExternalizableUtil).
             .thenRun(() -> broadcast(stanza, isJoinPresence));
     }
@@ -2193,7 +2202,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         // If FMUC is active, propagate the message through FMUC first. Note that when a master-slave mode is active,
         // we need to wait for an echo back, before the message can be broadcast locally. The 'propagate' method will
         // return a CompletableFuture object that is completed as soon as processing can continue.
-        getFmucHandler().propagate( message, sender )
+        propagateThroughFmuc( message, sender )
             // DO NOT use 'thenRunAsync', as that will cause issues with clustering (it uses an executor that overrides the contextClassLoader, causing ClassNotFound exceptions in ClusterExternalizableUtil).
             .thenRun( () -> {
                     // Broadcast message to occupants connected to this domain.
@@ -3063,7 +3072,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * @param setAt the time at which the subject is taken to have been set (cannot be {@code null}).
      * @throws IllegalArgumentException when the occupant is not a remote occupant.
      */
-    public void applyFederatedSubject(@Nonnull final Message packet, @Nonnull final MUCOccupant actor, @Nonnull final Instant setAt) {
+    void applyFederatedSubject(@Nonnull final Message packet, @Nonnull final MUCOccupant actor, @Nonnull final Instant setAt) {
         if (!actor.isRemoteFmuc()) {
             throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can change the subject through one: " + actor);
         }
@@ -3280,14 +3289,28 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     }
 
     /**
-     * Returns an FMUC handler for this room. The room holds no FMUC object: the handler is built for each call, over the
-     * federation state that the room's service keeps for the room by its address, so that every copy of the room finds
-     * the same state.
+     * Returns the FMUC coordinator of this room's service, which keeps the federation state of the room by its address,
+     * so that every copy of the room finds the same state. The room holds no FMUC object.
      *
-     * @return an FMUC handler for this room.
+     * @return the coordinator, or null when the room's service has none (in which case the room does not federate).
      */
-    public FMUCHandler getFmucHandler() {
-        return new FMUCHandler(this);
+    @Nullable
+    private FMUCServiceCoordinator fmuc() {
+        return FMUCServiceCoordinator.of(getMUCService());
+    }
+
+    /**
+     * Passes a stanza that this room sends on to the rooms that it is federated with (XEP-0289). Nothing waits for the
+     * other nodes: the returned future is always complete.
+     *
+     * @param stanza the stanza.
+     * @param sender the occupant that is the original author of the stanza.
+     * @return a completed future.
+     */
+    @Nonnull
+    private CompletableFuture<?> propagateThroughFmuc(@Nonnull final Packet stanza, @Nonnull final MUCOccupant sender) {
+        final FMUCServiceCoordinator fmuc = fmuc();
+        return fmuc == null ? CompletableFuture.completedFuture(null) : fmuc.propagate(this, stanza, sender);
     }
 
     /**

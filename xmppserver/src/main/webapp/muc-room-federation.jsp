@@ -25,6 +25,7 @@
                  org.jivesoftware.openfire.muc.MultiUserChatService,
                  org.jivesoftware.openfire.muc.spi.FMUCHandler,
                  org.jivesoftware.openfire.muc.spi.FMUCMode,
+                 org.jivesoftware.openfire.muc.spi.FMUCServiceCoordinator,
                  org.jivesoftware.openfire.muc.spi.RoomFederationForm,
                  org.jivesoftware.util.CookieUtils,
                  org.jivesoftware.util.ParamUtils,
@@ -90,6 +91,8 @@
         return;
     }
     final String roomParam = URLEncoder.encode(room.getJID().toBareJID(), StandardCharsets.UTF_8);
+    // Null for a service that has no FMUC coordinator, whose rooms do not federate.
+    final FMUCServiceCoordinator fmuc = FMUCServiceCoordinator.of(service);
 
     if (stopRequested)
     {
@@ -100,17 +103,7 @@
             final Lock lock = service.getChatRoomLock(roomName);
             lock.lock();
             try {
-                final FMUCHandler fmucHandler = room.getFmucHandler();
-                for (final FMUCHandler.FederationStatus status : fmucHandler.getFederationStatus()) {
-                    if (status.getPeer().equals(stopSession)) {
-                        if (status.isOutbound()) {
-                            fmucHandler.stopOutbound();
-                        } else {
-                            fmucHandler.stopInbound(stopSession);
-                        }
-                        stoppedSomething = true;
-                    }
-                }
+                stoppedSomething = fmuc != null && fmuc.stopFederation(room, stopSession);
                 if (stoppedSomething) {
                     service.syncChatRoom(room);
                 }
@@ -144,7 +137,9 @@
                 if (form.getPermittedRooms() != null) {
                     room.setFmucInboundNodes(form.getPermittedRooms());
                 }
-                room.getFmucHandler().applyConfigurationChanges();
+                if (fmuc != null) {
+                    fmuc.applyConfigurationChanges(room);
+                }
                 room.saveToDB();
                 service.syncChatRoom(room);
             } catch ( Exception e ) {
@@ -175,8 +170,8 @@
     pageContext.setAttribute( "roomJIDBare", roomJID.toBareJID() );
     pageContext.setAttribute( "fmucOutboundJID", room.getFmucOutboundNode() == null ? "" : room.getFmucOutboundNode().toString());
     pageContext.setAttribute( "fmucInboundJIDs", permittedRooms == null ? "" : permittedRooms.stream().map(JID::toString).collect(Collectors.joining("\n")));
-    pageContext.setAttribute( "federations", room.getFmucHandler().getFederationStatus() );
-    pageContext.setAttribute( "unavailableReason", room.getFmucHandler().getUnavailableReason() );
+    pageContext.setAttribute( "federations", fmuc == null ? List.of() : fmuc.getFederationStatus(room) );
+    pageContext.setAttribute( "unavailableReason", fmuc == null ? null : fmuc.getUnavailableReason(room) );
 %>
 
 <html>

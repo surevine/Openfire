@@ -193,7 +193,7 @@ public class FMUCStateStoreTest
 
         // Act
         room.setFmucEnabled(false);
-        withLock(room, () -> room.getFmucHandler().applyConfigurationChanges());
+        withLock(room, () -> new FMUCHandler(room, FMUCServiceCoordinator.of(room.getMUCService())).applyConfigurationChanges());
 
         // Assert
         assertNull(service.getFmucCoordinator().getStateStore().get(room.getJID()), "a room for which FMUC is switched off must leave no federation state (R1)");
@@ -222,7 +222,7 @@ public class FMUCStateStoreTest
         outbound.joinRequested(Instant.now().minusSeconds(60), FMUCSettings.defaults());
         outbound.joinCompleted(Instant.now().minusSeconds(60));
         state.setOutbound(outbound);
-        withLock(room, () -> room.getFmucHandler().applyConfigurationChanges());
+        withLock(room, () -> new FMUCHandler(room, FMUCServiceCoordinator.of(room.getMUCService())).applyConfigurationChanges());
         return room;
     }
 

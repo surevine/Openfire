@@ -21,6 +21,7 @@ import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.muc.HistoryRequest;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
+import org.jivesoftware.openfire.muc.MUCRoomFMUCAdapter;
 import org.jivesoftware.openfire.muc.Role;
 import org.jivesoftware.util.LocaleUtils;
 import org.jivesoftware.util.SystemProperty;
@@ -303,18 +304,9 @@ public class FMUCHandler
     private final Runnable forget;
 
     /**
-     * Creates a handler for a room, over the federation state that the coordinator of the room's service keeps for it,
-     * so that every handler for the room, and every copy of the room, finds the same state. A room whose service has no
-     * coordinator gets state of its own, which nothing keeps after the call.
-     *
-     * @param chatroom the room.
-     */
-    public FMUCHandler(@Nonnull MUCRoom chatroom) {
-        this( chatroom, FMUCServiceCoordinator.of( chatroom.getMUCService() ) );
-    }
-
-    /**
-     * Creates a handler for a room, over the state that the given coordinator keeps for it.
+     * Creates a handler for a room, over the state that the given coordinator keeps for it, so that every handler for
+     * the room, and every copy of the room, finds the same state. A room whose service has no coordinator gets state of
+     * its own, which nothing keeps after the call.
      *
      * @param chatroom the room.
      * @param coordinator the coordinator of the room's service, or null when the service has none.

@@ -20,6 +20,7 @@ import org.jivesoftware.Fixtures;
 import org.jivesoftware.openfire.PacketRouter;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.muc.spi.FMUCHandler;
+import org.jivesoftware.openfire.muc.spi.FMUCServiceCoordinator;
 import org.jivesoftware.openfire.muc.spi.MultiUserChatServiceImpl;
 import org.jivesoftware.util.XMPPDateTimeFormat;
 import org.junit.jupiter.api.Test;
@@ -268,7 +269,7 @@ public class MUCRoomFederatedOccupantTest
             // Assert
             assertEquals(List.of(west), peersOf(copy), "a copy of the room must find the federation of the room it was copied from");
         } finally {
-            // The coordinator is not visible from this package: stop it, and the threads it started, by reflection.
+            // The coordinator cannot be stopped from this package: stop it, and the threads it started, by reflection.
             final Method coordinatorOf = MultiUserChatServiceImpl.class.getDeclaredMethod("getFmucCoordinator");
             coordinatorOf.setAccessible(true);
             final Object coordinator = coordinatorOf.invoke(service);
@@ -281,7 +282,7 @@ public class MUCRoomFederatedOccupantTest
     }
 
     private static List<JID> peersOf(final MUCRoom room) {
-        return room.getFmucHandler().getFederationStatus().stream().map(FMUCHandler.FederationStatus::getPeer).toList();
+        return FMUCServiceCoordinator.of(room.getMUCService()).getFederationStatus(room).stream().map(FMUCHandler.FederationStatus::getPeer).toList();
     }
 
     @Test

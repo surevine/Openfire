@@ -29,8 +29,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.xmpp.packet.JID;
+import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
 
 import java.lang.reflect.Field;
@@ -57,6 +59,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.withSettings;
@@ -184,7 +187,7 @@ public class FMUCServiceCoordinatorTest
         final Lock lock = room.getMUCService().getChatRoomLock(room.getName());
         lock.lock();
         try {
-            room.getFmucHandler().probeReceived(from);
+            new FMUCHandler(room, FMUCServiceCoordinator.of(room.getMUCService())).probeReceived(from);
         } finally {
             lock.unlock();
         }
@@ -272,7 +275,38 @@ public class FMUCServiceCoordinatorTest
         // Assert
         assertAll(
             () -> assertNull(thrown, "a room that is gone when the switch reaches it must be skipped: " + thrown),
-            () -> assertTrue(room.getFmucHandler().getFederationStatus().isEmpty(), "the switch must still reach the room that exists, which ends its federation"));
+            () -> assertTrue(new FMUCHandler(room, FMUCServiceCoordinator.of(room.getMUCService())).getFederationStatus().isEmpty(), "the switch must still reach the room that exists, which ends its federation"));
+    }
+
+    @Test
+    public void roomWithFmucOffAllocatesNoFederationState() throws Exception {
+        // Arrange: a room of service A with federation switched off, while FMUC is switched on for the server.
+        final MUCRoom room = federatedRoom(serviceA);
+        room.setFmucEnabled(false);
+
+        // Act: the room sends a message with FMUC off for the room, then with FMUC off for the server.
+        final int created;
+        try (final MockedConstruction<FMUCState> states = mockConstruction(FMUCState.class)) {
+            room.send(groupchatMessageOf(room, "said with federation off for the room"), room.getSelfRepresentation());
+            room.setFmucEnabled(true);
+            FMUCHandler.FMUC_ENABLED.setValue(false);
+            room.send(groupchatMessageOf(room, "said with FMUC off for the server"), room.getSelfRepresentation());
+            created = states.constructed().size();
+        }
+
+        // Assert
+        assertAll(
+            () -> assertEquals(0, created, "a message in a room whose FMUC is off must not build federation state for the room"),
+            () -> assertNull(serviceA.getFmucCoordinator().getStateStore().get(room.getJID()), "a room whose FMUC is off must have no state in the store"));
+    }
+
+    private static Message groupchatMessageOf(final MUCRoom room, final String body) {
+        final Message message = new Message();
+        message.setType(Message.Type.groupchat);
+        message.setFrom(new JID(room.getJID().getNode(), room.getJID().getDomain(), "Ada"));
+        message.setTo(room.getJID());
+        message.setBody(body);
+        return message;
     }
 
     private static Throwable catchThrowable(final Runnable action) {
@@ -309,7 +343,7 @@ public class FMUCServiceCoordinatorTest
         room.setFmucOutboundNode(NORTH);
         final Field stateField = FMUCHandler.class.getDeclaredField("state");
         stateField.setAccessible(true);
-        final FMUCState state = (FMUCState) stateField.get(room.getFmucHandler());
+        final FMUCState state = (FMUCState) stateField.get(new FMUCHandler(room, FMUCServiceCoordinator.of(room.getMUCService())));
         final FMUCFederation outbound = new FMUCFederation(NORTH, FMUCFederation.Role.JOINING);
         outbound.joinRequested(Instant.now().minusSeconds(60), FMUCSettings.defaults());
         outbound.joinCompleted(Instant.now().minusSeconds(60));
@@ -317,7 +351,7 @@ public class FMUCServiceCoordinatorTest
         final Lock lock = room.getMUCService().getChatRoomLock(room.getName());
         lock.lock();
         try {
-            room.getFmucHandler().applyConfigurationChanges();
+            new FMUCHandler(room, FMUCServiceCoordinator.of(room.getMUCService())).applyConfigurationChanges();
         } finally {
             lock.unlock();
         }

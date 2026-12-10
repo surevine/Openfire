@@ -24,7 +24,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -105,12 +104,7 @@ final class FMUCFederation implements Serializable
         /**
          * Something was sent to the peer that it has not yet confirmed.
          */
-        CONFIRMING,
-
-        /**
-         * A failure was seen and the peer has not answered since. Used only with hold and repeat.
-         */
-        UNCONFIRMED
+        CONFIRMING
     }
 
     /**
@@ -227,91 +221,6 @@ final class FMUCFederation implements Serializable
      */
     private Instant firstUncoveredSentAt;
 
-    // --- Hold and repeat (R73 to R75). Nothing below is used while the layer is switched off. ---------------------
-
-    /**
-     * A copy of a stanza that was sent to the peer and is not yet confirmed (R73).
-     *
-     * @param sequence the position of the stanza in the order in which stanzas were first sent; never reused.
-     * @param stanzaXml the stanza as it was sent, as XML.
-     * @param failuresWhenSent the number of failures that had been seen when the stanza was last sent. A probe answer
-     *                         confirms the stanza only while no further failure has been seen.
-     */
-    record Held(long sequence, String stanzaXml, long failuresWhenSent) implements Serializable {}
-
-    /**
-     * The stanzas that were sent, or are waiting to be sent again, and that no answered probe has confirmed, in the
-     * order in which they were first sent.
-     */
-    private final ArrayList<Held> held = new ArrayList<>();
-
-    /**
-     * The sequence number that the next held stanza gets.
-     */
-    private long nextSequence;
-
-    /**
-     * The number of failures of the link that were seen while the federation was Federated, since it was created.
-     */
-    private long failureCount;
-
-    /**
-     * The sequence number of the last stanza sent before the probe that awaits its answer, or -1 when none was.
-     */
-    private long pendingProbeCovers = -1;
-
-    /**
-     * The number of failures that had been seen when the probe that awaits its answer was sent.
-     */
-    private long pendingProbeFailures;
-
-    /**
-     * The highest sequence number of a stanza whose copy was dropped, while the link worked, because more stanzas
-     * were held than the maximum; -1 when every unconfirmed stanza still has its copy. While a copy is missing, a
-     * repeat could not recover everything, so a failure interrupts the federation as without the layer.
-     */
-    private long highestDroppedSequence = -1;
-
-    /**
-     * While the link is Unconfirmed: when the held stanzas are discarded and the federation is given up, unless a
-     * probe is answered first (R74). Null otherwise.
-     */
-    private Instant unconfirmedDeadline;
-
-    /**
-     * While the link is Unconfirmed: the interval until the next probe, which doubles up to the maximum retry
-     * interval after each probe (R74). Null otherwise.
-     */
-    private Duration unconfirmedProbeInterval;
-
-    /**
-     * While the link is Unconfirmed: when the next probe is due. Null otherwise.
-     */
-    private Instant nextUnconfirmedProbe;
-
-    /**
-     * While the link is Unconfirmed: the probes that may still be answered, by identifier, with the time each was
-     * sent. An answer to any of them within the probe timeout shows that the peer can be reached again (R75).
-     */
-    private final LinkedHashMap<String, Instant> unconfirmedProbes = new LinkedHashMap<>();
-
-    /**
-     * While the link is Unconfirmed: true once more stanzas were held than the maximum. The copies were discarded,
-     * nothing more is held, and the federation is given up at the next tick (R74).
-     */
-    private boolean heldOverflowed;
-
-    /**
-     * The total length, in characters, of the XML of the held stanzas.
-     */
-    private long heldCharacters;
-
-    /**
-     * The largest total length, in characters, of the XML that one federation holds for repeating, whatever the
-     * number of stanzas: about 8 MB of memory. Beyond it, held stanzas are treated as beyond the maximum number (R74).
-     */
-    static final long MAX_HELD_CHARACTERS = 4_000_000L;
-
     /**
      * Creates a federation that is not federated.
      *
@@ -424,69 +333,6 @@ final class FMUCFederation implements Serializable
     }
 
     /**
-     * Returns the number of stanzas that are held for repeating. Always zero without hold and repeat.
-     *
-     * @return the number of held stanzas.
-     */
-    int getHeldCount() {
-        return held.size();
-    }
-
-    /**
-     * Discards every held stanza and forgets the stanzas whose copies were dropped: what was sent before is no longer
-     * to be repeated, because the federation ended or is re-established by a join.
-     */
-    private void discardHeld() {
-        held.clear();
-        heldCharacters = 0;
-        highestDroppedSequence = -1;
-    }
-
-    /**
-     * Keeps a copy of a stanza that is sent, or is to be sent, to the peer.
-     *
-     * @param xml the stanza, as XML.
-     */
-    private void hold(String xml) {
-        held.add(new Held(nextSequence++, xml, failureCount));
-        heldCharacters += xml.length();
-    }
-
-    /**
-     * Returns whether more is held than the limits allow: more stanzas than the maximum, or more characters than
-     * {@link #MAX_HELD_CHARACTERS}.
-     *
-     * @param s the settings.
-     * @return true when the held stanzas exceed a limit.
-     */
-    private boolean heldBeyondLimits(FMUCSettings s) {
-        return held.size() > s.maxUnconfirmed() || heldCharacters > MAX_HELD_CHARACTERS;
-    }
-
-    /**
-     * Ends every part of hold and repeat: the held stanzas are discarded and a link that was Unconfirmed awaits
-     * confirmation like any other. Without the layer there is nothing to end.
-     */
-    private void resetHoldAndRepeat() {
-        discardHeld();
-        leaveUnconfirmed();
-        if (link == Link.UNCONFIRMED) {
-            link = Link.CONFIRMING;
-        }
-    }
-
-    /**
-     * Forgets the bookkeeping of an Unconfirmed link: its deadline, its probes and their schedule.
-     */
-    private void leaveUnconfirmed() {
-        unconfirmedDeadline = null;
-        unconfirmedProbeInterval = null;
-        nextUnconfirmedProbe = null;
-        unconfirmedProbes.clear();
-        heldOverflowed = false;
-    }
-
-    /**
      * Returns whether any deadline is set, so that the federation needs to be told the time.
      *
      * A Federated federation always has one: its link is probed when it has been idle for the probe interval (R58).
@@ -501,11 +347,10 @@ final class FMUCFederation implements Serializable
      * Returns whether a probe with the given identifier awaits its answer.
      *
      * @param id a stanza identifier.
-     * @return true when a probe with that identifier was sent, has not been answered, and has not timed out; with hold
-     * and repeat, also any probe that may still be answered while the link is Unconfirmed.
+     * @return true when a probe with that identifier was sent, has not been answered, and has not timed out.
      */
     boolean isProbePending(String id) {
-        return (pendingProbeId != null && pendingProbeId.equals(id)) || (id != null && unconfirmedProbes.containsKey(id));
+        return pendingProbeId != null && pendingProbeId.equals(id);
     }
 
     /**
@@ -514,7 +359,6 @@ final class FMUCFederation implements Serializable
     private void clearProbes() {
         pendingProbeId = null;
         pendingProbeSentAt = null;
-        pendingProbeCovers = -1;
         firstUncoveredSentAt = null;
     }
 
@@ -541,7 +385,6 @@ final class FMUCFederation implements Serializable
         joinDeadline = now.plus(s.joinTimeout());
         nextAttempt = null;
         clearProbes();
-        resetHoldAndRepeat();
     }
 
     /**
@@ -562,7 +405,6 @@ final class FMUCFederation implements Serializable
         linkDeadlineGraced = false;
         lastConfirmed = now;
         clearProbes();
-        resetHoldAndRepeat();
         return before;
     }
 
@@ -652,7 +494,6 @@ final class FMUCFederation implements Serializable
         joinDeadline = null;
         clearConfirmation();
         clearProbes();
-        resetHoldAndRepeat();
         if (retry && role == Role.JOINING) {
             phase = Phase.WAITING;
             retryInterval = firstRetryInterval(s);
@@ -680,50 +521,20 @@ final class FMUCFederation implements Serializable
      * has passed since the first stanza that no probe covers (R54). Otherwise nothing is sent (R56), and nothing is
      * kept for sending again.
      *
-     * With hold and repeat, a copy of the stanza is also kept until a probe sent after it is answered with no failure
-     * in between (R73). When that holds more than the limits allow (the maximum number of stanzas, or
-     * {@link #MAX_HELD_CHARACTERS}), the copies of the oldest are dropped: those stanzas were sent, but can no longer be
-     * repeated, so a failure before they are confirmed interrupts the federation as without the layer.
-     *
-     * While the link is Unconfirmed (only with hold and repeat) nothing is sent: the stanza is held with the
-     * unconfirmed ones (R74). When that holds more than the limits allow, every copy is discarded, nothing
-     * more is held, and the next tick gives the federation up.
-     *
      * @param stanza the stanza.
      * @param now the current time.
      * @param s the settings.
-     * @return the actions to carry out: a Send while federated and not Unconfirmed, otherwise nothing.
+     * @return the actions to carry out: a Send while federated, otherwise nothing.
      */
     List<Action> stanzaToSend(Packet stanza, Instant now, FMUCSettings s) {
         if (phase != Phase.FEDERATED) {
             return List.of();
         }
-        final String xml = stanza.toXML();
-        if (link == Link.UNCONFIRMED) {
-            if (s.holdAndRepeat() && !heldOverflowed) {
-                hold(xml);
-                if (heldBeyondLimits(s)) {
-                    held.clear();
-                    heldCharacters = 0;
-                    heldOverflowed = true;
-                    unconfirmedDeadline = now;
-                }
-            }
-            return List.of();
-        }
-        if (s.holdAndRepeat()) {
-            hold(xml);
-            while (!held.isEmpty() && heldBeyondLimits(s)) {
-                final Held dropped = held.remove(0);
-                heldCharacters -= dropped.stanzaXml().length();
-                highestDroppedSequence = dropped.sequence();
-            }
-        }
         if (firstUncoveredSentAt == null) {
             firstUncoveredSentAt = now;
         }
         link = Link.CONFIRMING;
-        return List.of(new Send(xml));
+        return List.of(new Send(stanza.toXML()));
     }
 
     /**
@@ -752,127 +563,27 @@ final class FMUCFederation implements Serializable
      *
      * @param id the stanza identifier of the answer.
      * @param now the current time.
-     * @param s the settings.
-     * With hold and repeat, the answer confirms the held stanzas that were sent before the probe, provided no failure
-     * was seen between sending them and this answer (R73): their copies are discarded. An answer while the link is
-     * Unconfirmed shows that the peer can be reached again (R75): see {@link #repeat(Instant)}.
-     *
-     * @return the actions to carry out: with hold and repeat, the held stanzas to send again; otherwise nothing.
      */
-    List<Action> probeAnswered(String id, Instant now, FMUCSettings s) {
-        if (link == Link.UNCONFIRMED && id != null && unconfirmedProbes.containsKey(id)) {
-            final Instant sentAt = unconfirmedProbes.get(id);
-            if (!s.holdAndRepeat() || heldOverflowed || !now.isBefore(sentAt.plus(s.probeTimeout()))) {
-                // Too late (R54), or the federation is to be given up at the next tick (R74).
-                unconfirmedProbes.remove(id);
-                return List.of();
-            }
-            return repeat(now);
-        }
+    void probeAnswered(String id, Instant now) {
         if (pendingProbeId == null || !pendingProbeId.equals(id)) {
-            return List.of();
+            return;
         }
         lastReceived = now;
         // The link works both ways: a deadline kept after the peer joined again is no longer needed.
         linkDeadline = null;
         linkDeadlineGraced = false;
-        if (pendingProbeFailures == failureCount) {
-            lastConfirmed = pendingProbeSentAt;
-            confirmHeld(pendingProbeCovers);
-            // Any outage is over: what was repeated after it is confirmed.
-            unconfirmedDeadline = null;
-            unconfirmedProbeInterval = null;
-        }
+        lastConfirmed = pendingProbeSentAt;
         pendingProbeId = null;
         pendingProbeSentAt = null;
-        pendingProbeCovers = -1;
-        link = firstUncoveredSentAt == null && held.isEmpty() ? Link.CONFIRMED : Link.CONFIRMING;
-        return List.of();
+        link = firstUncoveredSentAt == null ? Link.CONFIRMED : Link.CONFIRMING;
     }
 
     /**
-     * Repeats what is held, after a probe was answered while the link was Unconfirmed (R75): every held stanza is sent
-     * again, in the order in which it was first sent, and stays held until a probe sent after this repeat is answered
-     * with no failure in between (R73). The link awaits confirmation again, so that such a probe follows after the
-     * confirmation delay. No join takes place; the receiver's rules (R18, R28, R33) make the repeats harmless.
-     *
-     * The time last confirmed is not changed: the answer confirms nothing that was sent before it, since a failure was
-     * seen in between.
-     *
-     * @param now the current time.
-     * @return a Send for each held stanza, in order.
-     */
-    private List<Action> repeat(Instant now) {
-        lastReceived = now;
-        // The link works both ways: a deadline kept after the peer joined again is no longer needed.
-        linkDeadline = null;
-        linkDeadlineGraced = false;
-        // The deadline and the interval between probes of the outage are kept until a probe sent after this repeat
-        // confirms it, so that a further failure before then does not start the outage again (R59).
-        unconfirmedProbes.clear();
-        nextUnconfirmedProbe = null;
-        heldOverflowed = false;
-        clearProbes();
-        if (held.isEmpty()) {
-            leaveUnconfirmed();
-            link = Link.CONFIRMED;
-            return List.of();
-        }
-        final List<Action> actions = new ArrayList<>(held.size());
-        for (int i = 0; i < held.size(); i++) {
-            final Held copy = held.get(i);
-            held.set(i, new Held(copy.sequence(), copy.stanzaXml(), failureCount));
-            actions.add(new Send(copy.stanzaXml()));
-        }
-        firstUncoveredSentAt = now;
-        link = Link.CONFIRMING;
-        return actions;
-    }
-
-    /**
-     * Records that the stanzas of a repeat could not all be sent again (R75): the federation is interrupted as by a
-     * failure without the layer (R56), so that a join repairs it, and the held stanzas are discarded. Without this, a
-     * stanza that was never sent again would be confirmed by the next answered probe.
-     *
-     * @param cause the reason.
-     * @param now the current time.
-     * @param s the settings.
-     * @return the Interrupted action, or nothing when the federation is not Federated.
-     */
-    List<Action> repeatFailed(String cause, Instant now, FMUCSettings s) {
-        if (phase != Phase.FEDERATED) {
-            return List.of();
-        }
-        return interrupt(cause, now, s);
-    }
-
-    /**
-     * Discards the copies of the held stanzas that an answered probe confirms: those sent before the probe and not
-     * since a failure (R73).
-     *
-     * @param covers the sequence number of the last stanza sent before the probe.
-     */
-    private void confirmHeld(long covers) {
-        held.removeIf(h -> h.sequence() <= covers && h.failuresWhenSent() == failureCount);
-        heldCharacters = held.stream().mapToLong(h -> h.stanzaXml().length()).sum();
-        if (highestDroppedSequence <= covers) {
-            highestDroppedSequence = -1;
-        }
-    }
-
-    /**
-     * Records a failure of the link (R55). A Federated federation is interrupted (R56): the joining side becomes
-     * Waiting and joins again after the initial retry interval, the joined side becomes Interrupted and waits to be
-     * joined. The link deadline is set, so that the peer's occupants stay listed until the link timeout has passed
-     * since this failure (R57, R59). A failure in any other phase changes nothing: in particular a further failure of
-     * the same outage does not move the link deadline.
-     *
-     * With hold and repeat, a failure does not interrupt the federation at once (R74): the link becomes Unconfirmed,
-     * the held stanzas are kept, nothing but probes is sent, at intervals that double from the initial retry interval
-     * to the maximum, and the federation is given up when the link timeout has passed since this failure. A further
-     * failure while the link is Unconfirmed changes nothing, but means that a probe sent before it confirms nothing.
-     * Should a copy of an unconfirmed stanza have been dropped (more were sent than the maximum before a probe
-     * confirmed them), a repeat could not recover it, and the federation is interrupted as without the layer.
+     * Records a failure of the link (R55). A Federated federation is interrupted at once (R56): the joining side
+     * becomes Waiting and joins again after the initial retry interval, the joined side becomes Interrupted and waits
+     * to be joined. The link deadline is set, so that the peer's occupants stay listed until the link timeout has
+     * passed since this failure (R57, R59). A failure in any other phase changes nothing: in particular a further
+     * failure of the same outage does not move the link deadline.
      *
      * @param cause the reason for the failure.
      * @param now the current time.
@@ -884,37 +595,12 @@ final class FMUCFederation implements Serializable
         if (phase != Phase.FEDERATED) {
             return List.of();
         }
-        failureCount++;
-        // A link deadline is set only on a joined side whose peer joined again and has not yet shown that the answer
-        // reached it: the outage that set it is still being counted (R59), so the failure is not given a new link
-        // timeout as an Unconfirmed link.
-        if (!s.holdAndRepeat() || highestDroppedSequence >= 0 || linkDeadline != null) {
-            return interrupt(cause, now, s);
-        }
-        if (link == Link.UNCONFIRMED) {
-            return List.of();
-        }
-        lastCause = cause;
-        link = Link.UNCONFIRMED;
-        // An outage is counted from its first failure (R59): a failure after a repeat that no probe has yet confirmed
-        // keeps the deadline and the interval between probes that the outage had reached.
-        if (unconfirmedDeadline == null) {
-            unconfirmedDeadline = now.plus(s.linkTimeout());
-            unconfirmedProbeInterval = firstRetryInterval(s);
-        }
-        nextUnconfirmedProbe = now.plus(unconfirmedProbeInterval);
-        if (pendingProbeId != null) {
-            // An answer to a probe that was sent before the failure shows that the peer can be reached again; it
-            // confirms nothing, as a failure was seen since (R73, R75).
-            unconfirmedProbes.put(pendingProbeId, pendingProbeSentAt);
-        }
-        clearProbes();
-        return List.of();
+        return interrupt(cause, now, s);
     }
 
     /**
-     * Interrupts a Federated federation (R56): see {@link #failure(String, Instant, FMUCSettings)}. Any held stanzas
-     * are discarded: the federation is re-established by a join.
+     * Interrupts a Federated federation (R56): see {@link #failure(String, Instant, FMUCSettings)}. The federation is
+     * re-established by a join.
      *
      * @param cause the reason for the interruption.
      * @param now the current time.
@@ -923,12 +609,10 @@ final class FMUCFederation implements Serializable
      */
     private List<Action> interrupt(String cause, Instant now, FMUCSettings s) {
         if (linkDeadline == null) {
-            // With hold and repeat, an outage that began earlier keeps the time counted from its first failure (R59).
-            linkDeadline = unconfirmedDeadline != null ? unconfirmedDeadline : now.plus(s.linkTimeout());
+            linkDeadline = now.plus(s.linkTimeout());
             linkDeadlineGraced = false;
         }
         clearProbes();
-        resetHoldAndRepeat();
         lastCause = cause;
         if (role == Role.JOINING) {
             phase = Phase.WAITING;
@@ -958,17 +642,10 @@ final class FMUCFederation implements Serializable
      */
     List<Action> tick(Instant now, FMUCSettings s) {
         final List<Action> actions = new ArrayList<>();
-        if (phase == Phase.FEDERATED && link == Link.UNCONFIRMED) {
-            return tickUnconfirmed(now, s);
-        }
-        if (!s.holdAndRepeat() && !held.isEmpty()) {
-            // Hold and repeat was switched off: nothing is kept for sending again.
-            discardHeld();
-        }
         if (phase == Phase.FEDERATED) {
             if (pendingProbeId != null) {
                 if (!now.isBefore(pendingProbeSentAt.plus(s.probeTimeout()))) {
-                    // The probe is no longer answerable, also once the link is Unconfirmed (R54).
+                    // The probe is no longer answerable (R54).
                     clearProbes();
                     actions.addAll(failure(FMUCCause.PROBE_TIMEOUT, now, s));
                 }
@@ -993,8 +670,7 @@ final class FMUCFederation implements Serializable
             if (role == Role.JOINED) {
                 phase = Phase.NOT_FEDERATED;
                 lastCause = cause;
-                resetHoldAndRepeat();
-            }
+                    }
             actions.add(new Lost(cause));
         }
         return actions;
@@ -1004,14 +680,13 @@ final class FMUCFederation implements Serializable
      * Records that a server-to-server session with the peer's server closed (R58). A Federated federation for which no
      * probe awaits its answer probes the link at once, so that a peer whose server stopped or crashed is found out
      * without waiting for the probe interval. The probe awaits its answer as any other: unanswered within the probe
-     * timeout it is a failure (R55), answered it confirms the link (R54). In any other phase nothing is done, and
-     * neither while the link is Unconfirmed, as it is then probed on its own schedule (R74).
+     * timeout it is a failure (R55), answered it confirms the link (R54). In any other phase nothing is done.
      *
      * @param now the current time.
      * @return the actions to carry out: a SendProbe, or nothing.
      */
     List<Action> serverSessionClosed(Instant now) {
-        if (phase != Phase.FEDERATED || link == Link.UNCONFIRMED || pendingProbeId != null) {
+        if (phase != Phase.FEDERATED || pendingProbeId != null) {
             return List.of();
         }
         return List.of(probe(now));
@@ -1026,54 +701,9 @@ final class FMUCFederation implements Serializable
     private SendProbe probe(Instant now) {
         pendingProbeId = FMUCStanzas.PROBE_ID_PREFIX + UUID.randomUUID();
         pendingProbeSentAt = now;
-        pendingProbeCovers = nextSequence - 1;
-        pendingProbeFailures = failureCount;
         // The probe covers everything sent before it.
         firstUncoveredSentAt = null;
         return new SendProbe(pendingProbeId);
-    }
-
-    /**
-     * Acts on the deadlines of a Federated federation whose link is Unconfirmed (R74). Without the layer, which was
-     * switched off while the link was Unconfirmed, the federation is interrupted as by a failure without the layer
-     * (R56). When the link timeout has passed since the failure, or more stanzas were held than the maximum, the held
-     * stanzas are discarded and the federation is given up: it is interrupted and, as at the link timeout of R59, lost,
-     * so that the caller removes the peer's occupants; the joining side then joins again after the initial retry
-     * interval (R14). Otherwise a probe is sent when the next one is due, and the interval until the following one
-     * doubles, up to the maximum retry interval.
-     *
-     * @param now the current time.
-     * @param s the settings.
-     * @return the actions to carry out.
-     */
-    private List<Action> tickUnconfirmed(Instant now, FMUCSettings s) {
-        if (!s.holdAndRepeat()) {
-            return interrupt(FMUCCause.HOLD_AND_REPEAT_SWITCHED_OFF, now, s);
-        }
-        if (!now.isBefore(unconfirmedDeadline)) {
-            final String cause = heldOverflowed
-                ? FMUCCause.TOO_MANY_HELD
-                : FMUCCause.UNCONFIRMED_AT_LINK_TIMEOUT;
-            final List<Action> actions = new ArrayList<>(interrupt(cause, now, s));
-            // The peer's occupants are removed now, as in R59, so no link deadline is left to remove them again.
-            linkDeadline = null;
-            linkDeadlineGraced = false;
-            if (role == Role.JOINED) {
-                phase = Phase.NOT_FEDERATED;
-            }
-            actions.add(new Lost(cause));
-            return actions;
-        }
-        unconfirmedProbes.values().removeIf(sentAt -> !now.isBefore(sentAt.plus(s.probeTimeout())));
-        if (now.isBefore(nextUnconfirmedProbe)) {
-            return List.of();
-        }
-        final String id = FMUCStanzas.PROBE_ID_PREFIX + UUID.randomUUID();
-        unconfirmedProbes.put(id, now);
-        final Duration doubled = unconfirmedProbeInterval.multipliedBy(2);
-        unconfirmedProbeInterval = doubled.compareTo(s.retryMax()) > 0 ? s.retryMax() : doubled;
-        nextUnconfirmedProbe = now.plus(unconfirmedProbeInterval);
-        return List.of(new SendProbe(id));
     }
 
     /**

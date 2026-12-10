@@ -27,11 +27,9 @@ import java.time.Duration;
  * @param probeInterval how long nothing may be received from the peer before a probe is sent.
  * @param probeTimeout how long a probe may go unanswered before the link is regarded as failed.
  * @param linkTimeout how long the occupants of a peer stay listed after a failure or an end notice.
- * @param holdAndRepeat true when stanzas are held until confirmed and repeated after a failure.
- * @param maxUnconfirmed the largest number of stanzas that is held for repeating.
  * @author Matthew Vivian
  */
-record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryMax, Duration confirmDelay, Duration probeInterval, Duration probeTimeout, Duration linkTimeout, boolean holdAndRepeat, int maxUnconfirmed)
+record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryMax, Duration confirmDelay, Duration probeInterval, Duration probeTimeout, Duration linkTimeout)
 {
     /**
      * Returns the default settings.
@@ -46,9 +44,7 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             Duration.ofSeconds(5),
             Duration.ofMinutes(5),
             Duration.ofSeconds(30),
-            Duration.ofSeconds(10),
-            false,
-            500
+            Duration.ofSeconds(10)
         );
     }
 
@@ -59,8 +55,6 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
      * @return the settings in effect.
      */
     static FMUCSettings fromProperties() {
-        final Boolean holdAndRepeat = FMUCHandler.HOLD_AND_REPEAT.getValue();
-        final Integer maxUnconfirmed = FMUCHandler.MAX_UNCONFIRMED.getValue();
         return new FMUCSettings(
             FMUCHandler.JOIN_TIMEOUT.getValue(),
             FMUCHandler.RETRY_INITIAL.getValue(),
@@ -68,9 +62,7 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             FMUCHandler.CONFIRM_DELAY.getValue(),
             FMUCHandler.PROBE_INTERVAL.getValue(),
             FMUCHandler.PROBE_TIMEOUT.getValue(),
-            FMUCHandler.LINK_TIMEOUT.getValue(),
-            Boolean.TRUE.equals(holdAndRepeat),
-            maxUnconfirmed == null ? defaults().maxUnconfirmed() : maxUnconfirmed
+            FMUCHandler.LINK_TIMEOUT.getValue()
         ).withinBounds();
     }
 
@@ -87,16 +79,9 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
     static final Duration MAX_DURATION = Duration.ofDays(1);
 
     /**
-     * The largest number of stanzas that a federation may be set to hold for repeating (R74). The held stanzas are
-     * also limited by their total size (FMUCFederation.MAX_HELD_CHARACTERS).
-     */
-    static final int MAX_UNCONFIRMED_LIMIT = 10_000;
-
-    /**
      * Returns these settings with every duration between {@link #MIN_DURATION} and {@link #MAX_DURATION}, and the
-     * maximum retry interval no shorter than the initial one, and between one and {@link #MAX_UNCONFIRMED_LIMIT} stanzas
-     * held for repeating. A missing
-     * duration takes its default.
+     * maximum retry interval no shorter than the initial one. A missing duration takes its
+     * default.
      *
      * @return the settings within bounds.
      */
@@ -111,9 +96,7 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             bound(confirmDelay, d.confirmDelay),
             bound(probeInterval, d.probeInterval),
             bound(probeTimeout, d.probeTimeout),
-            bound(linkTimeout, d.linkTimeout),
-            holdAndRepeat,
-            Math.min(MAX_UNCONFIRMED_LIMIT, Math.max(1, maxUnconfirmed))
+            bound(linkTimeout, d.linkTimeout)
         );
     }
 

@@ -36,7 +36,7 @@ public class FederatedRoomSettingsTest
     public void testDurationsAreKeptWithinBounds() {
         // Arrange
         final FMUCSettings raw = new FMUCSettings(Duration.ZERO, Duration.ofSeconds(-5), Duration.ZERO, Duration.ofSeconds(-1),
-            Duration.ofSeconds(Long.MAX_VALUE / 2), Duration.ZERO, Duration.ofDays(400), false, 500);
+            Duration.ofSeconds(Long.MAX_VALUE / 2), Duration.ZERO, Duration.ofDays(400));
 
         // Act
         final FMUCSettings s = raw.withinBounds();
@@ -55,7 +55,7 @@ public class FederatedRoomSettingsTest
     @Test
     public void testMaximumRetryIntervalIsNeverShorterThanTheInitialOne() {
         final FMUCSettings raw = new FMUCSettings(Duration.ofSeconds(30), Duration.ofMinutes(5), Duration.ofSeconds(10), Duration.ofSeconds(5),
-            Duration.ofMinutes(5), Duration.ofSeconds(30), Duration.ofMinutes(2), false, 500);
+            Duration.ofMinutes(5), Duration.ofSeconds(30), Duration.ofMinutes(2));
 
         assertEquals(Duration.ofMinutes(5), raw.withinBounds().retryMax(), "a maximum retry interval shorter than the initial one is raised to it");
     }
@@ -64,7 +64,7 @@ public class FederatedRoomSettingsTest
     public void testFirstRetryIsNoLaterThanTheMaximum() {
         // Arrange
         final FMUCSettings s = new FMUCSettings(Duration.ofSeconds(30), Duration.ofMinutes(5), Duration.ofSeconds(10), Duration.ofSeconds(5),
-            Duration.ofMinutes(5), Duration.ofSeconds(30), Duration.ofMinutes(2), false, 500);
+            Duration.ofMinutes(5), Duration.ofSeconds(30), Duration.ofMinutes(2));
         final FMUCFederation federation = new FMUCFederation(new JID("orchard@rooms.north.example"), FMUCFederation.Role.JOINING);
         final Instant now = Instant.parse("2026-11-28T10:00:00Z");
         federation.joinRequested(now, s);

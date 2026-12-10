@@ -44,7 +44,6 @@ final class FMUCCause
     static final String SWITCHED_OFF = "federation was switched off";
     static final String CLUSTERING = "clustering is started on this server";
     static final String JOIN_REQUEST_NOT_SENT = "a join request could not be sent";
-    static final String REPEAT_FAILED = "a held stanza could not be sent again";
     static final String ROOM_DESTROYED = "the room was destroyed";
     static final String STOPPED_BY_ADMINISTRATOR = "stopped by an administrator";
     static final String OUTBOUND_PEER_CLEARED = "the outbound peer was cleared";
@@ -60,9 +59,6 @@ final class FMUCCause
     static final String PROBE_TIMEOUT = "a probe was not answered within the probe timeout";
     static final String JOIN_TIMEOUT = "no complete answer within the join timeout";
     static final String LINK_TIMEOUT = "the link timeout passed without the federation being re-established";
-    static final String HOLD_AND_REPEAT_SWITCHED_OFF = "hold and repeat was switched off while the link was unconfirmed";
-    static final String TOO_MANY_HELD = "more stanzas were held than the maximum while the link was unconfirmed";
-    static final String UNCONFIRMED_AT_LINK_TIMEOUT = "the link was still unconfirmed when the link timeout passed";
     static final String REFUSED = "refused";
 
     /**
@@ -74,7 +70,6 @@ final class FMUCCause
         FIXED.put(SWITCHED_OFF, "switched_off");
         FIXED.put(CLUSTERING, "clustering");
         FIXED.put(JOIN_REQUEST_NOT_SENT, "join_request_not_sent");
-        FIXED.put(REPEAT_FAILED, "repeat_failed");
         FIXED.put(ROOM_DESTROYED, "room_destroyed");
         FIXED.put(STOPPED_BY_ADMINISTRATOR, "stopped_by_administrator");
         FIXED.put(OUTBOUND_PEER_CLEARED, "outbound_peer_cleared");
@@ -90,9 +85,6 @@ final class FMUCCause
         FIXED.put(PROBE_TIMEOUT, "probe_timeout");
         FIXED.put(JOIN_TIMEOUT, "join_timeout");
         FIXED.put(LINK_TIMEOUT, "link_timeout");
-        FIXED.put(HOLD_AND_REPEAT_SWITCHED_OFF, "hold_and_repeat_switched_off");
-        FIXED.put(TOO_MANY_HELD, "too_many_held");
-        FIXED.put(UNCONFIRMED_AT_LINK_TIMEOUT, "unconfirmed_at_link_timeout");
         FIXED.put(REFUSED, "refused");
     }
 

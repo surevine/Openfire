@@ -59,7 +59,7 @@ public class FederationCauseTextTest
                 reasons.add((String) field.get(null));
             }
         }
-        assertTrue(reasons.size() > 20, "scenario: the reasons must be found: " + reasons);
+        assertTrue(reasons.size() > 15, "scenario: the reasons must be found: " + reasons);
 
         // Act, Assert
         for (final String reason : reasons) {

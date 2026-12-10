@@ -89,7 +89,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * (NORTH) is the room that it joins; 'quay' (WEST) and 'mill' (EAST) are rooms that join it.
  *
  * Each test is tagged with the rule that it proves ("fmuc-R10") and with any rule of a later step of the work that it
- * cannot pass without ("fmuc-needs-R57"). Tests of the hold-and-repeat layer also carry "fmuc-hold-and-repeat".
+ * cannot pass without ("fmuc-needs-R57").
  *
  * @author Matthew Vivian
  */
@@ -5033,138 +5033,22 @@ public class FMUCHandlerTest
     }
 
     // ================================================================================================================
-    // Hold and repeat (R73 to R75)
+    // A failure of the link (R56)
     // ================================================================================================================
 
     @Nested
-    public class HoldAndRepeat
+    public class FailureOfTheLink
     {
-        @BeforeEach
-        public void switchTheLayerOn() {
-            final FMUCSettings s = FMUCSettings.defaults();
-            h.settings.set(new FMUCSettings(s.joinTimeout(), s.retryInitial(), s.retryMax(), s.confirmDelay(), s.probeInterval(), s.probeTimeout(), s.linkTimeout(), true, s.maxUnconfirmed()));
-        }
-
-        @Test
-        @Tag("fmuc-R73")
-        @Tag("fmuc-hold-and-repeat")
-        public void testStanzasAreHeldUntilAProbeSentAfterThemIsAnswered() {
-            // Arrange
-            final MUCOccupant ada = h.federateWithNorth();
-            settle(NORTH);
-
-            // Act
-            h.localSays(ada, "m1", "one");
-            h.localSays(ada, "m2", "two");
-            final int heldAfterSending = h.handler.getOutboundFederation().getHeldCount();
-            final IQ probe = h.elapseUntilProbe(NORTH, Duration.ofSeconds(30));
-            assertNotNull(probe, "scenario: a probe must follow the messages");
-            h.answerProbe(probe);
-
-            // Assert
-            assertAll(
-                () -> assertEquals(List.of("one", "two"), bodies(chatTo(NORTH)), "with the layer on, stanzas are still sent at once"),
-                () -> assertEquals(2, heldAfterSending, "each side keeps a copy of every FMUC stanza it sends to the peer"),
-                () -> assertEquals(0, h.handler.getOutboundFederation().getHeldCount(), "the copies are dropped when a probe sent after them has been answered"));
-        }
-
-        @Test
-        @Tag("fmuc-R74")
-        @Tag("fmuc-hold-and-repeat")
-        public void testFailureDoesNotInterruptTheFederationAndOccupantsSeeNoChange() {
-            // Arrange
-            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
-            settle(NORTH);
-            h.localSays(ada, "m1", "one");
-            final Message sent = chatTo(NORTH).get(0);
-            h.forget();
-
-            // Act
-            h.returnUndelivered(sent, PacketError.Condition.remote_server_timeout);
-            h.localSays(ada, "m2", "two");
-            final List<Packet> sentWhileUnconfirmed = h.stanzasTo(NORTH);
-
-            // Assert
-            assertAll(
-                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "with the layer on, a failure does not interrupt the federation at once"),
-                () -> assertEquals(FMUCFederation.Link.UNCONFIRMED, h.handler.getOutboundFederation().getLink(), "the link becomes Unconfirmed"),
-                () -> assertTrue(sentWhileUnconfirmed.isEmpty(), "the node sends the peer nothing but probes: " + describe(sentWhileUnconfirmed)),
-                () -> assertEquals(2, h.handler.getOutboundFederation().getHeldCount(), "new stanzas are held with the unconfirmed ones"),
-                () -> assertTrue(h.room.events.isEmpty(), "occupants see no change: " + h.room.events));
-        }
-
-        @Test
-        @Tag("fmuc-R75")
-        @Tag("fmuc-hold-and-repeat")
-        public void testAnsweredProbeRepeatsTheHeldStanzasInOrderWithoutAJoin() {
-            // Arrange
-            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
-            settle(NORTH);
-            final String firstIdentity = UUID.randomUUID().toString();
-            h.localSays(ada, "m1", "one", firstIdentity);
-            h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_timeout);
-            h.localSays(ada, "m2", "two");
-            h.localUpdates(ada, "<show>away</show>");
-            h.forget();
-
-            // Act
-            final IQ probe = h.elapseUntilProbe(NORTH, h.settings.get().retryInitial().plusSeconds(3));
-            assertNotNull(probe, "scenario: an Unconfirmed link must be probed after the initial retry interval");
-            h.forget();
-            h.answerProbe(probe);
-
-            // Assert
-            final List<Packet> repeated = h.stanzasTo(NORTH);
-            assertEquals(3, repeated.size(), "when a probe is answered while the link is Unconfirmed, the node sends every held stanza again: " + describe(repeated));
-            assertAll(
-                () -> assertEquals("one", ((Message) repeated.get(0)).getBody(), "held stanzas are sent again in the order they were first sent"),
-                () -> assertEquals(firstIdentity, fmucAttribute(repeated.get(0), "origin_id"), "a repeated message keeps its identity, which makes the repeat harmless"),
-                () -> assertEquals("two", ((Message) repeated.get(1)).getBody(), "held stanzas are sent again in the order they were first sent"),
-                () -> assertTrue(repeated.get(2) instanceof Presence && ((Presence) repeated.get(2)).getShow() == Presence.Show.away, "a stanza held while the link was Unconfirmed is sent in its turn"),
-                () -> assertTrue(h.joinRequestsTo(NORTH).isEmpty(), "no join takes place"),
-                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "the federation stands"),
-                () -> assertTrue(h.room.events.isEmpty(), "occupants see no change: " + h.room.events));
-        }
-
-        @Test
-        @Tag("fmuc-R74")
-        @Tag("fmuc-hold-and-repeat")
-        public void testLinkStillUnconfirmedAtTheLinkTimeoutFallsBackToLossAndAJoin() {
-            // Arrange
-            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
-            settle(NORTH);
-            h.localSays(ada, "m1", "one");
-            h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_timeout);
-            h.forget();
-
-            // Act
-            h.elapse(h.settings.get().linkTimeout().minusSeconds(3));
-            final int removedEarly = h.room.removed.size();
-            final int requestsEarly = h.joinRequestsTo(NORTH).size();
-            h.elapse(h.settings.get().retryMax().plusSeconds(10));
-
-            // Assert
-            assertAll(
-                () -> assertEquals(0, removedEarly, "while the link is Unconfirmed the peer's occupants stay listed"),
-                () -> assertEquals(0, requestsEarly, "while the link is Unconfirmed no join is attempted"),
-                () -> assertEquals(List.of("Ben"), h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).collect(Collectors.toList()), "if the link is still Unconfirmed when the link timeout has passed, the peer's occupants are removed"),
-                () -> assertEquals(Integer.valueOf(333), h.room.removed.get(0).statusCode(), "they are removed with status code 333"),
-                () -> assertEquals(0, h.handler.getOutboundFederation().getHeldCount(), "the held stanzas are discarded"),
-                () -> assertFalse(h.joinRequestsTo(NORTH).isEmpty(), "the federation is then re-established by a join: " + describe(h.sentTo(NORTH))));
-        }
-
         @Test
         @Tag("fmuc-R56")
-        public void testWithTheLayerOffNothingIsHeld() {
+        public void testAFailureInterruptsTheFederationAtOnce() {
             h.settings.set(FMUCSettings.defaults());
             final MUCOccupant ada = h.federateWithNorth();
 
             h.localSays(ada, "m1", "one");
             h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_timeout);
 
-            assertAll(
-                () -> assertEquals(0, h.handler.getOutboundFederation().getHeldCount(), "with the layer switched off no stanza is kept for sending again"),
-                () -> assertEquals(Phase.WAITING, outboundPhase(), "with the layer switched off a failure interrupts the federation at once"));
+            assertEquals(Phase.WAITING, outboundPhase(), "a failure interrupts the federation at once");
         }
     }
 }

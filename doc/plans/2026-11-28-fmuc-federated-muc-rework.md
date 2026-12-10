@@ -55,7 +55,7 @@ Not in scope:
 
 ### What each node holds
 
-For each federation a node holds: the peer's address, its own role, the state, the latest timestamp it has received from the peer, the time it last had confirmation from the peer, and the deadlines for its next action (with the separable layer of rules R73 to R75, also the stanzas it has sent that are not yet confirmed). For the room it also holds, for the last 1000 messages it accepted, the two keys by which it is recognised (R28), the node it came from and the time it was accepted. Remote occupants are ordinary entries in the room's occupant list, each marked with the node it is known through; there is no second list to fall out of step. All of this is in memory and is rebuilt after a restart (rule R64).
+For each federation a node holds: the peer's address, its own role, the state, the latest timestamp it has received from the peer, the time it last had confirmation from the peer, and the deadlines for its next action. For the room it also holds, for the last 1000 messages it accepted, the two keys by which it is recognised (R28), the node it came from and the time it was accepted. Remote occupants are ordinary entries in the room's occupant list, each marked with the node it is known through; there is no second list to fall out of step. All of this is in memory and is rebuilt after a restart (rule R64).
 
 ### States of the joining side
 
@@ -105,7 +105,7 @@ Not federated, Federated, and Interrupted: a failure has been seen, nothing is s
 
 The XEP gives one way for state to flow: at a join, the joined node sends its occupants, history and subject to the joining node. The rules build every repair on that join. A node finds out that something went wrong from a probe that is not answered or a stanza that comes back as an error (R54, R55). The federation is then interrupted: nothing more is sent, the other side's occupants stay listed, and the joining node joins again (R56, R57). That join carries a marker that makes the joined node replace its view of the joining node (R15), asks for the history since the last timestamp received (R62), and is followed by the joining node sending what the joined node missed (R12, R63). Both sides apply what they receive by difference, so occupants see only what has really changed: after a break of a few seconds, nothing but the missed messages arriving as delayed messages. If no join succeeds within the link timeout, which is short, the other side's occupants are shown as leaving (R59) and are shown again when a join later completes. All of this depends on every stanza being safe to receive twice, which rules R18, R28 and R33 provide.
 
-One layer is separable and is built last (R73 to R75): each side keeps a copy of what it sent until a probe confirms it, and after a failure sends the copies again once the peer answers, without a new join. It saves the cost of a join after a short failure and recovers more than a room's history holds. It overlaps with Stream Management on server-to-server connections, which does the same at the connection level where both servers enable it. The profile is complete without it; where it changes what a rule says, the rule says so.
+Rules R73 to R75 (hold and repeat) were removed: a failure is repaired by a join (R56 to R63), and Stream Management on server-to-server connections covers a failure of the connection where both servers enable it. Their numbers are kept so that other references stay valid.
 
 ## The rules
 
@@ -200,7 +200,7 @@ Each rule is marked: **XEP-required** (the XEP uses MUST, SHOULD or MAY), **XEP-
 
 - **R54. The probe.** *Decision.* A probe is an XMPP Ping (XEP-0199) from the room's bare address to the peer room's bare address, without an `fmuc` element. An answer within the probe timeout, a result or an error other than those in R55 and R78, shows that the peer's server received everything sent before the probe, and the time the probe was sent becomes the time the node last had confirmation. An answer that arrives after the probe timeout, or whose id matches no pending probe, is ignored. A probe is sent once the confirmation delay has passed since the first stanza sent after the last answered probe. No probe is sent while a join is in progress; the join timeout covers that state.
 - **R55. Failures.** *Decision.* A failure is: a probe not answered within the probe timeout; or any stanza sent to the peer (presence, message, private message or probe) coming back as an error with the condition `remote-server-not-found` or `remote-server-timeout`, or, for a presence or message, `service-unavailable` or `recipient-unavailable`. Openfire returns the first of these, as a new stanza without the `fmuc` element and from the address the stanza was sent to, when it cannot deliver to the other server. A `conflict` on a presence is a collision (R24, R80) and `item-not-found` on a private message is R31; any other error is logged and changes nothing. Today nothing detects a failed link: stanzas are lost and occupants of the other server are listed indefinitely.
-- **R56. A failure interrupts the federation.** *Decision.* After a failure the node sends the peer nothing more for that federation; what its occupants say is delivered locally and reaches the peer when the federation is re-established (R12, R63). A joining node goes to Waiting and joins again (R14). A joined node waits to be joined, and answers anything else from that node with an end notice (R48). No end notice is sent because of a failure. With the layer of R73 to R75 enabled, a failure first makes the link Unconfirmed, and this rule applies only if that does not recover.
+- **R56. A failure interrupts the federation.** *Decision.* After a failure the node sends the peer nothing more for that federation; what its occupants say is delivered locally and reaches the peer when the federation is re-established (R12, R63). A joining node goes to Waiting and joins again (R14). A joined node waits to be joined, and answers anything else from that node with an end notice (R48). No end notice is sent because of a failure.
 - **R57. The other side stays listed for a short grace only.** *Decision.* After a failure, on either side, and after an end notice received by a joining node, the occupants known through the peer stay in the room unchanged until the first of: a join completes, when they are brought up to date by difference (R10, R15); a refusal arrives, when they are removed; the link timeout passes (R59). The link timeout is short (ten seconds by default), so that a connection that is re-made at once is not shown to every occupant as the other side leaving and returning, and anything longer is shown for what it is. Ordinary group chat removes a user of another server as soon as a stanza to them is returned, and an occupant should not go on addressing people who cannot hear them. Alternatives: remove them at once, with no grace; keep them listed for minutes, which hides an outage from the people it affects and relies on history (25 messages by default) to carry what they said meanwhile.
 - **R58. Idle links, and connections that close.** *Decision.* When nothing has been received from the peer for the probe interval, the node sends a probe. A node whose federation is in the Federated state also sends a probe at once when a server-to-server session with the peer's server closes, whatever the reason, unless a probe is already pending. A peer whose server has stopped or crashed is then found out without waiting for the probe interval or for someone to speak; a connection that Openfire closed for being idle (R67) is simply opened again by the probe, which is answered. A host that fails without closing anything is still found out only by the probe interval. Openfire does not yet announce every server-to-server session that closes (OF-3481), so the node watches the connections of the sessions that it is told of: every outgoing session, and incoming sessions authenticated by dialback. An incoming session authenticated by SASL EXTERNAL and a connection opened by stream resumption are not seen; a federation whose only session with the peer is one of those is found out by the probe interval.
 - **R59. Loss.** *Decision.* When the link timeout has passed since a failure or end notice without a join completing, the node removes the occupants it knows through the peer, with status code 333. The time is counted from the first failure or end notice; a further failure or end notice before a join completes does not move it. A joined node then forgets the federation; a joining node goes on retrying (R14).
@@ -228,13 +228,13 @@ Each rule is marked: **XEP-required** (the XEP uses MUST, SHOULD or MAY), **XEP-
 - **R71. Admin console: state.** *Decision.* The page shows, for the outbound peer and for each joining node, the state from "The model", how long since anything was last received, the reason for the last change of state, and when the next attempt is due; and it can stop each federation. A federation that an administrator stops may be re-established by the joining node's retry (R14). To keep a room out, take it off the permitted list.
 - **R72. Logging.** *Decision.* Each change of federation state is logged once at INFO with the room, the peer and the cause. A refused or dropped stanza is logged at WARN, without a stack trace, at most once a minute for each sending domain (the record of domains is limited to 1000 entries), and in full at DEBUG.
 
-### Hold and repeat (a separable layer)
+### Hold and repeat (removed)
 
-These three rules are built last and can be left out or switched off without changing any other rule. They are controlled by `xmpp.muc.room.fmuc.link.hold-and-repeat` (default false, open question 2). They do at the level of the room what Stream Management does at the level of the server-to-server connection. Stream Management for those connections is in Openfire and off by default, so FMUC has to work without it; this layer is of use where it is not enabled on both servers.
+- **R73. Held until confirmed.** *Removed.* Each side no longer keeps a copy of what it sent until a probe confirms it.
+- **R74. Unconfirmed.** *Removed.* A failure (R55) interrupts the federation at once (R56); there is no Unconfirmed state of the link.
+- **R75. Repeat.** *Removed.* Nothing is sent again after a probe is answered; the join (R10, R15, R63) repairs a federation.
 
-- **R73. Held until confirmed.** *Decision.* While federated, each side keeps a copy of every FMUC stanza it sends to the peer until a probe that it sent after that stanza has been answered and no failure was seen in between.
-- **R74. Unconfirmed.** *Decision.* A failure (R55) does not interrupt the federation at once. The link becomes Unconfirmed: the node sends the peer nothing but probes, at intervals that double from the initial retry interval to the maximum, and holds new stanzas with the unconfirmed ones. Occupants see no change. If the link is still Unconfirmed when the link timeout has passed since the failure, or more stanzas are held than the maximum, the held stanzas are discarded, the peer's occupants are removed as in R59, and the federation is re-established by a join as in R56.
-- **R75. Repeat.** *Decision.* When a probe is answered while the link is Unconfirmed, the node sends every held stanza again, in the order they were first sent, and then confirms them as in R73. The receiver's rules (R18, R28, R33) make the repeats harmless. No join takes place.
+The numbers are kept so that references to them elsewhere stay valid. The setting `xmpp.muc.room.fmuc.link.hold-and-repeat` and its companion `xmpp.muc.room.fmuc.link.max-unconfirmed` no longer exist, and a value stored for either is ignored.
 
 ### What is and is not recovered
 
@@ -246,8 +246,6 @@ These three rules are built last and can be left out or switched off without cha
 | Joined server restarts or crashes | Brought up to date by the join | Whatever history it reloads from its conversation log | From history (R63) |
 | Joining server restarts or crashes | Brought up to date by the join | The joined room's history (R62 without `since`) | Nothing is sent again |
 
-With hold and repeat enabled, the second row needs no join: both sides repeat what they held (R75), which also recovers messages without a body and more messages than history holds, up to the held limit.
-
 Not recovered in any case: messages older than the room's history holds (R37); messages without a body, which history does not keep; a stanza in flight when a connection is replaced within the confirmation delay without either server seeing an error (Stream Management on the server-to-server connection covers this); what a crashed server had accepted and not yet sent; history that would speak for a current occupant of another node or for a user of the receiving server (R46); a subject set on the joining side while the federation was down, which the joined side's subject replaces at the join (R34).
 
 ## Settings
@@ -258,14 +256,12 @@ All are `SystemProperty` values, dynamic, each with a description in `openfire_i
 |---|---|---|
 | `xmpp.muc.room.fmuc.enabled` | false | R1 (exists today) |
 | `xmpp.muc.room.fmuc.join.timeout` | 30 seconds | R13 |
-| `xmpp.muc.room.fmuc.retry.initial` | 5 seconds | R14, R74 |
-| `xmpp.muc.room.fmuc.retry.max` | 1 minute | R14, R74 |
+| `xmpp.muc.room.fmuc.retry.initial` | 5 seconds | R14 |
+| `xmpp.muc.room.fmuc.retry.max` | 1 minute | R14 |
 | `xmpp.muc.room.fmuc.link.confirm-delay` | 5 seconds | R54 |
 | `xmpp.muc.room.fmuc.link.probe-interval` | 5 minutes | R58 |
 | `xmpp.muc.room.fmuc.link.probe-timeout` | 30 seconds | R55 |
-| `xmpp.muc.room.fmuc.link.timeout` | 10 seconds | R57, R59, R74 |
-| `xmpp.muc.room.fmuc.link.hold-and-repeat` | false | R73 to R75 |
-| `xmpp.muc.room.fmuc.link.max-unconfirmed` | 500 stanzas | R74 |
+| `xmpp.muc.room.fmuc.link.timeout` | 10 seconds | R57, R59 |
 
 The defaults suit the links the XEP is written for ("high latency, tiny amounts of available bandwidth and unreliability"): a quiet federation costs one ping every five minutes in each direction, and a burst of traffic costs one more. The probe timeout decides only when a node starts to repair a federation, which occupants do not see, so it is short. The link timeout decides how long occupants go on seeing people who cannot hear them. Ten seconds covers a dropped connection that is re-made at once, without the room emptying and refilling, and tells someone waiting for an answer promptly that the other side is gone. A deployment on a link that drops often can raise it, at the cost of hiding longer outages from its users.
 
@@ -413,7 +409,7 @@ Probe (R54) and a nickname collision returned (R24):
 | Message identity | `origin_id` is an unknown attribute; `<stanza-id/>` is an ordinary XEP-0359 element | Without `origin_id`, the nickname, `id` attribute and body are compared; without an `id`, nothing is de-duplicated (R28), so a message that arrives twice is shown twice |
 | Ending | `<left/>` is always present in a joined node's end notice. A joining node also sends the XEP's per-occupant leaves first, so `<stop/>` adds nothing such a peer needs; what the peer does on receiving it is not known | `<left/>` alone is an end notice (R52) |
 | Link | The probe is a standard ping to a room address, which any XMPP entity must answer with a result or an error | Either answer confirms the link (R54) |
-| Messages sent again (R63, R75) | Ordinary stanzas, which a peer without R28 may show twice: those it had received before the failure but after the last answered probe was sent | Not applicable |
+| Messages sent again (R63) | Ordinary stanzas, which a peer without R28 may show twice: those it had received before the failure but after the last answered probe was sent | Not applicable |
 | State lost without the link failing | Not applicable | Such a peer sends no end notice. When it joins again, its request is recognised as a new join in the cases R16 lists; until then its occupants stay listed |
 | Collisions, kicks | The collision error is a standard presence error | A kick notice for a local occupant is not acted on (R41) |
 
@@ -446,7 +442,7 @@ Both sides need this change for the federation to recover from a restart. FMUC i
 Each has the default this document takes and the alternative.
 
 1. **An unset permitted list (R3).** Default: it permits no room, which is incompatible for existing federated rooms and needs agreement under ADR-011. Alternative: it permits every room, as the Javadoc says today, leaving every existing federated room open to any room on any server until an administrator acts; or add an explicit "any room" setting.
-2. **Should hold and repeat stay (R73 to R75)?** Default: built last, as a layer behind a switch that is off. It repairs a short failure without a join and recovers more than history holds, at the cost of the heaviest state in the design, and it overlaps with what Stream Management on server-to-server connections does when that is switched on (it is off by default, so FMUC has to work without it). The question for the maintainers is whether the layer earns its place beside Stream Management. Alternatives: leave it out and rely on the join (R56 to R63) plus Stream Management where enabled; or switch it on by default.
+2. **Should hold and repeat stay (R73 to R75)?** Answered: removed. It repaired a short failure without a join at the cost of the heaviest state in the design, and it overlapped with Stream Management on server-to-server connections where that is enabled. Sending per link, with live traffic scheduled ahead of repairs, replaces its one measured gain, a shorter wait for live messages during a repair.
 3. **Repair by a join that occupants do not see (R57, R10, R15), and what the joining node sends back (R63).** Default: after a failure the other side stays listed, both sides apply the new join by difference, and the joining node sends the messages from its history that the joined node missed. Alternatives: remove and re-admit the other side's occupants at each failure, which is simpler and visible; send nothing back, as in the XEP, accepting the loss in that direction.
 4. **How long the other side stays listed while it cannot be reached (R57, R59, R61).** Default: ten seconds, after which its occupants are shown as leaving, as ordinary group chat shows a user whose server cannot be reached (the reasoning is under "Settings"). Alternative: no grace at all, a longer one, or a room notice as soon as a federation is interrupted.
 5. **Kicks and bans across nodes (R40, R41).** Default: a node governs only its own occupants; a moderator cannot kick a remote occupant, and a kick announced by another node is not carried out, which departs from the XEP's SHOULD. Alternative: carry out a kick announced by a federated node and let local moderators kick remote occupants, which gives each node's moderators power over the other's users.
@@ -485,7 +481,7 @@ Every rule is proved by at least one test. Kinds: **unit** (in `xmppserver`, no 
 | R42 to R49 | `FMUCValidationTest`*, `FMUCStanzasTest`* | `FmucForgedSenderIT`, `FmucAccessIT` | `FmucJoinedNodeWireIT`* | |
 | R50 to R53 | `FMUCHandlerTest`*, `FMUCFederationTest`* | `FmucResilienceIT` (switching off and on), `FmucOccupantsIT` | `FmucJoiningNodeWireIT`*, `FmucJoinedNodeWireIT`*, `FmucPublishedXepPeerIT`* | yes |
 | R54 to R61 | `FMUCFederationTest`*, `FMUCHandlerTest`* | `FmucResilienceIT` (break, silent failure) | `FmucJoiningNodeWireIT`*, `FmucJoinedNodeWireIT`* | yes |
-| R73 to R75 | `FMUCFederationTest`*, `FMUCHandlerTest`* | `FmucResilienceIT` (break, silent failure), run a second time with the layer switched on | `FmucJoiningNodeWireIT`*, `FmucJoinedNodeWireIT`* | yes, in a run with the layer on |
+| R73 to R75 | Removed: `FMUCFederationTest#aFailureInterruptsAtOnce` and `FMUCSettingsTest` show that nothing is held and no Unconfirmed state exists | | | |
 | R62 to R65 | `FMUCHandlerTest`*, `FMUCFederationTest`* | `FmucResilienceIT` (restart, crash) | `FmucJoinedNodeWireIT`*, `FmucPublishedXepPeerIT`* | yes |
 | R66, R67 | `FMUCHandlerTest`* | Every FMUC class, run a second time with Stream Management on | | |
 | R68 | `FMUCHandlerTest`* | `FmucHistoryIT` | | |
@@ -501,9 +497,9 @@ Every rule is proved by at least one test. Kinds: **unit** (in `xmppserver`, no 
 6. Single join presence, validation, standing, private messages (R17, R20 to R23, R29 to R31, R38 to R49).
 7. Nickname collisions (R24, R25, R80).
 8. Admin console, settings descriptions, logging (R69 to R72).
-9. Hold and repeat (R73 to R75), behind its switch.
+9. Hold and repeat (R73 to R75) was built behind a switch and then removed.
 
-The steps are the sessions of the same number in the `session_status` map at the top of this document. The work stands at the end of any step from 2 onwards. Step 9 can be left out.
+The steps are the sessions of the same number in the `session_status` map at the top of this document. The work stands at the end of any step from 2 onwards. Step 9 was removed.
 
 ## Critical files
 

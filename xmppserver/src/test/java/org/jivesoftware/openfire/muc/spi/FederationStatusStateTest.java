@@ -24,8 +24,7 @@ import java.time.Instant;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Tests the state that the Federation page shows for a federation (R71), including the Unconfirmed link of hold and
- * repeat (R74).
+ * Tests the state that the Federation page shows for a federation (R71).
  *
  * @author Matthew Vivian
  */
@@ -33,9 +32,7 @@ public class FederationStatusStateTest
 {
     private static final JID PEER = new JID("orchard@rooms.north.example");
     private static final Instant NOW = Instant.parse("2026-11-28T10:00:00Z");
-    private static final FMUCSettings OFF = FMUCSettings.defaults();
-    private static final FMUCSettings ON = new FMUCSettings(OFF.joinTimeout(), OFF.retryInitial(), OFF.retryMax(), OFF.confirmDelay(),
-        OFF.probeInterval(), OFF.probeTimeout(), OFF.linkTimeout(), true, OFF.maxUnconfirmed());
+    private static final FMUCSettings SETTINGS = FMUCSettings.defaults();
 
     private static FMUCFederation federatedAfterAFailure(final FMUCFederation.Role role, final FMUCSettings settings) {
         final FMUCFederation federation = new FMUCFederation(PEER, role);
@@ -53,19 +50,6 @@ public class FederationStatusStateTest
     }
 
     @Test
-    public void testUnconfirmedLinkIsShownAsUnconfirmed() {
-        // Arrange
-        final FMUCFederation federation = federatedAfterAFailure(FMUCFederation.Role.JOINING, ON);
-
-        // Act
-        final FMUCHandler.FederationStatus status = FMUCHandler.FederationStatus.of(federation, 1, NOW.plusSeconds(2));
-
-        // Assert
-        assertEquals(FMUCFederation.Phase.FEDERATED, federation.getPhase(), "scenario: with hold and repeat the federation stands after a failure");
-        assertEquals("unconfirmed", status.getState(), "the page shows a federation that stands on an Unconfirmed link as unconfirmed");
-    }
-
-    @Test
     public void testFederationOnAWorkingLinkIsShownAsFederated() {
         final FMUCFederation federation = new FMUCFederation(PEER, FMUCFederation.Role.JOINED);
         federation.joinCompleted(NOW);
@@ -76,11 +60,11 @@ public class FederationStatusStateTest
     }
 
     @Test
-    public void testWithTheLayerOffAFailureIsShownByThePhase() {
-        final FMUCFederation joining = federatedAfterAFailure(FMUCFederation.Role.JOINING, OFF);
-        final FMUCFederation joined = federatedAfterAFailure(FMUCFederation.Role.JOINED, OFF);
+    public void testAFailureIsShownByThePhase() {
+        final FMUCFederation joining = federatedAfterAFailure(FMUCFederation.Role.JOINING, SETTINGS);
+        final FMUCFederation joined = federatedAfterAFailure(FMUCFederation.Role.JOINED, SETTINGS);
 
-        assertEquals("waiting", FMUCHandler.FederationStatus.of(joining, 1, NOW.plusSeconds(2)).getState(), "without hold and repeat the joining side is shown as waiting after a failure, as before");
-        assertEquals("interrupted", FMUCHandler.FederationStatus.of(joined, 1, NOW.plusSeconds(2)).getState(), "without hold and repeat the joined side is shown as interrupted after a failure, as before");
+        assertEquals("waiting", FMUCHandler.FederationStatus.of(joining, 1, NOW.plusSeconds(2)).getState(), "the joining side is shown as waiting after a failure");
+        assertEquals("interrupted", FMUCHandler.FederationStatus.of(joined, 1, NOW.plusSeconds(2)).getState(), "the joined side is shown as interrupted after a failure");
     }
 }

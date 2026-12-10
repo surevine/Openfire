@@ -167,27 +167,6 @@ public class FMUCHandler
         .build();
 
     /**
-     * Whether a federated room keeps a copy of what it sends to another room until a probe confirms it, and after a
-     * failure of the link sends the copies again once that room answers, without a new join (R73 to R75).
-     */
-    static final SystemProperty<Boolean> HOLD_AND_REPEAT = SystemProperty.Builder.ofType(Boolean.class)
-        .setKey("xmpp.muc.room.fmuc.link.hold-and-repeat")
-        .setDynamic(true)
-        .setDefaultValue(false)
-        .build();
-
-    /**
-     * The largest number of stanzas that a federated room holds for one link while it waits for confirmation (R74).
-     */
-    static final SystemProperty<Integer> MAX_UNCONFIRMED = SystemProperty.Builder.ofType(Integer.class)
-        .setKey("xmpp.muc.room.fmuc.link.max-unconfirmed")
-        .setDynamic(true)
-        .setDefaultValue(500)
-        .setMinValue(1)
-        .setMaxValue(FMUCSettings.MAX_UNCONFIRMED_LIMIT)
-        .build();
-
-    /**
      * Qualified name of the element that denotes FMUC functionality, as specified by XEP-0289.
      */
     public static final QName FMUC = FMUCStanzas.FMUC;
@@ -564,12 +543,8 @@ public class FMUCHandler
             Log.info( "(room: '{}'): The join request to '{}' failed: {}. The room tries again later.", room.getJID(), federation.getPeer(), cause );
             return;
         }
-        final FMUCFederation.Link linkBefore = federation.getLink();
         final List<FMUCFederation.Action> actions = federation.failure( cause, now, settings.get() );
-        if ( linkBefore != FMUCFederation.Link.UNCONFIRMED && federation.getLink() == FMUCFederation.Link.UNCONFIRMED ) {
-            // Hold and repeat (R74): the federation stands, and the held stanzas are sent again once the peer answers.
-            Log.info( "(room: '{}'): The link to '{}' failed: {}. The link is unconfirmed: only probes are sent to it until it answers, what the room sends meanwhile is held, and its occupants stay listed.", room.getJID(), federation.getPeer(), cause );
-        } else if ( actions.isEmpty() ) {
+        if ( actions.isEmpty() ) {
             Log.debug( "(room: '{}'): The link to '{}' failed again ({}), while it is {}.", room.getJID(), federation.getPeer(), cause, federation.getPhase() );
         }
         for ( final FMUCFederation.Action action : actions ) {
@@ -613,13 +588,8 @@ public class FMUCHandler
             updateTicker();
             return true;
         }
-        final FMUCFederation.Link linkBefore = federation.getLink();
-        final List<FMUCFederation.Action> actions = federation.probeAnswered( answer.getID(), clock.instant(), settings.get() );
+        federation.probeAnswered( answer.getID(), clock.instant() );
         Log.trace( "(room: '{}'): '{}' answered a probe.", room.getJID(), answer.getFrom() );
-        if ( linkBefore == FMUCFederation.Link.UNCONFIRMED && federation.getLink() != FMUCFederation.Link.UNCONFIRMED ) {
-            Log.info( "(room: '{}'): '{}' answered a probe after the link failed. The link is confirmed again, and the {} stanzas held for it are sent again.", room.getJID(), federation.getPeer(), actions.size() );
-        }
-        repeatHeld( federation, actions );
         updateTicker();
         return true;
     }
@@ -663,35 +633,6 @@ public class FMUCHandler
             updateTicker();
         }
         return changed;
-    }
-
-    /**
-     * Sends again the stanzas that a federation held while its link was Unconfirmed (R75), in the order given.
-     *
-     * @param federation the federation that returned the actions.
-     * @param actions the actions; each Send carries a held stanza, as XML.
-     */
-    private void repeatHeld( @Nonnull final FMUCFederation federation, @Nonnull final List<FMUCFederation.Action> actions )
-    {
-        // Every stanza is rebuilt before any is queued: should one fail, none is sent, and the federation is repaired by
-        // a join as without the layer (R56), so that no held stanza is confirmed without having been sent again.
-        final List<Packet> stanzas = new ArrayList<>( actions.size() );
-        for ( final FMUCFederation.Action action : actions ) {
-            if ( !( action instanceof FMUCFederation.Send ) ) {
-                continue;
-            }
-            final Packet stanza = FMUCStanzas.fromXml( ((FMUCFederation.Send) action).stanzaXml() );
-            if ( stanza == null ) {
-                // Not expected: the federation holds only what this room built and sent.
-                Log.warn( "(room: '{}'): Could not send again a stanza held for '{}'. Nothing held is sent, and the federation is re-established by a join.", room.getJID(), federation.getPeer() );
-                for ( final FMUCFederation.Action interrupted : federation.repeatFailed( FMUCCause.REPEAT_FAILED, clock.instant(), settings.get() ) ) {
-                    actOnLinkAction( federation, interrupted );
-                }
-                return;
-            }
-            stanzas.add( stanza );
-        }
-        stanzas.forEach( this::send );
     }
 
     /**
@@ -928,24 +869,14 @@ public class FMUCHandler
         }
 
         /**
-         * The state shown for a federation that stands on a link that is Unconfirmed (R74).
-         */
-        static final String STATE_UNCONFIRMED = "unconfirmed";
-
-        /**
-         * Returns the state that the page shows for a federation: its phase from the profile's model or, with hold and
-         * repeat, unconfirmed while the federation stands on a link that failed and has not answered since (R74).
-         * Without the layer the link is never Unconfirmed, so the state is always the phase.
+         * Returns the state that the page shows for a federation: its phase from the profile's model.
          *
          * @param federation the federation.
-         * @return the state, in lower case: joining, federated, waiting, interrupted or unconfirmed.
+         * @return the state, in lower case: joining, federated, waiting or interrupted.
          */
         @Nonnull
         static String stateOf( @Nonnull final FMUCFederation federation )
         {
-            if ( federation.getPhase() == FMUCFederation.Phase.FEDERATED && federation.getLink() == FMUCFederation.Link.UNCONFIRMED ) {
-                return STATE_UNCONFIRMED;
-            }
             return federation.getPhase().name().toLowerCase( Locale.ROOT );
         }
 
@@ -979,8 +910,7 @@ public class FMUCHandler
         }
 
         /**
-         * @return the state from the profile's model, in lower case: joining, federated, waiting or interrupted; with hold
-         * and repeat also unconfirmed (R74).
+         * @return the state from the profile's model, in lower case: joining, federated, waiting or interrupted.
          */
         @Nonnull
         public String getState() {
@@ -2026,10 +1956,8 @@ public class FMUCHandler
         if ( othersRemain ) {
             return;
         }
-        // A Federated peer was sent the leave. With hold and repeat, a link that is Unconfirmed held the leave instead,
-        // and ending the federation discards it, so the peer is sent an end notice, as one that is not Federated is (R50,
-        // R51).
-        if ( outbound.getPhase() != FMUCFederation.Phase.FEDERATED || outbound.getLink() == FMUCFederation.Link.UNCONFIRMED ) {
+        // A Federated peer was sent the leave; one that is not Federated is sent an end notice (R50, R51).
+        if ( outbound.getPhase() != FMUCFederation.Phase.FEDERATED ) {
             send( FMUCStanzas.endNotice( room.getJID(), peer, false ) );
         }
         state.pending = null;

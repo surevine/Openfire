@@ -71,7 +71,8 @@ import java.util.stream.Collectors;
  * profile, and drives the state of the room's federations: the one with the room that this room joins (its outbound
  * peer) and those with the rooms that join it. That state is held in {@link FMUCState}; deadlines are kept by each
  * {@link FMUCFederation} and acted on when the ticker of the room's service ({@link FMUCTicker}, owned by its
- * coordinator) calls {@link #tick(Instant)}.
+ * coordinator) calls {@link #tick(Instant)}. What a join moves (the request, the answer and the catch-up, and on the
+ * joined side the answer and the reset) is done by its {@link FMUCSynchroniser}.
  *
  * Every method that changes state is to be invoked while holding the lock of the room.
  */
@@ -176,7 +177,7 @@ public class FMUCHandler
     /**
      * The element of a presence that carries an occupant's role, affiliation and status codes (XEP-0045).
      */
-    private static final QName MUC_USER = QName.get( "x", "http://jabber.org/protocol/muc#user" );
+    static final QName MUC_USER = QName.get( "x", "http://jabber.org/protocol/muc#user" );
 
     /**
      * The element that carries an occupant's identifier in a room (XEP-0421).
@@ -215,7 +216,7 @@ public class FMUCHandler
      * The largest number of characters of text supplied by another node (the reason of a refusal) that is logged or
      * kept.
      */
-    private static final int MAX_PEER_TEXT_LENGTH = 200;
+    static final int MAX_PEER_TEXT_LENGTH = 200;
 
     /**
      * The value of a room's setting of who may send private messages that lets anyone send them.
@@ -304,6 +305,12 @@ public class FMUCHandler
     private final Runnable forget;
 
     /**
+     * The part that synchronises the room with a peer whenever a federation is set up: the join request, the answer and
+     * the catch-up on the joining side, and the answer and the reset on the joined side.
+     */
+    private final FMUCSynchroniser synchroniser;
+
+    /**
      * Creates a handler for a room, over the state that the given coordinator keeps for it, so that every handler for
      * the room, and every copy of the room, finds the same state. A room whose service has no coordinator gets state of
      * its own, which nothing keeps after the call.
@@ -334,6 +341,7 @@ public class FMUCHandler
             this.executor = coordinator.getSendExecutor();
             this.ticker = coordinator::getTicker;
         }
+        this.synchroniser = new FMUCSynchroniser( this, room, clock, settings, state, local );
     }
 
     /**
@@ -357,6 +365,18 @@ public class FMUCHandler
         this.state = new FMUCState();
         this.local = new FMUCRoomLocalState();
         this.forget = () -> {};
+        this.synchroniser = new FMUCSynchroniser( this, room, clock, settings, state, local );
+    }
+
+    /**
+     * Returns the part of this handler that synchronises the room with a peer whenever a federation is set up.
+     *
+     * @return the synchroniser, which shares this handler's room and state.
+     */
+    @Nonnull
+    FMUCSynchroniser synchroniser()
+    {
+        return synchroniser;
     }
 
     // ================================================================================================================
@@ -399,7 +419,7 @@ public class FMUCHandler
                         Log.info( "(room: '{}'): No complete answer from '{}' within the join timeout. The room tries again later.", room.getJID(), outbound.getPeer() );
                     } else if ( action instanceof FMUCFederation.RetryJoin ) {
                         try {
-                            retryJoin( outbound );
+                            synchroniser.retryJoin( outbound );
                         } catch ( final RuntimeException e ) {
                             // Keep a retry scheduled, so that one failure to build a request does not stop the room
                             // joining for good.
@@ -418,7 +438,7 @@ public class FMUCHandler
 
             for ( final FMUCFederation inbound : new ArrayList<>( state.getInbound() ) ) {
                 if ( inbound.isConfirmationDue( now ) ) {
-                    removeUnconfirmed( inbound );
+                    synchroniser.removeUnconfirmed( inbound );
                     changed = true;
                 }
                 final List<FMUCFederation.Action> actions = inbound.tick( now, s );
@@ -688,7 +708,7 @@ public class FMUCHandler
                 inbound.peerActive();
                 // A node probes only after its presences of R12, so anything it did not announce again by now is gone (R15).
                 if ( inbound.isConfirming() ) {
-                    removeUnconfirmed( inbound );
+                    synchroniser.removeUnconfirmed( inbound );
                 }
                 return;
             }
@@ -991,7 +1011,7 @@ public class FMUCHandler
             if ( !isEnabled() ) {
                 return;
             }
-            attemptOutbound();
+            synchroniser.attemptOutbound();
             updateTicker();
         }
     }
@@ -1080,7 +1100,7 @@ public class FMUCHandler
                 return;
             }
 
-            final JID desired = desiredOutboundPeer();
+            final JID desired = synchroniser.desiredOutboundPeer();
             final FMUCFederation outbound = state.getOutbound();
             if ( outbound != null && !outbound.getPeer().equals( desired ) ) {
                 if ( outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
@@ -1097,7 +1117,7 @@ public class FMUCHandler
             }
 
             // A change to the room's federation settings causes an immediate attempt (R14).
-            attemptOutbound();
+            synchroniser.attemptOutbound();
             updateTicker();
         }
     }
@@ -1134,7 +1154,7 @@ public class FMUCHandler
                     final Presence presence = (Presence) stanza;
                     final boolean leave = presence.getType() == Presence.Type.unavailable && !isNicknameChange( presence );
                     if ( presence.isAvailable() ) {
-                        considerJoining( sender );
+                        synchroniser.considerJoining( sender );
                     }
                     sendToFederatedNodes( presence, sender, null );
                     if ( leave ) {
@@ -1183,7 +1203,7 @@ public class FMUCHandler
             }
             // A fault here must not stop the user's join, which does not wait for the federation (R8).
             try {
-                considerJoining( occupantData );
+                synchroniser.considerJoining( occupantData );
             } catch ( final RuntimeException e ) {
                 Log.warn( "(room: '{}'): An exception occurred while starting a federation for a joining user. The room goes on as an ordinary room.", room.getJID(), e );
             }
@@ -1310,43 +1330,6 @@ public class FMUCHandler
     // ================================================================================================================
 
     /**
-     * Returns the room that this room is to join: its outbound peer, unless that is the room itself (R2) or the stored
-     * mode is primary-replica (R5).
-     *
-     * @return the bare address of the room to join, or null when the room is to join none.
-     */
-    @Nullable
-    private JID desiredOutboundPeer()
-    {
-        final JID configured = room.getOutboundPeer();
-        if ( configured == null ) {
-            return null;
-        }
-        final JID peer = configured.asBareJID();
-        if ( peer.equals( room.getJID() ) ) {
-            Log.debug( "(room: '{}'): The room is configured to join itself. It does not federate.", room.getJID() );
-            return null;
-        }
-        if ( room.getOutboundMode() == FMUCMode.MasterSlave ) {
-            logPrimaryReplicaOnce();
-            return null;
-        }
-        return peer;
-    }
-
-    /**
-     * Logs, once for the life of this handler, that the room does not federate because its stored outbound mode is
-     * primary-replica, which is not offered (R5).
-     */
-    private void logPrimaryReplicaOnce()
-    {
-        if ( !local.primaryReplicaLogged ) {
-            local.primaryReplicaLogged = true;
-            Log.warn( "(room: '{}'): The room is configured to join '{}' in primary-replica mode, which is not supported. The room does not federate until its outbound mode is changed to primary-primary.", room.getJID(), room.getOutboundPeer() );
-        }
-    }
-
-    /**
      * Returns the occupants that the local room brings to its federation with a node: every occupant that is not known
      * through that node, in the order of the room's occupant list.
      *
@@ -1354,7 +1337,7 @@ public class FMUCHandler
      * @return the contributed occupants.
      */
     @Nonnull
-    private List<MUCOccupant> contributedTo( @Nonnull final JID node )
+    List<MUCOccupant> contributedTo( @Nonnull final JID node )
     {
         return room.getOccupants().stream()
             .filter( occupant -> occupant.getNickname() != null && !node.equals( occupant.getFmucNode() ) )
@@ -1368,7 +1351,7 @@ public class FMUCHandler
      * @return the occupants known through the node.
      */
     @Nonnull
-    private List<MUCOccupant> occupantsThrough( @Nonnull final JID node )
+    List<MUCOccupant> occupantsThrough( @Nonnull final JID node )
     {
         return room.getOccupants().stream()
             .filter( occupant -> node.equals( occupant.getFmucNode() ) )
@@ -1383,7 +1366,7 @@ public class FMUCHandler
      * @return the occupant, or null when the room knows none.
      */
     @Nullable
-    private MUCOccupant occupantThrough( @Nonnull final JID node, @Nonnull final JID author )
+    MUCOccupant occupantThrough( @Nonnull final JID node, @Nonnull final JID author )
     {
         for ( final MUCOccupant occupant : room.getOccupants() ) {
             if ( node.equals( occupant.getFmucNode() ) && author.equals( occupant.getUserAddress() ) ) {
@@ -1391,152 +1374,6 @@ public class FMUCHandler
             }
         }
         return null;
-    }
-
-    /**
-     * Starts a federation with the outbound peer for an occupant that the room contributes to it, when the room is to
-     * join a peer and has no federation with it, nor one in progress or awaiting its retry (R6).
-     *
-     * @param candidate an occupant that joins the room or changes its presence.
-     */
-    private void considerJoining( @Nonnull final MUCOccupant candidate )
-    {
-        final JID peer = desiredOutboundPeer();
-        if ( peer == null || candidate.getNickname() == null || peer.equals( candidate.getFmucNode() ) ) {
-            return;
-        }
-        final FMUCFederation outbound = outboundFederationWith( peer );
-        if ( outbound.getPhase() == FMUCFederation.Phase.NOT_FEDERATED ) {
-            sendJoinRequest( outbound, candidate );
-        }
-    }
-
-    /**
-     * Makes an attempt to join the outbound peer at once, when the room is to join one, is not federated with it nor
-     * joining it, and has an occupant to contribute (R6, R14).
-     */
-    private void attemptOutbound()
-    {
-        final JID peer = desiredOutboundPeer();
-        if ( peer == null ) {
-            return;
-        }
-        final FMUCFederation outbound = outboundFederationWith( peer );
-        final FMUCFederation.Phase phase = outbound.getPhase();
-        if ( phase != FMUCFederation.Phase.NOT_FEDERATED && phase != FMUCFederation.Phase.WAITING ) {
-            return;
-        }
-        final List<MUCOccupant> contributed = contributedTo( peer );
-        if ( !contributed.isEmpty() ) {
-            sendJoinRequest( outbound, contributed.get( 0 ) );
-        }
-    }
-
-    /**
-     * Returns the federation with the room's outbound peer, creating one that is Not federated when there is none. A
-     * federation with another room, left from before the outbound peer was changed without the handler being told, is
-     * first ended as a change of the outbound peer ends it (R51): its peer is sent the leaves and an end notice, and its
-     * occupants are removed.
-     *
-     * @param peer the bare address of the outbound peer.
-     * @return the federation with that peer.
-     */
-    @Nonnull
-    private FMUCFederation outboundFederationWith( @Nonnull final JID peer )
-    {
-        FMUCFederation outbound = state.getOutbound();
-        if ( outbound != null && !outbound.getPeer().equals( peer ) ) {
-            if ( outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
-                endOutbound( outbound, FMUCCause.outboundPeerChanged( peer ), false );
-            }
-            outbound = null;
-        }
-        if ( outbound == null ) {
-            outbound = new FMUCFederation( peer, FMUCFederation.Role.JOINING );
-            state.setOutbound( outbound );
-        }
-        return outbound;
-    }
-
-    /**
-     * Acts on a retry that is due (R14): sends a new join request for an occupant that is still present, or ends the
-     * federation when the room has none left.
-     *
-     * @param outbound the federation with the outbound peer.
-     */
-    private void retryJoin( @Nonnull final FMUCFederation outbound )
-    {
-        final JID desired = desiredOutboundPeer();
-        if ( !outbound.getPeer().equals( desired ) ) {
-            // The outbound peer was changed or cleared and the handler not yet told: end the federation with the old
-            // peer (R51), and join the new one, if any, at once.
-            if ( desired == null ) {
-                endOutbound( outbound, FMUCCause.OUTBOUND_PEER_CLEARED, false );
-                state.setOutbound( null );
-            } else {
-                attemptOutbound();
-            }
-            return;
-        }
-        final List<MUCOccupant> contributed = contributedTo( outbound.getPeer() );
-        if ( contributed.isEmpty() ) {
-            outbound.ended( FMUCCause.NO_OCCUPANT_LEFT, false, false, clock.instant(), settings.get() );
-            return;
-        }
-        sendJoinRequest( outbound, contributed.get( 0 ) );
-    }
-
-    /**
-     * Sends a join request for one occupant (R7): the occupant's own presence, with the first-join marker.
-     *
-     * @param outbound the federation with the outbound peer.
-     * @param occupant the occupant that the request is for.
-     */
-    private void sendJoinRequest( @Nonnull final FMUCFederation outbound, @Nonnull final MUCOccupant occupant )
-    {
-        final Instant now = clock.instant();
-        final JID peer = outbound.getPeer();
-        final Presence own = withRoleAndAffiliation( occupant.getPresence(), occupant );
-        // R62: a room that has received timestamps from the peer asks for the history since the latest of them, less a
-        // minute; one that has none (a first join, a peer without timestamps, or after a restart) asks for all of it.
-        final Instant latest = outbound.getLatestStamp();
-        final Instant since = latest == null ? null : latest.minus( SINCE_MARGIN );
-        // R7: every request asks for no more history than the room keeps, in the way XEP-0045 limits a user's history.
-        final Presence request = FMUCStanzas.joinRequest( occupant.getOccupantJID(), new JID( peer.getNode(), peer.getDomain(), occupant.getNickname() ),
-            own, occupant.getUserAddress(), now, since, historyInAnswer(), !room.isSemiAnonymous() );
-
-        state.pending = new FMUCState.PendingAnswer( occupant.getUserAddress(), occupant.getNickname() );
-        outbound.joinRequested( now, settings.get() );
-        Log.info( "(room: '{}'): Asking to join '{}' for occupant '{}'.", room.getJID(), peer, occupant.getNickname() );
-        send( request );
-    }
-
-    /**
-     * Returns a copy of an occupant's presence whose 'muc#user' item states the occupant's role and affiliation.
-     *
-     * @param presence the occupant's presence.
-     * @param occupant the occupant.
-     * @return the presence with the item.
-     */
-    @Nonnull
-    private static Presence withRoleAndAffiliation( @Nonnull final Presence presence, @Nonnull final MUCOccupant occupant )
-    {
-        final Presence copy = presence.createCopy();
-        Element x = copy.getElement().element( MUC_USER );
-        if ( x == null ) {
-            x = copy.getElement().addElement( MUC_USER );
-        }
-        Element item = x.element( "item" );
-        if ( item == null ) {
-            item = x.addElement( "item" );
-        }
-        if ( occupant.getRole() != null ) {
-            item.addAttribute( "role", occupant.getRole().toString() );
-        }
-        if ( occupant.getAffiliation() != null ) {
-            item.addAttribute( "affiliation", occupant.getAffiliation().toString() );
-        }
-        return copy;
     }
 
     /**
@@ -1559,7 +1396,7 @@ public class FMUCHandler
         }
         switch ( outbound.getPhase() ) {
             case JOINING:
-                processDuringJoin( outbound, stanza, parsed );
+                synchroniser.processDuringJoin( outbound, stanza, parsed );
                 break;
             case FEDERATED:
                 if ( parsed.kind() != FMUCStanzas.Kind.REJECT ) {
@@ -1581,7 +1418,7 @@ public class FMUCHandler
      * @return the timestamp, or null.
      */
     @Nullable
-    private static Instant timestampToHandBack( @Nonnull final FMUCStanzas.Parsed parsed )
+    static Instant timestampToHandBack( @Nonnull final FMUCStanzas.Parsed parsed )
     {
         switch ( parsed.kind() ) {
             case PRESENCE_AVAILABLE:
@@ -1593,377 +1430,6 @@ public class FMUCHandler
             default:
                 return null;
         }
-    }
-
-    /**
-     * Processes a stanza from the outbound peer while a join is in progress (R10, R76, R79). A refusal ends the
-     * attempt. The subject that completes the answer applies it. Otherwise the stanza is folded into the answer that
-     * is kept aside: a presence replaces what the answer holds for its author and an unavailable presence removes the
-     * author from it; a message with a delay is part of the answer's history; a message without one, and a subject
-     * change that does not complete the answer, are held to be handled straight after the answer is applied. An answer
-     * that grows beyond its limits is discarded and the join has failed.
-     *
-     * @param outbound the federation with the outbound peer.
-     * @param stanza the stanza.
-     * @param parsed the stanza as parsed.
-     */
-    private void processDuringJoin( @Nonnull final FMUCFederation outbound, @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
-    {
-        final FMUCState.PendingAnswer pending = state.pending;
-        if ( pending == null ) {
-            Log.debug( "(room: '{}'): Ignoring a stanza from '{}': no answer is expected.", room.getJID(), parsed.peer() );
-            return;
-        }
-        if ( parsed.stamp() != null && isTraffic( parsed.kind() ) ) {
-            pending.sawTimestamp = true;
-        }
-        switch ( parsed.kind() ) {
-            case REJECT:
-                refused( outbound, parsed.text() );
-                break;
-            case END_NOTICE:
-                Log.debug( "(room: '{}'): Ignoring an end notice from '{}' while a join is in progress.", room.getJID(), parsed.peer() );
-                break;
-            case PRESENCE_AVAILABLE:
-                pending.presences.put( parsed.author(), (Presence) stanza );
-                if ( pending.presences.size() > MAX_OCCUPANTS_THROUGH_ONE_NODE ) {
-                    discardAnswer( outbound, FMUCCause.tooManyOccupants( MAX_OCCUPANTS_THROUGH_ONE_NODE ) );
-                }
-                break;
-            case PRESENCE_UNAVAILABLE:
-            case NICK_CHANGE:
-                pending.presences.remove( parsed.author() );
-                break;
-            case MESSAGE:
-                if ( parsed.delayed() ) {
-                    final int limit = historyInAnswer();
-                    if ( limit <= 0 ) {
-                        // A room that keeps no history has no use for the answer's history: it is dropped, so that
-                        // an honest peer's answer does not fail the join every time.
-                        Log.trace( "(room: '{}'): Dropping a history message of the answer of '{}': the room keeps no history.", room.getJID(), parsed.peer() );
-                        break;
-                    }
-                    pending.history.add( (Message) stanza );
-                    if ( pending.history.size() > limit ) {
-                        // R79: history beyond what the room keeps (from a peer that ignored the limit of R7) is not a
-                        // failure: the oldest is discarded, so that the answer never holds more than the room keeps.
-                        dropOldest( pending.history );
-                    }
-                } else {
-                    hold( outbound, pending, stanza );
-                }
-                break;
-            case SUBJECT:
-                if ( parsed.nickname() == null || parsed.delayed() || !pending.sawTimestamp ) {
-                    completeJoin( outbound, (Message) stanza );
-                } else {
-                    hold( outbound, pending, stanza );
-                }
-                break;
-            case PRIVATE_MESSAGE:
-                hold( outbound, pending, stanza );
-                break;
-            case COLLISION:
-                // A peer without R80 returns a collision for the request's occupant in place of an answer: the occupant
-                // is removed and the room asks again for another occupant, if it has one (R80).
-                collisionReceived( outbound, stanza, parsed );
-                break;
-            default:
-                Log.debug( "(room: '{}'): Ignoring a stanza from '{}' while a join is in progress: {}", room.getJID(), parsed.peer(), stanza.toXML() );
-                break;
-        }
-    }
-
-    /**
-     * Returns the number of history messages that the room asks for in a join request (R7), which is also the most that
-     * the answer to it may make the room hold (R79): the number that the room's history keeps, at most
-     * {@link #MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT} when it keeps all, and zero when it keeps none.
-     *
-     * @return the number of history messages.
-     */
-    private int historyInAnswer()
-    {
-        final int keeps = room.getHistoryLimit();
-        if ( keeps <= 0 ) {
-            return 0;
-        }
-        return Math.min( keeps, MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT );
-    }
-
-    /**
-     * Removes from history held for an answer the message with the earliest original time (the first of those, when
-     * several share it, or one without a time that can be read).
-     *
-     * @param history the history held for an answer, in order of arrival; not empty.
-     */
-    private static void dropOldest( @Nonnull final List<Message> history )
-    {
-        int oldest = 0;
-        Instant oldestTime = FMUCStanzas.delayStamp( history.get( 0 ) );
-        for ( int i = 1; i < history.size() && oldestTime != null; i++ ) {
-            final Instant time = FMUCStanzas.delayStamp( history.get( i ) );
-            if ( time == null || time.isBefore( oldestTime ) ) {
-                oldest = i;
-                oldestTime = time;
-            }
-        }
-        history.remove( oldest );
-    }
-
-    /**
-     * Holds live traffic that arrives while a join is in progress (R76), discarding the answer when more than the limit
-     * of R79 is held.
-     *
-     * @param outbound the federation with the outbound peer.
-     * @param pending the answer that is kept aside.
-     * @param stanza the stanza to hold.
-     */
-    private void hold( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCState.PendingAnswer pending, @Nonnull final Packet stanza )
-    {
-        pending.held.add( stanza );
-        if ( pending.held.size() > MAX_HELD_DURING_JOIN ) {
-            discardAnswer( outbound, FMUCCause.tooManyLiveStanzas( MAX_HELD_DURING_JOIN ) );
-        }
-    }
-
-    /**
-     * Discards an answer that exceeds a limit of R79: the join has failed and the room is Waiting (R13).
-     *
-     * @param outbound the federation with the outbound peer.
-     * @param cause the limit that was exceeded.
-     */
-    private void discardAnswer( @Nonnull final FMUCFederation outbound, @Nonnull final String cause )
-    {
-        state.pending = null;
-        outbound.joinFailed( cause, clock.instant(), settings.get() );
-        Log.info( "(room: '{}'): The join of '{}' failed: {}. The room tries again later.", room.getJID(), outbound.getPeer(), cause );
-    }
-
-    /**
-     * Records a refusal of the join request (R13): the room is Waiting, and any occupant of the peer that is still
-     * listed is removed. The room's own users are told nothing.
-     *
-     * @param outbound the federation with the outbound peer.
-     * @param text the reason that the peer gave, or null.
-     */
-    private void refused( @Nonnull final FMUCFederation outbound, @Nullable final String peerText )
-    {
-        // The text is the peer's: keep it short and free of line breaks before it is logged or kept.
-        final String text = FMUCStanzas.printable( peerText, MAX_PEER_TEXT_LENGTH );
-        state.pending = null;
-        outbound.joinFailed( FMUCCause.refused( text ), clock.instant(), settings.get() );
-        Log.info( "(room: '{}'): The room '{}' refused the join request: {}", room.getJID(), outbound.getPeer(), text );
-        // Occupants kept listed after a failure or an end notice (R57) are removed now, so the link timeout has
-        // nothing left to remove.
-        outbound.clearLinkDeadline();
-        removeOccupantsThrough( outbound.getPeer(), null );
-    }
-
-    /**
-     * Completes a join (R10): applies the answer that was kept aside in one step, by difference from what the room
-     * already shows, then catches the peer up (R12).
-     *
-     * @param outbound the federation with the outbound peer.
-     * @param subject the subject that completes the answer.
-     */
-    private void completeJoin( @Nonnull final FMUCFederation outbound, @Nonnull final Message subject )
-    {
-        final FMUCState.PendingAnswer pending = state.pending;
-        state.pending = null;
-        final JID peer = outbound.getPeer();
-        // R63 selects what to send back by the time last confirmed as it stood before this join completed.
-        final Instant confirmedBefore = outbound.joinCompleted( clock.instant() );
-        final Instant sendBackAfter = confirmedBefore != null ? confirmedBefore : outbound.getFirstAttempt();
-        Log.info( "(room: '{}'): Joined '{}'.", room.getJID(), peer );
-        try {
-            applyAnswer( outbound, pending, subject, sendBackAfter );
-        } catch ( final RuntimeException e ) {
-            // A join applied in part would stand with nothing to repair it: fail it, so that the retry applies the
-            // next answer by difference (R10).
-            Log.warn( "(room: '{}'): An exception occurred while applying the answer of '{}'. The join has failed; the room tries again later.", room.getJID(), peer, e );
-            outbound.joinFailed( FMUCCause.ANSWER_NOT_APPLIED, clock.instant(), settings.get() );
-        }
-    }
-
-    /**
-     * Applies an answer that completed a join (R10), and catches the peer up (R12).
-     *
-     * @param outbound the federation with the outbound peer, now Federated.
-     * @param pending the answer that was kept aside.
-     * @param subject the subject that completed it.
-     * @param sendBackAfter the messages that the room accepted after this time are sent back to the peer (R63), or
-     * null to send none.
-     */
-    private void applyAnswer( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCState.PendingAnswer pending, @Nonnull final Message subject, @Nullable final Instant sendBackAfter )
-    {
-        final JID peer = outbound.getPeer();
-
-        // R63: what the peer missed is taken from the history as it stands before the answer's history is merged into
-        // it, as merging can push a message that was never sent out of a full history (R37). It is sent after the
-        // presences, as R12 orders the catch-up.
-        final List<HeldMessage> toSendBack = missedBy( peer, sendBackAfter );
-
-        // Occupants: admit or update those of the answer, remove those that it does not list.
-        final Set<JID> announced = new HashSet<>();
-        for ( final Presence presence : pending.presences.values() ) {
-            final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( presence, clock.instant() );
-            if ( isContributedBy( parsed.author(), peer ) ) {
-                Log.trace( "(room: '{}'): Ignoring the echo of occupant '{}' in the answer of '{}'.", room.getJID(), parsed.author(), peer );
-                continue;
-            }
-            announced.add( parsed.author() );
-            announce( peer, presence, parsed );
-            outbound.received( clock.instant(), timestampToHandBack( parsed ) );
-        }
-        for ( final MUCOccupant occupant : occupantsThrough( peer ) ) {
-            if ( !announced.contains( occupant.getUserAddress() ) ) {
-                removeRemote( occupant, null );
-            }
-        }
-
-        // History: what the room does not hold yet is merged in order of its original time, delivered and passed on
-        // (R36). Its timestamps count as received, since the answer that holds it was taken (R62): the history it
-        // holds need not be sent again.
-        acceptHistory( peer, pending.history );
-        for ( final Message message : pending.history ) {
-            outbound.received( clock.instant(), timestampToHandBack( FMUCStanzas.parse( message, clock.instant() ) ) );
-        }
-        applyJoinSubject( peer, subject );
-        catchUp( outbound, pending, toSendBack );
-
-        // Live traffic that arrived during the join is handled now, in order of arrival (R76).
-        for ( final Packet held : pending.held ) {
-            if ( outbound.getPhase() != FMUCFederation.Phase.FEDERATED ) {
-                break;
-            }
-            final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( held, clock.instant() );
-            outbound.received( clock.instant(), timestampToHandBack( parsed ) );
-            processLiveTraffic( outbound, held, parsed );
-        }
-    }
-
-    /**
-     * Returns whether a real address is that of an occupant that the local room contributes to its federation with a
-     * node.
-     *
-     * @param author the real address.
-     * @param node the bare address of the node.
-     * @return true when the room knows the address other than through the node.
-     */
-    private boolean isContributedBy( @Nonnull final JID author, @Nonnull final JID node )
-    {
-        return room.getOccupants().stream().anyMatch( occupant -> author.equals( occupant.getUserAddress() ) && !node.equals( occupant.getFmucNode() ) );
-    }
-
-    /**
-     * Applies the subject with which the peer completed its answer, from the peer's bare address.
-     *
-     * @param peer the bare address of the peer.
-     * @param subject the subject message as received.
-     */
-    private void applyJoinSubject( @Nonnull final JID peer, @Nonnull final Message subject )
-    {
-        // R34: the joining node adopts the joined node's subject whatever the times say, keeping the time it came with:
-        // that of its delayed-delivery element, otherwise its timestamp, otherwise the time of receipt.
-        final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( subject, clock.instant() );
-        final Instant now = clock.instant();
-        Instant setAt = parsed.delayStamp() != null ? parsed.delayStamp() : parsed.stamp() != null ? parsed.stamp() : now;
-        if ( setAt.isAfter( now.plus( MAX_CLOCK_AHEAD ) ) ) {
-            // R49's aim: a peer cannot fix the subject by dating it in the future, which would make every later live
-            // change look older here and travel down to the rooms that join this one. The text is adopted all the same
-            // (R34), with the time it arrived.
-            Log.debug( "(room: '{}'): The subject of the answer of '{}' is dated {}, more than {} ahead of this server's clock; it is kept with the time it arrived.", room.getJID(), peer, setAt, MAX_CLOCK_AHEAD );
-            setAt = now;
-        }
-        // A subject that the room already shows is not shown again: after a join that re-establishes a federation the
-        // occupants see only what really changed (R61). It is kept with the time it came with.
-        final Message held = room.getSubjectStanza();
-        if ( held != null && textOf( held ).equals( textOf( subject ) ) ) {
-            Log.trace( "(room: '{}'): The subject of the answer of '{}' is the one the room shows. Only its time is recorded.", room.getJID(), peer );
-            room.restampSubject( setAt );
-            return;
-        }
-        // Only the text is adopted: the room stores and shows this subject from its own bare address, which clients
-        // trust more than an occupant, so nothing else that the peer put on the stanza is carried over.
-        final Message adopted = new Message();
-        adopted.setType( Message.Type.groupchat );
-        adopted.setSubject( textOf( subject ) );
-        adopted.setFrom( peer );
-        adopted.setTo( room.getJID() );
-        room.applyFederatedSubject( adopted, setAt );
-    }
-
-    /**
-     * Catches the peer up straight after a join completed (R12): the leave of the request's occupant if it has left
-     * meanwhile, the current presence of every other contributed occupant, and then the messages that the peer has
-     * missed (R63).
-     *
-     * @param outbound the federation with the outbound peer, now Federated.
-     * @param pending what was kept for the join that completed.
-     * @param missed the messages to send back, oldest first, as {@link #missedBy(JID, Instant)} chose them.
-     */
-    private void catchUp( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCState.PendingAnswer pending, @Nonnull final List<HeldMessage> missed )
-    {
-        final JID peer = outbound.getPeer();
-        final Instant now = clock.instant();
-        final List<MUCOccupant> contributed = contributedTo( peer );
-        final boolean requestOccupantPresent = contributed.stream().anyMatch( occupant -> isRequestOccupant( occupant, pending ) );
-        if ( !requestOccupantPresent ) {
-            sendVia( outbound, FMUCStanzas.leave( new JID( room.getJID().getNode(), room.getJID().getDomain(), pending.requestNickname ),
-                new JID( peer.getNode(), peer.getDomain(), pending.requestNickname ), pending.requestAuthor, now ) );
-        }
-        for ( final MUCOccupant occupant : contributed ) {
-            if ( isRequestOccupant( occupant, pending ) ) {
-                continue;
-            }
-            final Presence presence = withoutWithheldAddress( FMUCStanzas.enrich( occupant.getPresence(), occupant.getUserAddress(), now, null ) );
-            presence.setFrom( occupant.getOccupantJID() );
-            presence.setTo( new JID( peer.getNode(), peer.getDomain(), occupant.getNickname() ) );
-            sendVia( outbound, presence );
-        }
-        // R63: each as a groupchat message with its original time as a delay and its identity. The peer's memory of
-        // messages (R28) drops what it had received after all.
-        for ( final HeldMessage held : missed ) {
-            sendVia( outbound, toSend( held, peer ) );
-        }
-    }
-
-    /**
-     * Returns the messages that the peer missed while the federation was down (R63): each message in the room's history
-     * that did not come from the peer and that the room accepted at or after the given time, oldest first. To be read
-     * before the history of a join answer is merged into the room's history, which can push such a message out of a
-     * full history (R37).
-     *
-     * @param peer the bare address of the peer.
-     * @param after the time after which the messages were accepted: the time last confirmed before this join, or the
-     * first attempt to join; null to send none.
-     * @return the messages to send back, oldest first; empty when there are none.
-     */
-    @Nonnull
-    private List<HeldMessage> missedBy( @Nonnull final JID peer, @Nullable final Instant after )
-    {
-        if ( after == null ) {
-            return List.of();
-        }
-        final List<HeldMessage> result = new ArrayList<>();
-        for ( final HeldMessage held : heldHistory() ) {
-            final FMUCState.Remembered remembered = held.remembered();
-            if ( remembered != null && peer.equals( remembered.node() ) ) {
-                continue;
-            }
-            // A message accepted at that very time is sent as well: the peer drops it if it had it (R28), whereas
-            // leaving it out could lose it.
-            if ( held.acceptedAt() == null || held.acceptedAt().isBefore( after ) ) {
-                continue;
-            }
-            result.add( held );
-        }
-        return result;
-    }
-
-    private static boolean isRequestOccupant( @Nonnull final MUCOccupant occupant, @Nonnull final FMUCState.PendingAnswer pending )
-    {
-        return pending.requestAuthor.equals( occupant.getUserAddress() ) && sameNickname( pending.requestNickname, occupant.getNickname() );
     }
 
     /**
@@ -2007,7 +1473,7 @@ public class FMUCHandler
      * @param cause the reason for ending it.
      * @param retry true when the room is to join again (an administrator's stop).
      */
-    private void endOutbound( @Nonnull final FMUCFederation outbound, @Nonnull final String cause, final boolean retry )
+    void endOutbound( @Nonnull final FMUCFederation outbound, @Nonnull final String cause, final boolean retry )
     {
         final JID peer = outbound.getPeer();
         final Instant now = clock.instant();
@@ -2089,7 +1555,7 @@ public class FMUCHandler
             if ( reason != null ) {
                 refuse( parsed.peer(), reason );
             } else {
-                acceptJoin( (Presence) stanza, parsed );
+                synchroniser.acceptJoin( (Presence) stanza, parsed );
             }
             return;
         }
@@ -2130,60 +1596,6 @@ public class FMUCHandler
     }
 
     /**
-     * Accepts a join request from a permitted room (R9): sends it the room's occupants, history and subject, and then
-     * admits the request's occupant.
-     *
-     * @param request the join request.
-     * @param parsed the join request as parsed.
-     */
-    private void acceptJoin( @Nonnull final Presence request, @Nonnull final FMUCStanzas.Parsed parsed )
-    {
-        final JID peer = parsed.peer();
-        final FMUCFederation inbound = new FMUCFederation( peer, FMUCFederation.Role.JOINED );
-        state.putInbound( inbound );
-        inbound.received( clock.instant(), parsed.stamp() );
-        inbound.joinCompleted( clock.instant() );
-        Log.info( "(room: '{}'): The room '{}' joined this room, for occupant '{}'.", room.getJID(), peer, parsed.nickname() );
-
-        sendAnswer( inbound, parsed.history() );
-        announce( peer, request, parsed );
-    }
-
-    /**
-     * Sends the answer to a join request (R9): one presence for each occupant that is not known through the joining
-     * node, the history, then the subject from the room's bare address.
-     *
-     * @param inbound the federation with the joining node.
-     * @param historyRequest the amount of history that the request asked for, or null.
-     */
-    private void sendAnswer( @Nonnull final FMUCFederation inbound, @Nullable final HistoryRequest historyRequest )
-    {
-        final JID peer = inbound.getPeer();
-        final Instant now = clock.instant();
-        for ( final MUCOccupant occupant : contributedTo( peer ) ) {
-            final Presence presence = withoutWithheldAddress( FMUCStanzas.enrich( occupant.getPresence(), occupant.getUserAddress(), now, null ) );
-            presence.setType( null );
-            presence.setFrom( occupant.getOccupantJID() );
-            presence.setTo( peer );
-            sendVia( inbound, presence );
-        }
-        for ( final HeldMessage held : historyFor( historyRequest ) ) {
-            sendVia( inbound, toSend( held, peer ) );
-        }
-        final Message current = room.getSubjectStanza();
-        final Message subject = current == null ? FMUCStanzas.generateEmptySubject( room.getJID() ) : current;
-        final Instant setAt = room.getSubjectTime();
-        // R34: from the room's bare address, with the time the subject was set as its delay and its timestamp.
-        final Instant subjectTime = setAt == null ? now : setAt;
-        final Message enriched = FMUCStanzas.enrich( subject, room.getJID(), subjectTime, null );
-        enriched.setType( Message.Type.groupchat );
-        enriched.setFrom( room.getJID() );
-        enriched.setTo( peer );
-        FMUCStanzas.withDelay( enriched, subjectTime, room.getJID() );
-        sendVia( inbound, enriched );
-    }
-
-    /**
      * Processes a stanza from a room that has joined this room and is Federated.
      *
      * @param inbound the federation with the joining node.
@@ -2198,47 +1610,11 @@ public class FMUCHandler
                 refuse( parsed.peer(), "This room does not permit " + parsed.peer() + " to join it." );
                 return;
             }
-            processJoinRequestFromFederatedNode( inbound, (Presence) stanza, parsed );
+            synchroniser.processJoinRequestFromFederatedNode( inbound, (Presence) stanza, parsed );
             return;
         }
         inbound.peerActive();
         processLiveTraffic( inbound, stanza, parsed );
-    }
-
-    /**
-     * Processes a join request from a node that is already Federated (R15, R16).
-     *
-     * A request with the first-join marker resets what the room holds for that node. A request without it is read in
-     * this order: when its author awaits confirmation after a reset, it confirms and updates that occupant; when its
-     * author's full address is a confirmed occupant known through the node, or its nickname is held through the node
-     * by an occupant with another bare address, the node has lost its state and is joining again, which is a reset;
-     * otherwise it is one more occupant joining, which is what older servers send for every occupant.
-     *
-     * @param inbound the federation with the joining node.
-     * @param request the presence.
-     * @param parsed the presence as parsed.
-     */
-    private void processJoinRequestFromFederatedNode( @Nonnull final FMUCFederation inbound, @Nonnull final Presence request, @Nonnull final FMUCStanzas.Parsed parsed )
-    {
-        final JID node = inbound.getPeer();
-        final JID author = parsed.author();
-        if ( parsed.initial() ) {
-            reset( inbound, request, parsed );
-            return;
-        }
-        if ( inbound.isAwaitingConfirmation( author ) ) {
-            inbound.confirmed( author );
-            announce( node, request, parsed );
-            return;
-        }
-        final boolean knownByFullAddress = occupantThrough( node, author ) != null;
-        final boolean nicknameHeldByAnother = occupantsThrough( node ).stream()
-            .anyMatch( occupant -> sameNickname( parsed.nickname(), occupant.getNickname() ) && !author.asBareJID().equals( occupant.getUserAddress().asBareJID() ) );
-        if ( knownByFullAddress || nicknameHeldByAnother ) {
-            reset( inbound, request, parsed );
-            return;
-        }
-        announce( node, request, parsed );
     }
 
     /**
@@ -2259,58 +1635,7 @@ public class FMUCHandler
             return;
         }
         inbound.received( clock.instant(), parsed.stamp() );
-        reset( inbound, request, parsed );
-    }
-
-    /**
-     * Handles a join request from a node that the room already knows as a new join (R15): the occupants known through
-     * the node await confirmation, the node is sent the answer of R9, and the request's occupant is confirmed and
-     * admitted or updated. An occupant that the node does not announce again is removed when its first message,
-     * subject change or probe arrives, or when the link timeout has passed (counted from the failure that interrupted
-     * the federation or, if there was none, from the first request), so that the room's occupants see only real
-     * changes.
-     *
-     * @param inbound the federation with the joining node.
-     * @param request the join request.
-     * @param parsed the join request as parsed.
-     */
-    private void reset( @Nonnull final FMUCFederation inbound, @Nonnull final Presence request, @Nonnull final FMUCStanzas.Parsed parsed )
-    {
-        final JID node = inbound.getPeer();
-        final JID author = parsed.author();
-        final Instant now = clock.instant();
-        inbound.resetRequested( addressesThrough( node ), now, settings.get() );
-        inbound.rejoined( now, settings.get() );
-        Log.info( "(room: '{}'): The room '{}' joined this room again, for occupant '{}'. What the room knows of it is replaced by what it announces.", room.getJID(), node, parsed.nickname() );
-
-        sendAnswer( inbound, parsed.history() );
-
-        inbound.confirmed( author );
-        for ( final MUCOccupant stale : occupantsThrough( node ) ) {
-            // The node now gives this nickname to another user: the occupant that held it is gone.
-            if ( sameNickname( parsed.nickname(), stale.getNickname() ) && !author.asBareJID().equals( stale.getUserAddress().asBareJID() ) && inbound.isAwaitingConfirmation( stale.getUserAddress() ) ) {
-                inbound.confirmed( stale.getUserAddress() );
-                removeRemote( stale, null );
-            }
-        }
-        announce( node, request, parsed );
-    }
-
-    /**
-     * Ends a reset (R15): removes the occupants known through the node that it did not announce again.
-     *
-     * @param inbound the federation with the joining node.
-     */
-    private void removeUnconfirmed( @Nonnull final FMUCFederation inbound )
-    {
-        final JID node = inbound.getPeer();
-        for ( final JID address : inbound.endConfirmation() ) {
-            final MUCOccupant occupant = occupantThrough( node, address );
-            if ( occupant != null ) {
-                Log.debug( "(room: '{}'): Removing '{}', which '{}' did not announce again after it joined again.", room.getJID(), address, node );
-                removeRemote( occupant, null );
-            }
-        }
+        synchroniser.reset( inbound, request, parsed );
     }
 
     // ================================================================================================================
@@ -2324,7 +1649,7 @@ public class FMUCHandler
      * @param stanza the stanza.
      * @param parsed the stanza as parsed.
      */
-    private void processLiveTraffic( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
+    void processLiveTraffic( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
     {
         final JID node = federation.getPeer();
         switch ( parsed.kind() ) {
@@ -2345,7 +1670,7 @@ public class FMUCHandler
             case PRIVATE_MESSAGE:
                 // A node sends its private messages only after its presences, as it does its groupchat messages (R15).
                 if ( federation.isConfirming() ) {
-                    removeUnconfirmed( federation );
+                    synchroniser.removeUnconfirmed( federation );
                 }
                 routePrivateMessage( node, (Message) stanza, parsed );
                 break;
@@ -2358,7 +1683,7 @@ public class FMUCHandler
             case MESSAGE:
                 // A node sends its messages only after its presences, so anything it did not announce by now is gone (R15).
                 if ( federation.isConfirming() ) {
-                    removeUnconfirmed( federation );
+                    synchroniser.removeUnconfirmed( federation );
                 }
                 if ( parsed.delayed() ) {
                     // History passed on by the node, or messages that it sends back after a join (R36, R63).
@@ -2369,7 +1694,7 @@ public class FMUCHandler
                 break;
             case SUBJECT:
                 if ( federation.isConfirming() ) {
-                    removeUnconfirmed( federation );
+                    synchroniser.removeUnconfirmed( federation );
                 }
                 applySubjectChange( node, (Message) stanza, parsed );
                 break;
@@ -2391,7 +1716,7 @@ public class FMUCHandler
      * @param presence the presence.
      * @param parsed the presence as parsed.
      */
-    private void announce( @Nonnull final JID node, @Nonnull final Presence presence, @Nonnull final FMUCStanzas.Parsed parsed )
+    void announce( @Nonnull final JID node, @Nonnull final Presence presence, @Nonnull final FMUCStanzas.Parsed parsed )
     {
         final MUCOccupant known = occupantThrough( node, parsed.author() );
         if ( known != null ) {
@@ -2506,7 +1831,7 @@ public class FMUCHandler
      * @param occupant the occupant, known through a node.
      * @param statusCode a status code to show with the leave, or null.
      */
-    private void removeRemote( @Nonnull final MUCOccupant occupant, @Nullable final Integer statusCode )
+    void removeRemote( @Nonnull final MUCOccupant occupant, @Nullable final Integer statusCode )
     {
         final Presence leave = leaveOf( occupant, statusCode );
         room.removeRemoteOccupant( occupant, statusCode );
@@ -2598,7 +1923,7 @@ public class FMUCHandler
      * @param stanza the collision.
      * @param parsed the collision as parsed.
      */
-    private void collisionReceived( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
+    void collisionReceived( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
     {
         final JID node = federation.getPeer();
         MUCOccupant refused = null;
@@ -2652,7 +1977,7 @@ public class FMUCHandler
         final boolean refusedByOutboundPeer = outbound == federation;
         final FMUCState.PendingAnswer pending = state.pending;
         final boolean requestDuringJoin = refusedByOutboundPeer && outbound.getPhase() == FMUCFederation.Phase.JOINING
-            && pending != null && isRequestOccupant( occupant, pending );
+            && pending != null && FMUCSynchroniser.isRequestOccupant( occupant, pending );
         Log.info( "(room: '{}'): '{}' refused the nickname '{}' of '{}', which a different user holds there. The occupant is removed from this room.", room.getJID(), refuser, occupant.getNickname(), occupant.getUserAddress() );
 
         sendToFederatedNodes( leaveOf( occupant, null ), occupant, null, refuser );
@@ -2669,7 +1994,7 @@ public class FMUCHandler
         if ( requestDuringJoin ) {
             state.pending = null;
             if ( !remaining.isEmpty() ) {
-                sendJoinRequest( outbound, remaining.get( 0 ) );
+                synchroniser.sendJoinRequest( outbound, remaining.get( 0 ) );
             } else {
                 outbound.ended( FMUCCause.JOIN_OCCUPANT_REFUSED_FOR_NICKNAME, false, false, clock.instant(), settings.get() );
                 Log.info( "(room: '{}'): The room no longer federates with '{}': no occupant is left to federate.", room.getJID(), peer );
@@ -3100,7 +2425,7 @@ public class FMUCHandler
      * @return the text of the subject.
      */
     @Nonnull
-    private static String textOf( @Nonnull final Message subject )
+    static String textOf( @Nonnull final Message subject )
     {
         return subject.getSubject() == null ? "" : subject.getSubject();
     }
@@ -3214,7 +2539,7 @@ public class FMUCHandler
      * @param acceptedAt the time at which the room accepted it: as remembered, otherwise the time that its last
      * delayed-delivery element states, or null when neither is known.
      */
-    private record HeldMessage( Message message, FMUCState.Remembered remembered, Instant acceptedAt ) {}
+    record HeldMessage( Message message, FMUCState.Remembered remembered, Instant acceptedAt ) {}
 
     /**
      * Returns the messages in the history of the room, oldest first, with what the room remembers of each.
@@ -3222,7 +2547,7 @@ public class FMUCHandler
      * @return the history.
      */
     @Nonnull
-    private List<HeldMessage> heldHistory()
+    List<HeldMessage> heldHistory()
     {
         ensureMemory();
         final List<HeldMessage> result = new ArrayList<>();
@@ -3246,7 +2571,7 @@ public class FMUCHandler
      * @return the history to send, oldest first.
      */
     @Nonnull
-    private List<HeldMessage> historyFor( @Nullable final HistoryRequest request )
+    List<HeldMessage> historyFor( @Nullable final HistoryRequest request )
     {
         final List<HeldMessage> all = heldHistory();
         if ( request == null || ( request.getMaxChars() < 0 && request.getMaxStanzas() < 0 && request.getSeconds() < 0 && request.getSince() == null ) ) {
@@ -3292,7 +2617,7 @@ public class FMUCHandler
      * @return the stanza to send.
      */
     @Nonnull
-    private Message toSend( @Nonnull final HeldMessage held, @Nonnull final JID to )
+    Message toSend( @Nonnull final HeldMessage held, @Nonnull final JID to )
     {
         final Message stored = held.message();
         final String own = FMUCStanzas.ownStanzaId( stored, room.getJID() );
@@ -3340,7 +2665,7 @@ public class FMUCHandler
      * @param node the bare address of the node that sent the messages.
      * @param received the messages as received, in order of arrival.
      */
-    private void acceptHistory( @Nonnull final JID node, @Nonnull final List<Message> received )
+    void acceptHistory( @Nonnull final JID node, @Nonnull final List<Message> received )
     {
         final Instant now = clock.instant();
         final List<AcceptedHistory> accepted = new ArrayList<>();
@@ -3524,7 +2849,7 @@ public class FMUCHandler
      * @return the same stanza.
      */
     @Nonnull
-    private <S extends Packet> S withoutWithheldAddress( @Nonnull final S stanza )
+    <S extends Packet> S withoutWithheldAddress( @Nonnull final S stanza )
     {
         if ( stanza instanceof Presence && room.isSemiAnonymous() ) {
             for ( final Element x : stanza.getElement().elements( MUC_USER ) ) {
@@ -3564,7 +2889,7 @@ public class FMUCHandler
      * @param federation the federation.
      * @param stanza the stanza.
      */
-    private void sendVia( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza )
+    void sendVia( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza )
     {
         for ( final FMUCFederation.Action action : federation.stanzaToSend( stanza, clock.instant(), settings.get() ) ) {
             if ( action instanceof FMUCFederation.Send ) {
@@ -3580,7 +2905,7 @@ public class FMUCHandler
      *
      * @param stanza the stanza.
      */
-    private void send( @Nonnull final Packet stanza )
+    void send( @Nonnull final Packet stanza )
     {
         local.queue.add( stanza );
         if ( local.flushScheduled.compareAndSet( false, true ) ) {
@@ -3736,7 +3061,7 @@ public class FMUCHandler
      * @param node the bare address of the node.
      * @param statusCode a status code to show with each leave, or null.
      */
-    private void removeOccupantsThrough( @Nonnull final JID node, @Nullable final Integer statusCode )
+    void removeOccupantsThrough( @Nonnull final JID node, @Nullable final Integer statusCode )
     {
         for ( final MUCOccupant occupant : occupantsThrough( node ) ) {
             try {
@@ -3830,7 +3155,7 @@ public class FMUCHandler
      * @param other another nickname, or null.
      * @return true when both are given and equal, ignoring case.
      */
-    private static boolean sameNickname( @Nullable final String one, @Nullable final String other )
+    static boolean sameNickname( @Nullable final String one, @Nullable final String other )
     {
         return one != null && one.equalsIgnoreCase( other );
     }
@@ -3973,7 +3298,7 @@ public class FMUCHandler
         }
     }
 
-    private Set<JID> addressesThrough( @Nonnull final JID node )
+    Set<JID> addressesThrough( @Nonnull final JID node )
     {
         return occupantsThrough( node ).stream().map( MUCOccupant::getUserAddress ).collect( Collectors.toSet() );
     }

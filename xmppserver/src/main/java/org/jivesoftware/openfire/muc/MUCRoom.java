@@ -320,11 +320,6 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     private IQAdminHandler iqAdminHandler;
 
     /**
-     * Internal component that handles FMUC stanzas.
-     */
-    private FMUCHandler fmucHandler;
-
-    /**
      * The message stanza that represents the room's last subject change.
      */
     private Message subject;
@@ -396,7 +391,6 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         roomHistory = new MUCRoomHistory(this, new HistoryStrategy(getJID(), mucService.getHistoryStrategy()));
         this.iqOwnerHandler = new IQOwnerHandler(this);
         this.iqAdminHandler = new IQAdminHandler(this);
-        this.fmucHandler = new FMUCHandler(this);
         // No one can join the room except the room's owner
         this.lockedTime = startTime;
         // Set the default roles for which presence is broadcast
@@ -840,7 +834,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                 // federation (FMUC never makes a local join wait).
                 try
                 {
-                    fmucHandler.join(joiningOccupant);
+                    getFmucHandler().join(joiningOccupant);
                 }
                 catch ( RuntimeException e )
                 {
@@ -1763,7 +1757,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     public void destroyRoom(JID alternateJID, String password, String reason) {
         Collection<MUCOccupant> removedOccupants = new CopyOnWriteArrayList<>();
 
-        fmucHandler.stop();
+        getFmucHandler().stop();
 
         // Remove each occupant from a copy of the list of occupants (to prevent ConcurrentModificationException).
         for (MUCOccupant leavingOccupant : getOccupants()) {
@@ -1971,7 +1965,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                 if (stanza instanceof Message) {
                     final Message toNode = (Message) immutable.createCopy();
                     toNode.setTo(occupant.getOccupantJID());
-                    fmucHandler.propagate(toNode, sender);
+                    getFmucHandler().propagate(toNode, sender);
                     MUCEventDispatcher.privateMessageRecieved(occupant.getUserAddress(), sender.getUserAddress(), (Message) immutable);
                 }
                 continue;
@@ -2053,7 +2047,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         // If FMUC is active, propagate the presence through FMUC first. Note that when a master-slave mode is active,
         // we need to wait for an echo back, before the message can be broadcast locally. The 'propagate' method will
         // return a CompletableFuture object that is completed as soon as processing can continue.
-        return fmucHandler.propagate(stanza, sender)
+        return getFmucHandler().propagate(stanza, sender)
             // DO NOT use 'thenRunAsync', as that will cause issues with clustering (it uses an executor that overrides the contextClassLoader, causing ClassNotFound exceptions in ClusterExternalizableUtil).
             .thenRun(() -> broadcast(stanza, isJoinPresence));
     }
@@ -2199,7 +2193,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         // If FMUC is active, propagate the message through FMUC first. Note that when a master-slave mode is active,
         // we need to wait for an echo back, before the message can be broadcast locally. The 'propagate' method will
         // return a CompletableFuture object that is completed as soon as processing can continue.
-        fmucHandler.propagate( message, sender )
+        getFmucHandler().propagate( message, sender )
             // DO NOT use 'thenRunAsync', as that will cause issues with clustering (it uses an executor that overrides the contextClassLoader, causing ClassNotFound exceptions in ClusterExternalizableUtil).
             .thenRun( () -> {
                     // Broadcast message to occupants connected to this domain.
@@ -3285,8 +3279,15 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         return iqAdminHandler;
     }
 
+    /**
+     * Returns an FMUC handler for this room. The room holds no FMUC object: the handler is built for each call, over the
+     * federation state that the room's service keeps for the room by its address, so that every copy of the room finds
+     * the same state.
+     *
+     * @return an FMUC handler for this room.
+     */
     public FMUCHandler getFmucHandler() {
-        return fmucHandler;
+        return new FMUCHandler(this);
     }
 
     /**
@@ -4277,9 +4278,6 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         size += CacheSizes.sizeOfCollection(fmucInboundNodes);
         size += 1024; // Handwavy size of IQOwnerHandler (which holds sizeable data forms)
         size += CacheSizes.sizeOfObject() + CacheSizes.sizeOfObject() + CacheSizes.sizeOfBoolean(); // iqAdminHandler
-        if (fmucHandler != null) {
-            size += 2048; // Guestimate of fmucHandler
-        }
         size += CacheSizes.sizeOfAnything(subject);
         size += CacheSizes.sizeOfLong();        // roomID
         size += CacheSizes.sizeOfDate();        // creationDate
@@ -4422,7 +4420,6 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
 
         this.iqOwnerHandler = new IQOwnerHandler(this);
         this.iqAdminHandler = new IQAdminHandler(this);
-        this.fmucHandler = new FMUCHandler(this);
 
         roomHistory = (MUCRoomHistory) ExternalizableUtil.getInstance().readSerializable(in);
         selfOccupantData = (MUCOccupant) ExternalizableUtil.getInstance().readSerializable(in);
@@ -4453,7 +4450,6 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         loginRestrictedToNickname = otherRoom.loginRestrictedToNickname;
         canChangeNickname = otherRoom.canChangeNickname;
         registrationEnabled = otherRoom.registrationEnabled;
-        fmucHandler = otherRoom.fmucHandler;
         subject = otherRoom.subject;
         roomID = otherRoom.roomID;
         creationDate = otherRoom.creationDate;

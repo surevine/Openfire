@@ -29,6 +29,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Packet;
 
@@ -49,11 +50,14 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Answers.CALLS_REAL_METHODS;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.withSettings;
 
@@ -248,19 +252,52 @@ public class FMUCServiceCoordinatorTest
             () -> assertEquals(0, ticksOfB.stream().filter(self::equals).count(), "a run of the ticker of service A must not tell the room of service B the time"));
     }
 
+    @Test
+    public void fmucSwitchedSkipsARoomThatIsGone() throws Exception {
+        // Arrange: a room of service A is Federated with its outbound peer; the database lists another room, which is
+        // deleted before the switch reaches it, so that it can no longer be loaded.
+        final MUCRoom room = federatedRoom(serviceA);
+        federateWithOutboundPeer(room);
+        final String gone = "gone-" + UUID.randomUUID();
+        FMUCHandler.FMUC_ENABLED.setValue(false);
+
+        // Act
+        final Throwable thrown;
+        try (final MockedStatic<MUCPersistenceManager> database = mockStatic(MUCPersistenceManager.class, CALLS_REAL_METHODS)) {
+            database.when(() -> MUCPersistenceManager.loadRoomNamesFromDB(serviceA)).thenReturn(List.of(gone, room.getName()));
+            database.when(() -> MUCPersistenceManager.loadFromDB(any(MUCRoom.class))).thenThrow(new IllegalArgumentException("The room was not found in the database."));
+            thrown = catchThrowable(() -> serviceA.getFmucCoordinator().fmucSwitched());
+        }
+
+        // Assert
+        assertAll(
+            () -> assertNull(thrown, "a room that is gone when the switch reaches it must be skipped: " + thrown),
+            () -> assertTrue(room.getFmucHandler().getFederationStatus().isEmpty(), "the switch must still reach the room that exists, which ends its federation"));
+    }
+
+    private static Throwable catchThrowable(final Runnable action) {
+        try {
+            action.run();
+            return null;
+        } catch (final Throwable t) {
+            return t;
+        }
+    }
+
     /**
-     * Replaces the FMUC handler of a room with one that records the thread on which it is told the time.
+     * Has the coordinator of the room's service use, for the room, an FMUC handler that records the thread on which it
+     * is told the time. The handler is built over the same room and state as the coordinator's own.
      */
-    private static List<Thread> watchTicks(final MUCRoom room) throws Exception {
+    private static List<Thread> watchTicks(final MUCRoom room) {
         final List<Thread> threads = Collections.synchronizedList(new ArrayList<>());
-        final FMUCHandler handler = spy(room.getFmucHandler());
+        final FMUCServiceCoordinator coordinator = ((MultiUserChatServiceImpl) room.getMUCService()).getFmucCoordinator();
+        final FMUCHandler handler = spy(coordinator.handlerFor(room));
         doAnswer(invocation -> {
             threads.add(Thread.currentThread());
             return invocation.callRealMethod();
         }).when(handler).tick(any(Instant.class));
-        final Field handlerField = MUCRoom.class.getDeclaredField("fmucHandler");
-        handlerField.setAccessible(true);
-        handlerField.set(room, handler);
+        final JID watched = room.getJID();
+        coordinator.decorateHandlers((address, built) -> watched.equals(address) ? handler : built);
         return threads;
     }
 

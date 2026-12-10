@@ -878,13 +878,12 @@ final class FMUCStanzas
     }
 
     /**
-     * Rebuilds a stanza from the XML that a federation holds for sending again (R75): a message, presence or IQ, as
-     * {@link Packet#toXML()} wrote it.
+     * Rebuilds a stanza from XML that FMUC holds as text (the stanzas of an answer to a join request, when the answer
+     * is read from its serial form): a message, presence or IQ, as {@link Packet#toXML()} wrote it.
      *
      * The text is parsed by SAXReaderUtil, whose readers refuse document type declarations and external entities
      * (OF-2094). The calling thread waits for the parse, which takes no lock. Should the parser pool refuse the task
-     * because it is busy, the stanza cannot be rebuilt: the caller then re-establishes the federation by a join, as
-     * for any held stanza that cannot be sent again.
+     * because it is busy, the stanza cannot be rebuilt, and null is returned.
      *
      * @param xml the stanza, as XML.
      * @return the stanza, or null when the text is not a message, presence or IQ that can be parsed.

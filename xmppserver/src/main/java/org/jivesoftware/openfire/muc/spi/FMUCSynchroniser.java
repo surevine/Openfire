@@ -248,14 +248,70 @@ class FMUCSynchroniser
         }
         final List<MUCOccupant> contributed = handler.contributedTo( outbound.getPeer() );
         if ( contributed.isEmpty() ) {
+            state.pending = null;
             outbound.ended( FMUCCause.NO_OCCUPANT_LEFT, false, false, clock.instant(), settings.get() );
             return;
+        }
+        if ( state.pending != null ) {
+            // The answer stalled and nothing more of it arrived, although the peer was heard from since (it answered
+            // the probe that precedes this retry, or sent something else): the rest is taken as lost, and the new
+            // request is answered in full. A stanza of the answer that had arrived would have resumed the join.
+            Log.debug( "(room: '{}'): Discarding what arrived of the answer of '{}' before it stalled: the room asks again.", room.getJID(), outbound.getPeer() );
+            state.pending = null;
         }
         sendJoinRequest( outbound, contributed.get( 0 ) );
     }
 
     /**
-     * Sends a join request for one occupant (R7): the occupant's own presence, with the first-join marker.
+     * Processes a stanza from the outbound peer while the room is Waiting after the answer to its join request stalled
+     * (R13). What had arrived of that answer is kept until the room asks again: a stanza of it that now arrives (a
+     * presence, a message or a subject) shows that the answer moves again, so the room goes back to awaiting it, without
+     * a new request, and the stanza is folded into it as during a join. The answer can then complete, also when all of
+     * it arrives at once after a silent outage. A join is thus never completed from the tail of an answer whose start
+     * was thrown away.
+     *
+     * @param outbound the federation with the outbound peer, which is Waiting.
+     * @param stanza the stanza.
+     * @param parsed the stanza as parsed.
+     * @return true when the stanza was taken as part of the answer; false when no answer is kept or the stanza is not
+     * part of one, and the stanza is to be ignored.
+     */
+    boolean processWhileWaiting( @Nonnull final FMUCFederation outbound, @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
+    {
+        if ( state.pending == null || !isPartOfAnAnswer( parsed.kind() ) ) {
+            return false;
+        }
+        Log.info( "(room: '{}'): The answer of '{}', of which nothing had arrived for the join timeout, arrives again. The room awaits the rest of it rather than asking again.", room.getJID(), outbound.getPeer() );
+        outbound.joinResumed( clock.instant(), settings.get() );
+        processDuringJoin( outbound, stanza, parsed );
+        return true;
+    }
+
+    /**
+     * Returns whether a stanza of a kind is one that the answer to a join request consists of, or that is held with it
+     * (R76).
+     *
+     * @param kind the kind of the stanza.
+     * @return true for a presence, a nickname change, a message, a subject or a private message.
+     */
+    private static boolean isPartOfAnAnswer( @Nonnull final FMUCStanzas.Kind kind )
+    {
+        switch ( kind ) {
+            case PRESENCE_AVAILABLE:
+            case PRESENCE_UNAVAILABLE:
+            case NICK_CHANGE:
+            case MESSAGE:
+            case SUBJECT:
+            case PRIVATE_MESSAGE:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Sends a join request for one occupant (R7): the occupant's own presence, with the first-join marker and an
+     * identifier of its own.
      *
      * @param outbound the federation with the outbound peer.
      * @param occupant the occupant that the request is for.

@@ -480,8 +480,9 @@ public class FMUCHandler
                 changed |= !actions.isEmpty();
                 for ( final FMUCFederation.Action action : actions ) {
                     if ( action instanceof FMUCFederation.JoinTimedOut ) {
-                        state.pending = null;
-                        Log.info( "(room: '{}'): Nothing arrived from '{}' for the join timeout while the room awaited the answer to its join request. The room probes the link, and asks again once a probe is answered.", room.getJID(), outbound.getPeer() );
+                        // What arrived of the answer is kept: should the rest of it arrive after all, the join resumes
+                        // and completes with all of it (see FMUCSynchroniser#processWhileWaiting).
+                        Log.info( "(room: '{}'): Nothing arrived from '{}' for the join timeout while the room awaited the answer to its join request. The room keeps what arrived of the answer, probes the link, and asks again once a probe is answered.", room.getJID(), outbound.getPeer() );
                     } else if ( action instanceof FMUCFederation.RetryJoin ) {
                         retryJoin( outbound, now, s );
                     } else if ( action instanceof FMUCFederation.SendProbe && outbound.getPhase() == FMUCFederation.Phase.WAITING && !synchroniser.wouldAskAgain( outbound ) ) {
@@ -1522,6 +1523,12 @@ public class FMUCHandler
                     outbound.received( clock.instant(), timestampToHandBack( parsed ) );
                     processLiveTraffic( outbound, stanza, parsed );
                 }
+                break;
+            case WAITING:
+                if ( synchroniser.processWhileWaiting( outbound, stanza, parsed ) ) {
+                    break;
+                }
+                Log.debug( "(room: '{}'): Ignoring a stanza from '{}', which this room awaits to join again: {}", room.getJID(), parsed.peer(), stanza.toXML() );
                 break;
             default:
                 Log.debug( "(room: '{}'): Ignoring a stanza from '{}', which this room awaits to join again: {}", room.getJID(), parsed.peer(), stanza.toXML() );

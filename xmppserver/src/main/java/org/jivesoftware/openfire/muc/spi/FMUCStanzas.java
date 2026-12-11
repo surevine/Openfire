@@ -104,6 +104,11 @@ final class FMUCStanzas
     static final String PROBE_ID_PREFIX = "fmuc-probe-";
 
     /**
+     * The start of the stanza identifier of every join request, each of which has an identifier of its own (R7).
+     */
+    static final String JOIN_REQUEST_ID_PREFIX = "fmuc-join-";
+
+    /**
      * The namespace of the element that carries an occupant's role and affiliation (XEP-0045).
      */
     private static final String MUC_USER_NAMESPACE = "http://jabber.org/protocol/muc#user";
@@ -657,6 +662,9 @@ final class FMUCStanzas
         request.setType(null);
         request.setFrom(fromOccupant);
         request.setTo(toOccupant);
+        // A fresh identifier, never the one that the occupant's client gave its presence: a request repeated after a
+        // failure is then told apart from the one before it, by this room and by a peer that reflects it.
+        request.setID(JOIN_REQUEST_ID_PREFIX + UUID.randomUUID());
 
         // One 'muc#user' element, holding only the item: its role and affiliation as the occupant's presence states them.
         final List<Element> mucUsers = request.getElement().elements(QName.get("x", MUC_USER_NAMESPACE));

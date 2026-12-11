@@ -386,6 +386,27 @@ final class FMUCFederation implements Serializable
     }
 
     /**
+     * Joining side, Waiting only: records that the answer to the last join request, of which nothing had arrived for
+     * the join timeout, arrives again. The phase becomes Joining, as if the request had been sent now, without a new
+     * request: the answer under way is awaited (R13), the scheduled attempt and any probe that precedes it are dropped,
+     * and the join timeout counts from now. A link deadline that a failure or an end notice set is given the grace of
+     * {@link #joinRequested(Instant, FMUCSettings)}, which starts at once.
+     *
+     * @param now the current time.
+     * @param s the settings.
+     */
+    void joinResumed(Instant now, FMUCSettings s) {
+        if (phase != Phase.WAITING || role != Role.JOINING) {
+            return;
+        }
+        phase = Phase.JOINING;
+        nextAttempt = null;
+        supervisor.joinRequested(now);
+        supervisor.joiningWhileLinkDeadlineStands(s);
+        supervisor.answerProgressed(now);
+    }
+
+    /**
      * Records that a join completed: the phase becomes Federated, the link Confirmed, the retry interval is reset and
      * the link deadline is cleared. Sets the time last confirmed to now.
      *

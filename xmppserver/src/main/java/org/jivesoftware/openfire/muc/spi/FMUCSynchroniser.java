@@ -329,7 +329,7 @@ class FMUCSynchroniser
         final Presence request = FMUCStanzas.joinRequest( occupant.getOccupantJID(), new JID( peer.getNode(), peer.getDomain(), occupant.getNickname() ),
             own, occupant.getUserAddress(), now, since, historyInAnswer(), !room.isSemiAnonymous() );
 
-        state.pending = new FMUCState.PendingAnswer( occupant.getUserAddress(), occupant.getNickname() );
+        state.pending = new FMUCState.PendingAnswer( occupant.getUserAddress(), occupant.getNickname(), request.getID() );
         outbound.joinRequested( now, settings.get() );
         Log.info( "(room: '{}'): Asking to join '{}' for occupant '{}'.", room.getJID(), peer, occupant.getNickname() );
         handler.send( request );
@@ -423,6 +423,10 @@ class FMUCSynchroniser
                 break;
             case SUBJECT:
                 if ( parsed.nickname() == null || parsed.delayed() || !pending.sawTimestamp ) {
+                    if ( FMUCStanzas.answersAnEarlierJoinRequest( stanza, pending.requestId ) ) {
+                        forgetEarlierAnswer( outbound, pending );
+                        break;
+                    }
                     completeJoin( outbound, (Message) stanza );
                 } else {
                     hold( outbound, pending, stanza );
@@ -440,6 +444,23 @@ class FMUCSynchroniser
                 Log.debug( "(room: '{}'): Ignoring a stanza from '{}' while a join is in progress: {}", room.getJID(), parsed.peer(), stanza.toXML() );
                 break;
         }
+    }
+
+    /**
+     * Handles the subject that completes the answer to an earlier join request than the latest one (R84): the peer
+     * echoed that request's id on it. The answer to the latest request is still awaited, and is not completed by this
+     * subject. The occupants and history that arrived since the latest request belong to the earlier answer, because a
+     * peer sends what it sends one room in order, so they are dropped: the latest answer lists the peer's occupants and
+     * history afresh. Live traffic held for the join is kept, to be handled once the join completes (R76).
+     *
+     * @param outbound the federation with the outbound peer.
+     * @param pending the answer that is kept aside for the latest request.
+     */
+    private void forgetEarlierAnswer( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCState.PendingAnswer pending )
+    {
+        Log.info( "(room: '{}'): The answer of '{}' to an earlier join request completed; it is not applied. The room awaits the answer to its latest request.", room.getJID(), outbound.getPeer() );
+        pending.presences.clear();
+        pending.history.clear();
     }
 
     /**
@@ -754,7 +775,7 @@ class FMUCSynchroniser
         inbound.joinCompleted( clock.instant() );
         Log.info( "(room: '{}'): The room '{}' joined this room, for occupant '{}'.", room.getJID(), peer, parsed.nickname() );
 
-        sendAnswer( inbound, parsed.history() );
+        sendAnswer( inbound, parsed.history(), request.getID() );
         handler.announce( peer, request, parsed );
     }
 
@@ -762,12 +783,14 @@ class FMUCSynchroniser
      * Sends the answer to a join request (R9): one presence for each occupant that is not known through the joining
      * node, the history, then the subject from the room's bare address. The answer is repair traffic, which is paced.
      * What is not yet sent of an answer to an earlier request of the same node is dropped first: this answer replaces
-     * it, and the node would otherwise be sent every answer in full, one behind the other.
+     * it, and the node would otherwise be sent every answer in full, one behind the other. The subject carries the id of
+     * the request (R84).
      *
      * @param inbound the federation with the joining node.
      * @param historyRequest the amount of history that the request asked for, or null.
+     * @param requestId the id of the join request, or null when it has none.
      */
-    private void sendAnswer( @Nonnull final FMUCFederation inbound, @Nullable final HistoryRequest historyRequest )
+    private void sendAnswer( @Nonnull final FMUCFederation inbound, @Nullable final HistoryRequest historyRequest, @Nullable final String requestId )
     {
         final JID peer = inbound.getPeer();
         final Instant now = clock.instant();
@@ -792,6 +815,11 @@ class FMUCSynchroniser
         enriched.setFrom( room.getJID() );
         enriched.setTo( peer );
         FMUCStanzas.withDelay( enriched, subjectTime, room.getJID() );
+        if ( requestId != null ) {
+            // R84: the subject, which completes the answer, echoes the request's id, so that the joining room can tell
+            // this answer from one to an earlier request of its own that is still arriving.
+            enriched.setID( requestId );
+        }
         handler.sendVia( inbound, enriched, FMUCPeerTransmit.Traffic.JOIN_ANSWER );
     }
 
@@ -852,7 +880,7 @@ class FMUCSynchroniser
         inbound.rejoined( now, settings.get() );
         Log.info( "(room: '{}'): The room '{}' joined this room again, for occupant '{}'. What the room knows of it is replaced by what it announces.", room.getJID(), node, parsed.nickname() );
 
-        sendAnswer( inbound, parsed.history() );
+        sendAnswer( inbound, parsed.history(), request.getID() );
 
         inbound.confirmed( author );
         for ( final MUCOccupant stale : handler.occupantsThrough( node ) ) {

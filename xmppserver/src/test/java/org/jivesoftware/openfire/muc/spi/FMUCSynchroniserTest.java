@@ -19,8 +19,10 @@ import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.xmpp.packet.JID;
+import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
 import org.xmpp.packet.Presence;
 
@@ -40,7 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Verifies the part of FMUC that synchronises a room with a peer when a federation is set up (R10): an answer to a join
  * request is assembled from the stanzas that the peer sends, completes on its subject, and is applied by difference
- * from what the room already shows. Some cases call the part directly; those of an answer that stalls (R13), and of the
+ * from what the room already shows. Some cases call the part directly; those of an answer that stalls (R13), of matching an answer to its request (R84), and of the
  * identifier of each request (R7), go through the entry points of {@link FMUCHandler}.
  *
  * @author Matthew Vivian
@@ -244,5 +246,104 @@ public class FMUCSynchroniserTest
             () -> assertEquals(FMUCFederation.Phase.FEDERATED, phase, "the tail of the answer must complete the join of which the start was kept"),
             () -> assertEquals(List.of("Ben", "Cy", "Dan"), h.room.nicknamesThrough(NORTH), "a join must not complete from the tail of an answer without its start: the occupants that arrived before the stall must be listed"),
             () -> assertEquals(1, h.joinRequestsTo(NORTH).size(), "the room must not ask again while the answer arrives: " + describe(h.joinRequestsTo(NORTH))));
+    }
+
+    /**
+     * Returns a stanza, given as XML, with an 'id' attribute.
+     */
+    private static String withId(String xml, String id) {
+        final int end = xml.indexOf('>');
+        final int nameEnd = xml.indexOf(' ');
+        final int at = nameEnd > 0 && nameEnd < end ? nameEnd : end;
+        return xml.substring(0, at) + " id='" + id + "'" + xml.substring(at);
+    }
+
+    @Test
+    @Tag("fmuc-R84")
+    public void answerToAnEarlierRequestIsNotTakenForTheLatest() {
+        // Arrange: the room asks NORTH to join; the start of the answer (Ben) arrives, then nothing for the join
+        // timeout. NORTH, still sending out the rest of that answer, answers the probe, and the room asks again.
+        h.room.outboundPeer = NORTH;
+        h.localJoins("Ada");
+        h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
+        stall(h);
+        h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(2));
+        final List<Presence> requests = h.joinRequestsTo(NORTH);
+        assertEquals(2, requests.size(), "scenario: the room must have asked twice: " + describe(requests));
+        final String earlier = requests.get(0).getID();
+        final String latest = requests.get(1).getID();
+
+        // Act: the tail of the first answer arrives (Dan, who has left NORTH since, and the subject that echoes the
+        // first request's id), then the answer to the second request (Ben and Cy, and the subject that echoes its id).
+        h.receive(h.peerPresence(NORTH, "Dan", DAN, ""));
+        h.receive(withId(h.joinSubject(NORTH, "", START.minusSeconds(3600)), earlier));
+        final FMUCFederation.Phase afterEarlierAnswer = h.handler.getOutboundFederation().getPhase();
+        final List<String> listedAfterEarlierAnswer = h.room.nicknamesThrough(NORTH);
+        h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
+        h.receive(h.peerPresence(NORTH, "Cy", CY, ""));
+        h.receive(withId(h.joinSubject(NORTH, "", START.minusSeconds(3600)), latest));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(FMUCFederation.Phase.JOINING, afterEarlierAnswer, "the subject of the answer to an earlier request must not complete the join that the latest request asks for"),
+            () -> assertTrue(listedAfterEarlierAnswer.isEmpty(), "nothing of the answer to an earlier request may be applied: " + listedAfterEarlierAnswer),
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, h.handler.getOutboundFederation().getPhase(), "the subject that echoes the latest request's id must complete the join"),
+            () -> assertEquals(List.of("Ben", "Cy"), h.room.nicknamesThrough(NORTH), "the join must be applied from the answer to the latest request alone: an occupant only the earlier answer listed must not be admitted"),
+            () -> assertEquals(2, h.joinRequestsTo(NORTH).size(), "the room must not ask again: " + describe(h.joinRequestsTo(NORTH))));
+    }
+
+    @Test
+    @Tag("fmuc-R84")
+    public void answerWithoutAnEchoedIdIsAcceptedFromAPeerThatDoesNotEcho() {
+        // Arrange: one room joins a peer whose subject carries no id; another, after a retry, joins a peer whose
+        // subject carries an id of its own, which is not that of any request.
+        h.room.outboundPeer = NORTH;
+        h.localJoins("Ada");
+        final FMUCTestHarness retried = new FMUCTestHarness();
+        retried.room.outboundPeer = NORTH;
+        retried.localJoins("Ada");
+        stall(retried);
+        retried.elapseUntilProbeIsAnswered(NORTH, retried.settings.get().retryInitial().plusSeconds(2));
+        assertEquals(2, retried.joinRequestsTo(NORTH).size(), "scenario: the second room must have asked twice: " + describe(retried.joinRequestsTo(NORTH)));
+
+        // Act
+        h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
+        h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
+        retried.receive(retried.peerPresence(NORTH, "Cy", CY, ""));
+        retried.receive(withId(retried.joinSubject(NORTH, "", START.minusSeconds(3600)), "subject-7"));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, h.handler.getOutboundFederation().getPhase(), "a subject without an id must complete the join, as from a peer that implements only the published XEP"),
+            () -> assertEquals(List.of("Ben"), h.room.nicknamesThrough(NORTH), "the answer without an echoed id must be applied"),
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, retried.handler.getOutboundFederation().getPhase(), "a subject with an id that no request of the room carried must complete the join"),
+            () -> assertEquals(List.of("Cy"), retried.room.nicknamesThrough(NORTH), "the answer whose id names no request must be applied"));
+    }
+
+    @Test
+    @Tag("fmuc-R84")
+    public void answerSubjectEchoesTheIdOfTheJoinRequest() {
+        // Arrange: the room holds a subject that a client set with an id of its own.
+        final Message stored = new Message();
+        stored.setType(Message.Type.groupchat);
+        stored.setSubject("Site link trials");
+        stored.setID("client-subject-1");
+        h.room.subject = stored;
+        h.room.subjectTime = START.minusSeconds(600);
+        h.room.permittedNodes.add(NORTH);
+
+        // Act: NORTH joins, then joins again with the marker, each request with an id of its own.
+        h.receive(withId(h.joinRequest(NORTH, "Ben", BEN), "fmuc-join-first"));
+        h.elapse(Duration.ofSeconds(2));
+        h.receive(withId(h.joinRequest(NORTH, "Ben", BEN), "fmuc-join-second"));
+        h.elapse(Duration.ofSeconds(2));
+
+        // Assert
+        final List<Message> subjects = h.messagesTo(NORTH).stream().filter(message -> message.getSubject() != null).collect(Collectors.toList());
+        assertAll(
+            () -> assertEquals(2, subjects.size(), "each request must be answered with a subject: " + describe(subjects)),
+            () -> assertEquals("fmuc-join-first", subjects.get(0).getID(), "the subject that completes an answer must carry the id of the request it answers"),
+            () -> assertEquals("fmuc-join-second", subjects.get(1).getID(), "the subject that completes the answer to a repeated request must carry that request's id"),
+            () -> assertEquals("client-subject-1", h.room.subject.getID(), "the subject that the room holds must keep its own id"));
     }
 }

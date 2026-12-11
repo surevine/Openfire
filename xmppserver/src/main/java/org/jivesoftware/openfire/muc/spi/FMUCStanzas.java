@@ -627,6 +627,21 @@ final class FMUCStanzas
     }
 
     /**
+     * Returns whether the subject that completes an answer to a join request echoes the id of a join request other
+     * than the latest one that the room sent (R84): its id is that of a join request, as {@link #joinRequest} gives
+     * every request, and not the latest request's. A subject without an id, or with an id that is not that of a join
+     * request, comes from a peer that does not echo the id, and is not taken for the answer to an earlier request.
+     *
+     * @param subject the subject message that would complete the answer.
+     * @param latestRequestId the id of the latest join request that the room sent, or null when it is not known.
+     * @return true when the subject completes the answer to an earlier request.
+     */
+    static boolean answersAnEarlierJoinRequest(@Nonnull final Packet subject, final String latestRequestId) {
+        final String id = subject.getID();
+        return latestRequestId != null && id != null && id.startsWith(JOIN_REQUEST_ID_PREFIX) && !id.equals(latestRequestId);
+    }
+
+    /**
      * Builds the presence with which a joining node asks to federate: the occupant's own presence, with the 'muc'
      * element, the 'muc#user' item and an 'fmuc' element that carries the first-join marker.
      *

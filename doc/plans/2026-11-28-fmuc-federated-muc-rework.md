@@ -222,9 +222,10 @@ Each rule is marked: **XEP-required** (the XEP uses MUST, SHOULD or MAY), **XEP-
 ### Plugins, storage, administration, logging
 
 - **R68. Room events.** *Decision.* A message accepted from a node fires `MUCEventDispatcher.messageReceived` once, as a local message does; a history message newly merged under R36 does too. Remote occupants fire `occupantJoined`, `occupantLeft` and `nicknameChanged`; an applied remote subject change fires `roomSubjectChanged`; a private message delivered to a local occupant fires `privateMessageRecieved`. Today the message event is not fired for remote messages, so a plugin that archives from it (Monitoring) cannot find them in a search.
-- **R69. Storage.** *Decision.* The room's settings are stored (`fmucEnabled`, `fmucOutboundNode`, `fmucOutboundMode`, `fmucInboundNodes` in `ofMucRoom`), as today, and the high-water mark of R64 as a property of the group chat service. There is no schema change.
+- **R69. Storage.** *Decision.* The room's settings are stored (`fmucEnabled`, `fmucOutboundNode`, `fmucOutboundMode`, `fmucInboundNodes` in `ofMucRoom`), as today, and the high-water mark of R64 and the settings of R85 and R86 as properties of the group chat service. There is no schema change.
 - **R70. Admin console: settings.** *Decision.* The room's Federation page sets whether federation is on, the outbound peer, and the permitted rooms (one bare room address on each line). It refuses an address that is not a bare room address, the room's own address, and an outbound peer that is also on the permitted list.
 - **R71. Admin console: state.** *Decision.* The page shows, for the outbound peer and for each joining node, the state from "The model", how long since anything was last received, the reason for the last change of state, and when the next attempt is due; and it can stop each federation. A federation that an administrator stops may be re-established by the joining node's retry (R14). To keep a room out, take it off the permitted list.
+- **R86. Timing settings for each service and each peer.** *Decision.* Each timing setting in "Settings" is resolved, for the federations with a peer, as the group chat service's override for that peer, else the service's default, else the server-wide system property, and then kept within the same bounds (1 second to 1 day; the longest retry interval no shorter than the first). An override is kept for a domain and applies to the group chat service of that domain and of its subdomains, so that an override for a server's domain covers its group chat services, and one for a group chat service's own domain wins over the one for its server. With nothing set the server-wide settings apply, as before. The service's FMUC settings page in the admin console (beside its default room settings) sets the service defaults, the overrides for each peer and the list of R85. The values are read each time a room needs them, so a change takes effect at once. Without it, one server that federates with peers over links of different quality (a narrow link to one, a local network to another) must give all of them the timings of the worst.
 - **R72. Logging.** *Decision.* Each change of federation state is logged once at INFO with the room, the peer and the cause. A refused or dropped stanza is logged at WARN, without a stack trace, at most once a minute for each sending domain (the record of domains is limited to 1000 entries), and in full at DEBUG.
 
 ### Hold and repeat (removed)
@@ -262,11 +263,13 @@ All are `SystemProperty` values, dynamic, each with a description in `openfire_i
 | `xmpp.muc.room.fmuc.link.probe-timeout` | 30 seconds | R55, R82, R83: counted from the last progress on the link |
 | `xmpp.muc.room.fmuc.link.timeout` | 10 seconds | R57, R59 |
 
-A group chat service has one further setting, stored as a property of the service (not a `SystemProperty`), and read each time a presence is sent:
+A group chat service has further settings, stored as properties of the service (not `SystemProperty` values), set on the service's FMUC settings page in the admin console, and read each time they are needed:
 
 | Service property | Default | Used by |
 |---|---|---|
 | `fmuc.relay.presence.strip` | empty (nothing removed) | R85: comma-separated namespaces, or `{namespace}name`, of presence extensions not relayed to a peer |
+| `fmuc.timing.<setting>` | unset (the server-wide value) | R86: the service's default for a timing setting, in whole seconds; `<setting>` is the system property's key without `xmpp.muc.room.fmuc.`, such as `link.probe-timeout` |
+| `fmuc.peer.<domain>` | unset (the service's defaults) | R86: the service's overrides for the peer of that domain and its subdomains, as `<setting>=<seconds>` separated by commas, such as `link.probe-timeout=120,link.timeout=60`; at most 200 peers, a domain of at most 90 characters |
 
 The defaults suit the links the XEP is written for ("high latency, tiny amounts of available bandwidth and unreliability"): a quiet federation costs one ping every five minutes in each direction, and a burst of traffic costs one more. The probe timeout decides only when a node starts to repair a federation, which occupants do not see, so it is short. It and the join timeout are counted from the last progress (R83), so they bound how long a link may be silent, not how long a join or a repair may take; a window of repair traffic (R82) must cross the link within the probe timeout, which eight stanzas do at 2.4 kbit/s in about twenty seconds. The link timeout decides how long occupants go on seeing people who cannot hear them. Ten seconds covers a dropped connection that is re-made at once, without the room emptying and refilling, and tells someone waiting for an answer promptly that the other side is gone. A deployment on a link that drops often can raise it, at the cost of hiding longer outages from its users.
 
@@ -434,6 +437,7 @@ New public API, each needed by a caller outside its package:
 
 - `FMUCServiceCoordinator` (public class) with `of`, `join`, `propagate`, `roomDestroyed`, `applyConfigurationChanges`, `getFederationStatus`, `getUnavailableReason`, `stopFederation` and the field `FMUC_ENABLED`: the room (package `muc`) calls `join`, `propagate` and `roomDestroyed`; the admin page `muc-room-federation.jsp` calls `of`, `applyConfigurationChanges`, `getFederationStatus`, `getUnavailableReason` and `stopFederation`, and reads `FMUC_ENABLED`.
 - `FederationStatus` (public class, read-only, with its getters): what `getFederationStatus` returns, and the page reads by its getters.
+- `FMUCServiceSettings` (public class) with its nested enum `Timing`: the FMUC settings page of a group chat service (`MUCServiceFederationServlet`, package `org.jivesoftware.admin.servlet`) reads and writes the service's timing defaults, its overrides for each peer server and its list of presence extensions through it, and validates a peer domain and the list with `normalisePeerDomain` and `isValidStrippedPresenceExtensions`; the bounds (`MIN_SECONDS`, `MAX_SECONDS`, `MAX_PEERS`, `MAX_PEER_DOMAIN_LENGTH`, `MAX_STRIPPED_PRESENCE_EXTENSIONS_LENGTH`) are public so that the page states them (R85, R86).
 - `RoomFederationForm` (public class) with `parse`, `isValid`, `getErrors`, `getOutboundPeer` and `getPermittedRooms`: the page validates its form with it.
 - `FMUCRoom` (public interface) and `MUCRoomFMUCAdapter` (public class in `muc`, with its constructor): the handler reaches a room only through `FMUCRoom`, and the operations it performs on a room are package-private in `MUCRoom`, so the one class that calls them, the adapter, is in the room's package and implements an interface of the handler's package. Both packages being separate is what makes them public.
 - `MUCRoom.isKnownOnlyThroughFmuc(JID)`: called by `IQAdminHandler` (package `muc.spi`).
@@ -502,6 +506,32 @@ FMUCServiceCoordinator#of(MultiUserChatService)
 FMUCServiceCoordinator#propagate(MUCRoom,Packet,MUCOccupant)
 FMUCServiceCoordinator#roomDestroyed(MUCRoom)
 FMUCServiceCoordinator#stopFederation(MUCRoom,JID)
+FMUCServiceSettings
+FMUCServiceSettings#MAX_PEERS
+FMUCServiceSettings#MAX_PEER_DOMAIN_LENGTH
+FMUCServiceSettings#MAX_SECONDS
+FMUCServiceSettings#MAX_STRIPPED_PRESENCE_EXTENSIONS_LENGTH
+FMUCServiceSettings#MIN_SECONDS
+FMUCServiceSettings#getPeerOverrides()
+FMUCServiceSettings#getServiceDefaults()
+FMUCServiceSettings#getStrippedPresenceExtensions()
+FMUCServiceSettings#isValidStrippedPresenceExtensions(String)
+FMUCServiceSettings#normalisePeerDomain(String)
+FMUCServiceSettings#of(String)
+FMUCServiceSettings#removePeerOverride(String)
+FMUCServiceSettings#setPeerOverride(String,Map)
+FMUCServiceSettings#setServiceDefaults(Map)
+FMUCServiceSettings#setStrippedPresenceExtensions(String)
+FMUCServiceSettings.Timing
+FMUCServiceSettings.Timing#CONFIRM_DELAY
+FMUCServiceSettings.Timing#JOIN_TIMEOUT
+FMUCServiceSettings.Timing#LINK_TIMEOUT
+FMUCServiceSettings.Timing#PROBE_INTERVAL
+FMUCServiceSettings.Timing#PROBE_TIMEOUT
+FMUCServiceSettings.Timing#RETRY_INITIAL
+FMUCServiceSettings.Timing#RETRY_MAX
+FMUCServiceSettings.Timing#getKey()
+FMUCServiceSettings.Timing#getServerWideValue()
 FederationStatus
 FederationStatus#getLastCause()
 FederationStatus#getLastCauseKey()
@@ -632,7 +662,8 @@ Every rule is proved by at least one test. Kinds: **unit** (in `xmppserver`, no 
 | R2 to R5 | `FMUCHandlerTest`* | `FmucAccessIT` | `FmucJoinedNodeWireIT`* | |
 | R81 | `FMUCClusteringTest`* | | | |
 | R84 | `FMUCSynchroniserTest`*, `FMUCStanzasTest`* | | `FmucJoinedNodeWireIT`* | |
-| R85 | `FMUCStanzasTest`* | | | |
+| R85 | `FMUCStanzasTest`*, `FederatedRoomSettingsTest` | `FmucAdminConsoleIT`* | `FmucJoiningNodeWireIT`* | |
+| R86 | `FederatedRoomSettingsTest` | `FmucAdminConsoleIT`* | | |
 | R82, R83 | `FMUCPeerTransmitTest`*, `FMUCLinkSupervisorTest`*, `FMUCFederationTest`* | | `FmucJoiningNodeWireIT`* | |
 | R76, R79 | `FMUCHandlerTest`*, `FMUCValidationTest`* | | `FmucJoiningNodeWireIT`* (live traffic, and an answer without end, during a join) | yes |
 | R77 | `FMUCHandlerTest`* | `FmucOccupantsIT` (with the idle kick and idle ping set) | | |
@@ -650,7 +681,7 @@ Every rule is proved by at least one test. Kinds: **unit** (in `xmppserver`, no 
 | R50 to R53 | `FMUCHandlerTest`*, `FMUCFederationTest`* | `FmucResilienceIT` (switching off and on), `FmucOccupantsIT` | `FmucJoiningNodeWireIT`*, `FmucJoinedNodeWireIT`*, `FmucPublishedXepPeerIT`* | yes |
 | R54 to R61 | `FMUCFederationTest`*, `FMUCHandlerTest`* | `FmucResilienceIT` (break, silent failure) | `FmucJoiningNodeWireIT`*, `FmucJoinedNodeWireIT`* | yes |
 | R73 to R75 | Removed: `FMUCFederationTest#aFailureInterruptsAtOnce` and `FMUCSettingsTest` show that nothing is held and no Unconfirmed state exists | | | |
-| R62 to R65 | `FMUCHandlerTest`*, `FMUCFederationTest`* | `FmucResilienceIT` (restart, crash) | `FmucJoinedNodeWireIT`*, `FmucPublishedXepPeerIT`* | yes |
+| R62 to R65 | `FMUCHandlerTest`*, `FMUCFederationTest`*, `FederatedRoomReloadedHistoryTest`* | `FmucResilienceIT` (restart, crash), `FmucJoiningServerRestartIT` (the stored mark) | `FmucJoinedNodeWireIT`*, `FmucPublishedXepPeerIT`* | yes |
 | R66, R67 | `FMUCHandlerTest`* | Every FMUC class, run a second time with Stream Management on | | |
 | R68 | `FMUCHandlerTest`* | `FmucHistoryIT` | | |
 | R69 to R72 | `FMUCHandlerTest`*, `MUCPersistenceManagerTest` | `FmucAdminConsoleIT`*, `FmucForgedSenderIT` (no ERROR logged) | | |

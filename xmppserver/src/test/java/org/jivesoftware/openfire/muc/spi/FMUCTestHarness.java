@@ -48,7 +48,9 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
@@ -190,6 +192,12 @@ final class FMUCTestHarness
     final AtomicReference<FMUCSettings> settings = new AtomicReference<>(FMUCSettings.defaults());
 
     /**
+     * Settings for the peers of the given domains, in place of {@link #settings}, as a group chat service's overrides
+     * for those peers would give them (R86).
+     */
+    final Map<String, FMUCSettings> peerSettings = new ConcurrentHashMap<>();
+
+    /**
      * The sender through which the handler under test sends. It writes on the thread that hands a stanza over, so
      * everything that may be written is in the outbox when an event returns.
      */
@@ -226,8 +234,16 @@ final class FMUCTestHarness
     }
 
     private FMUCTestHarness(int windowSize, int queueBound, FMUCHighWaterMarkStore marks) {
-        transmitter = new FMUCTransmitter(outbox, clock, settings::get, Runnable::run, windowSize, queueBound);
-        handler = new FMUCHandler(room, outbox, clock, settings::get, transmitter, marks);
+        transmitter = new FMUCTransmitter(outbox, clock, this::settingsFor, Runnable::run, windowSize, queueBound);
+        handler = new FMUCHandler(room, outbox, clock, this::settingsFor, transmitter, marks);
+    }
+
+    /**
+     * Returns the settings for a peer: those set for its domain in {@link #peerSettings}, otherwise {@link #settings}.
+     */
+    private FMUCSettings settingsFor(String peerDomain) {
+        final FMUCSettings own = peerSettings.get(peerDomain);
+        return own != null ? own : settings.get();
     }
 
     // --- The server around the handler ------------------------------------------------------------------------------

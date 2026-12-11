@@ -106,6 +106,12 @@ public final class FMUCServiceCoordinator
     private final FMUCHighWaterMarkStore highWaterMarks;
 
     /**
+     * The FMUC settings of the service: its timing defaults, its overrides for each peer server (R86), and the presence
+     * extensions it leaves out of what it relays (R85).
+     */
+    private final FMUCServiceSettings serviceSettings;
+
+    /**
      * What is kept for each room that has state on this server only (the times of stray end notices,
      * two warnings), by room address. An entry is added and removed with the room's state.
      */
@@ -133,7 +139,8 @@ public final class FMUCServiceCoordinator
         this.service = service;
         this.rooms = rooms;
         this.ticker = new FMUCTicker(service, this);
-        this.transmitter = new FMUCTransmitter(service.getServiceName(), stanza -> XMPPServer.getInstance().getPacketRouter().route(stanza), Clock.systemUTC(), FMUCSettings::fromProperties);
+        this.serviceSettings = FMUCServiceSettings.of(service.getServiceName());
+        this.transmitter = new FMUCTransmitter(service.getServiceName(), stanza -> XMPPServer.getInstance().getPacketRouter().route(stanza), Clock.systemUTC(), getSettings());
         this.highWaterMarks = new FMUCHighWaterMarkStore.InServiceProperties(service.getServiceName());
     }
 
@@ -228,6 +235,18 @@ public final class FMUCServiceCoordinator
     @Nullable
     String getStrippedPresenceExtensions() {
         return MUCPersistenceManager.getProperty(service.getServiceName(), FMUCStanzas.STRIPPED_PRESENCE_EXTENSIONS_PROPERTY);
+    }
+
+    /**
+     * Returns where the rooms of the service find the settings that govern their federations with each peer server:
+     * the service's override for that peer, else the service's default, else the server-wide value (R86). They are
+     * read each time, so that a change takes effect at once.
+     *
+     * @return the source of the settings.
+     */
+    @Nonnull
+    FMUCSettings.Source getSettings() {
+        return serviceSettings::forPeer;
     }
 
     /**

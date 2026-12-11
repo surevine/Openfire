@@ -134,6 +134,82 @@ public class MUCServiceFederationServletTest
     }
 
     @Test
+    @Tag("fmuc-R87")
+    public void peerFormAcceptsAKickSettingAloneAndRefusesAnUnknownValue() {
+        // Act
+        final MUCServiceFederationServlet.PeerForm kicksOnly = MUCServiceFederationServlet.PeerForm.fromRequest(
+            Map.of("peerDomain", "conference.south.example", MUCServiceFederationServlet.FIELD_PEER_REMOTE_KICKS, "false")::get);
+        final MUCServiceFederationServlet.PeerForm inherited = MUCServiceFederationServlet.PeerForm.fromRequest(
+            Map.of("peerDomain", "conference.south.example", MUCServiceFederationServlet.FIELD_PEER_REMOTE_KICKS, "", "peer_PROBE_TIMEOUT", "120")::get);
+        final MUCServiceFederationServlet.PeerForm unknown = MUCServiceFederationServlet.PeerForm.fromRequest(
+            Map.of("peerDomain", "conference.south.example", MUCServiceFederationServlet.FIELD_PEER_REMOTE_KICKS, "maybe")::get);
+
+        // Assert
+        assertAll(
+            () -> assertTrue(kicksOnly.isValid(), "a peer may have only a kick setting: " + kicksOnly.getErrors()),
+            () -> assertEquals(Boolean.FALSE, kicksOnly.getRemoteKicks(), "the kick setting is read as entered"),
+            () -> assertNull(inherited.getRemoteKicks(), "a blank kick setting leaves kicks to the service's default"),
+            () -> assertEquals(MUCServiceFederationServlet.ERROR_REMOTE_KICKS, unknown.getErrors().get(MUCServiceFederationServlet.FIELD_PEER_REMOTE_KICKS),
+                "a value other than blank, true or false is refused"));
+    }
+
+    /**
+     * A servlet whose posts carry a valid CSRF token and whose admin events are not written.
+     */
+    private static HttpServletRequest postWithToken(final Map<String, String> parameters) {
+        final HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getCookies()).thenReturn(new javax.servlet.http.Cookie[] {new javax.servlet.http.Cookie("csrf", "token")});
+        when(request.getParameter(anyString())).thenAnswer(invocation -> parameters.get(invocation.<String>getArgument(0)));
+        when(request.getRequestDispatcher(anyString())).thenReturn(mock(RequestDispatcher.class));
+        when(request.getServerName()).thenReturn("localhost");
+        return request;
+    }
+
+    private static MUCServiceFederationServlet servletOver(final FMUCServiceSettings settings) {
+        return new MUCServiceFederationServlet(name -> true, name -> settings) {
+            @Override
+            protected void logEvent(final HttpServletRequest request, final HttpServletResponse response, final String summary, final String details) {
+                // Not written in a unit test.
+            }
+        };
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    public void serviceFormSavesWhetherKicksAnnouncedByOtherRoomsAreCarriedOut() throws Exception {
+        // Arrange
+        final FMUCServiceSettings settings = mock(FMUCServiceSettings.class);
+        final HttpServletRequest withoutTheBox = postWithToken(Map.of("mucname", "conference", "csrf", "token", "action", "saveService"));
+        final HttpServletRequest withTheBox = postWithToken(Map.of("mucname", "conference", "csrf", "token", "action", "saveService",
+            MUCServiceFederationServlet.FIELD_REMOTE_KICKS, "on"));
+
+        // Act
+        servletOver(settings).doPost(withoutTheBox, mock(HttpServletResponse.class));
+        servletOver(settings).doPost(withTheBox, mock(HttpServletResponse.class));
+
+        // Assert
+        verify(settings, times(1).description("an unticked box switches kicks announced by other rooms off for the service")).setServiceRemoteKicks(false);
+        verify(settings, times(1).description("a ticked box switches them on")).setServiceRemoteKicks(true);
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    public void peerFormSavesTheKickSettingWithTheTimings() throws Exception {
+        // Arrange
+        final FMUCServiceSettings settings = mock(FMUCServiceSettings.class);
+        when(settings.getPeerOverrides()).thenReturn(new java.util.TreeMap<>());
+        final HttpServletRequest request = postWithToken(Map.of("mucname", "conference", "csrf", "token", "action", "savePeer",
+            "peerDomain", "conference.south.example", "peer_PROBE_TIMEOUT", "120", MUCServiceFederationServlet.FIELD_PEER_REMOTE_KICKS, "false"));
+
+        // Act
+        servletOver(settings).doPost(request, mock(HttpServletResponse.class));
+
+        // Assert
+        verify(settings, times(1).description("the peer's timings and kick setting are saved together"))
+            .setPeerOverride("conference.south.example", Map.of(Timing.PROBE_TIMEOUT, Duration.ofSeconds(120)), false);
+    }
+
+    @Test
     @Tag("fmuc-R85")
     public void listOfPresenceExtensionsThatCannotBeStoredIsRefused() {
         // Act

@@ -113,6 +113,13 @@
         <c:if test="${not empty errors['strip']}"><br><span class="jive-error-text"><fmt:message key="${errors['strip']}"/></span></c:if>
     </admin:contentBox>
 
+    <fmt:message key="muc.service.federation.remote_kicks.title" var="remoteKicksTitle"/>
+    <admin:contentBox title="${remoteKicksTitle}">
+        <p><fmt:message key="muc.service.federation.remote_kicks.info"/></p>
+        <input type="checkbox" name="remoteKicks" id="remoteKicks" ${serviceRemoteKicks ? 'checked' : ''}>
+        <label for="remoteKicks"><fmt:message key="muc.service.federation.remote_kicks.label"/></label>
+    </admin:contentBox>
+
     <input type="submit" value="<fmt:message key="global.save_settings"/>">
 </form>
 
@@ -135,6 +142,7 @@
                         <c:forEach var="timing" items="${timings}">
                             <th><fmt:message key="muc.service.federation.timing.${timing.name}"/></th>
                         </c:forEach>
+                        <th><fmt:message key="muc.service.federation.column.remote_kicks"/></th>
                         <th></th>
                     </tr>
                     </thead>
@@ -149,6 +157,11 @@
                                     <c:otherwise><span style="color: #666"><fmt:message key="muc.service.federation.inherited"><fmt:param value="${timing.serviceSeconds}"/></fmt:message></span></c:otherwise>
                                 </c:choose></td>
                             </c:forEach>
+                            <td><c:choose>
+                                <c:when test="${peer.remoteKicks eq 'true'}"><fmt:message key="muc.service.federation.remote_kicks.on"/></c:when>
+                                <c:when test="${peer.remoteKicks eq 'false'}"><fmt:message key="muc.service.federation.remote_kicks.off"/></c:when>
+                                <c:otherwise><span style="color: #666"><fmt:message key="muc.service.federation.remote_kicks.service"/></span></c:otherwise>
+                            </c:choose></td>
                             <td>
                                 <form action="muc-service-federation.jsp" method="post" style="display: inline">
                                     <input type="hidden" name="csrf" value="${fn:escapeXml(csrf)}">
@@ -195,6 +208,17 @@
                     </td>
                 </tr>
             </c:forEach>
+            <tr>
+                <td style="white-space: nowrap"><label for="peer_REMOTE_KICKS"><fmt:message key="muc.service.federation.column.remote_kicks"/></label></td>
+                <td>
+                    <select name="peer_REMOTE_KICKS" id="peer_REMOTE_KICKS">
+                        <option value="" ${peerForm.remoteKicksValue eq '' ? 'selected' : ''}><fmt:message key="muc.service.federation.remote_kicks.service"/></option>
+                        <option value="true" ${peerForm.remoteKicksValue eq 'true' ? 'selected' : ''}><fmt:message key="muc.service.federation.remote_kicks.on"/></option>
+                        <option value="false" ${peerForm.remoteKicksValue eq 'false' ? 'selected' : ''}><fmt:message key="muc.service.federation.remote_kicks.off"/></option>
+                    </select>
+                    <c:if test="${not empty peerForm.errors['peer_REMOTE_KICKS']}"><span class="jive-error-text"><fmt:message key="${peerForm.errors['peer_REMOTE_KICKS']}"/></span></c:if>
+                </td>
+            </tr>
         </table>
         <input type="submit" value="<fmt:message key="muc.service.federation.peer.save"/>">
     </form>

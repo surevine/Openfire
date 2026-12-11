@@ -71,6 +71,8 @@ public class MUCServiceFederationServlet extends HttpServlet
     private static final String PARAM_EDIT = "peer";
     static final String FIELD_PEER_DOMAIN = "peerDomain";
     static final String FIELD_STRIP = "strip";
+    static final String FIELD_REMOTE_KICKS = "remoteKicks";
+    static final String FIELD_PEER_REMOTE_KICKS = "peer_REMOTE_KICKS";
     private static final String ACTION_SAVE_SERVICE = "saveService";
     private static final String ACTION_SAVE_PEER = "savePeer";
     private static final String ACTION_REMOVE_PEER = "removePeer";
@@ -85,6 +87,7 @@ public class MUCServiceFederationServlet extends HttpServlet
     static final String ERROR_NO_SETTING = "muc.service.federation.error.no-setting";
     static final String ERROR_TOO_MANY_PEERS = "muc.service.federation.error.too-many-peers";
     static final String ERROR_STRIP = "muc.service.federation.error.strip";
+    static final String ERROR_REMOTE_KICKS = "muc.service.federation.error.remote-kicks";
 
     private final Predicate<String> serviceExists;
     private final Function<String, FMUCServiceSettings> settingsOf;
@@ -145,10 +148,14 @@ public class MUCServiceFederationServlet extends HttpServlet
                     stripError == null ? Map.of() : Map.of(FIELD_STRIP, stripError));
                 return;
             }
+            // A checkbox is absent from the request when it is not ticked.
+            final boolean remoteKicks = request.getParameter(FIELD_REMOTE_KICKS) != null;
             settings.setServiceDefaults(form.toDurations());
             settings.setStrippedPresenceExtensions(strip);
+            settings.setServiceRemoteKicks(remoteKicks);
             logEvent(request, response, "Updated the FMUC settings of group chat service " + service,
-                "Timing defaults: " + describe(form.toDurations()) + "\nPresence extensions left out: " + (strip.isEmpty() ? "none" : strip));
+                "Timing defaults: " + describe(form.toDurations()) + "\nPresence extensions left out: " + (strip.isEmpty() ? "none" : strip)
+                    + "\nKicks announced by federated rooms carried out: " + remoteKicks);
             response.sendRedirect(back + "&saved=service");
         } else if (ACTION_SAVE_PEER.equals(action)) {
             final PeerForm form = PeerForm.fromRequest(request::getParameter);
@@ -160,9 +167,10 @@ public class MUCServiceFederationServlet extends HttpServlet
                 render(request, response, service, settings, TimingForm.of(settings.getServiceDefaults()), settings.getStrippedPresenceExtensions(), form, Map.of());
                 return;
             }
-            settings.setPeerOverride(form.getDomain(), form.timings.toDurations());
+            settings.setPeerOverride(form.getDomain(), form.timings.toDurations(), form.getRemoteKicks());
             logEvent(request, response, "Updated the FMUC settings of group chat service " + service + " for peer " + form.getDomain(),
-                "Overrides: " + describe(form.timings.toDurations()));
+                "Overrides: " + describe(form.timings.toDurations())
+                    + "\nKicks announced by its rooms carried out: " + (form.getRemoteKicks() == null ? "service setting" : form.getRemoteKicks()));
             response.sendRedirect(back + "&saved=peer");
         } else if (ACTION_REMOVE_PEER.equals(action)) {
             final String domain = FMUCServiceSettings.normalisePeerDomain(request.getParameter(FIELD_PEER_DOMAIN));
@@ -202,8 +210,9 @@ public class MUCServiceFederationServlet extends HttpServlet
         request.setAttribute("timings", TimingRow.all(settings.getServiceDefaults()));
         request.setAttribute("serviceForm", serviceForm);
         request.setAttribute("strip", strip);
+        request.setAttribute("serviceRemoteKicks", settings.getServiceRemoteKicks());
         request.setAttribute("peerForm", peerForm);
-        request.setAttribute("peers", PeerRow.all(settings.getPeerOverrides()));
+        request.setAttribute("peers", PeerRow.all(settings.getPeerOverrides(), settings.getPeerRemoteKicks()));
         request.setAttribute("minSeconds", FMUCServiceSettings.MIN_SECONDS);
         request.setAttribute("maxSeconds", FMUCServiceSettings.MAX_SECONDS);
         request.setAttribute("maxPeers", FMUCServiceSettings.MAX_PEERS);
@@ -289,24 +298,33 @@ public class MUCServiceFederationServlet extends HttpServlet
     {
         private final String domain;
         private final Map<String, String> values;
+        private final String remoteKicks;
 
-        private PeerRow(@Nonnull final String domain, @Nonnull final Map<String, String> values)
+        private PeerRow(@Nonnull final String domain, @Nonnull final Map<String, String> values, @Nullable final Boolean remoteKicks)
         {
             this.domain = domain;
             this.values = values;
+            this.remoteKicks = remoteKicks == null ? "" : remoteKicks.toString();
         }
 
         @Nonnull
-        static List<PeerRow> all(@Nonnull final Map<String, Map<Timing, Duration>> overrides)
+        static List<PeerRow> all(@Nonnull final Map<String, Map<Timing, Duration>> overrides, @Nonnull final Map<String, Boolean> remoteKicks)
         {
             final List<PeerRow> rows = new ArrayList<>();
             overrides.forEach((domain, durations) -> {
                 final Map<String, String> values = new LinkedHashMap<>();
                 durations.forEach((timing, duration) -> values.put(timing.name(), String.valueOf(duration.toSeconds())));
-                rows.add(new PeerRow(domain, Collections.unmodifiableMap(values)));
+                rows.add(new PeerRow(domain, Collections.unmodifiableMap(values), remoteKicks.get(domain)));
             });
             return List.copyOf(rows);
         }
+
+        /**
+         * @return whether kicks announced by the peer's rooms are carried out: "true", "false", or empty for the
+         * service's setting.
+         */
+        @Nonnull
+        public String getRemoteKicks() { return remoteKicks; }
 
         /**
          * @return the domain of the peer, as stored (which the page escapes).
@@ -422,12 +440,14 @@ public class MUCServiceFederationServlet extends HttpServlet
     {
         private final String domain;
         private final TimingForm timings;
+        private final String remoteKicks;
         private final Map<String, String> errors = new LinkedHashMap<>();
 
-        private PeerForm(@Nonnull final String domain, @Nonnull final TimingForm timings)
+        private PeerForm(@Nonnull final String domain, @Nonnull final TimingForm timings, @Nonnull final String remoteKicks)
         {
             this.domain = domain;
             this.timings = timings;
+            this.remoteKicks = remoteKicks;
         }
 
         /**
@@ -440,11 +460,16 @@ public class MUCServiceFederationServlet extends HttpServlet
         {
             final String domain = FMUCServiceSettings.normalisePeerDomain(peer);
             final Map<Timing, Duration> overrides = domain == null ? null : settings.getPeerOverrides().get(domain);
-            return overrides == null ? new PeerForm("", TimingForm.of(Map.of())) : new PeerForm(domain, TimingForm.of(overrides));
+            if (overrides == null) {
+                return new PeerForm("", TimingForm.of(Map.of()), "");
+            }
+            final Boolean remoteKicks = settings.getPeerRemoteKicks().get(domain);
+            return new PeerForm(domain, TimingForm.of(overrides), remoteKicks == null ? "" : remoteKicks.toString());
         }
 
         /**
-         * Reads and validates a submitted form: a peer domain that overrides can be kept for, and at least one setting.
+         * Reads and validates a submitted form: a peer domain that overrides can be kept for, and at least one setting
+         * (a timing, or whether kicks announced by the peer's rooms are carried out).
          *
          * @param parameters looks up a request parameter by name.
          * @return the form, with any errors.
@@ -454,10 +479,14 @@ public class MUCServiceFederationServlet extends HttpServlet
         {
             final String entered = parameters.apply(FIELD_PEER_DOMAIN);
             final String domain = FMUCServiceSettings.normalisePeerDomain(entered);
-            final PeerForm form = new PeerForm(domain != null ? domain : entered == null ? "" : entered.trim(), TimingForm.fromRequest(PEER_PREFIX, parameters));
+            final String kicks = parameters.apply(FIELD_PEER_REMOTE_KICKS) == null ? "" : parameters.apply(FIELD_PEER_REMOTE_KICKS).trim();
+            final PeerForm form = new PeerForm(domain != null ? domain : entered == null ? "" : entered.trim(), TimingForm.fromRequest(PEER_PREFIX, parameters), kicks);
+            if (!kicks.isEmpty() && !"true".equals(kicks) && !"false".equals(kicks)) {
+                form.errors.put(FIELD_PEER_REMOTE_KICKS, ERROR_REMOTE_KICKS);
+            }
             if (domain == null) {
                 form.errors.put(FIELD_PEER_DOMAIN, ERROR_DOMAIN);
-            } else if (form.timings.getErrors().isEmpty() && form.timings.toDurations().isEmpty()) {
+            } else if (form.timings.getErrors().isEmpty() && form.timings.toDurations().isEmpty() && form.getRemoteKicks() == null && kicks.isEmpty()) {
                 form.errors.put(FIELD_PEER_DOMAIN, ERROR_NO_SETTING);
             }
             return form;
@@ -473,6 +502,18 @@ public class MUCServiceFederationServlet extends HttpServlet
          */
         @Nonnull
         public String getDomain() { return domain; }
+
+        /**
+         * @return whether kicks announced by the peer's rooms are carried out, or null for the service's setting.
+         */
+        @Nullable
+        public Boolean getRemoteKicks() { return "true".equals(remoteKicks) ? Boolean.TRUE : "false".equals(remoteKicks) ? Boolean.FALSE : null; }
+
+        /**
+         * @return the kick setting as entered or stored: "true", "false", or empty for the service's setting.
+         */
+        @Nonnull
+        public String getRemoteKicksValue() { return remoteKicks; }
 
         /**
          * @return the timing fields of the form.

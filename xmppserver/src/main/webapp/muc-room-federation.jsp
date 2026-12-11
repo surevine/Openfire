@@ -23,8 +23,10 @@
                  java.util.stream.Collectors,
                  org.jivesoftware.openfire.muc.MUCRoom,
                  org.jivesoftware.openfire.muc.MultiUserChatService,
+                 org.jivesoftware.openfire.muc.spi.FMUCConfigurationCheck,
                  org.jivesoftware.openfire.muc.spi.FMUCMode,
                  org.jivesoftware.openfire.muc.spi.FMUCServiceCoordinator,
+                 org.jivesoftware.openfire.muc.spi.FMUCServiceSettings,
                  org.jivesoftware.openfire.muc.spi.RoomFederationForm,
                  org.jivesoftware.util.CookieUtils,
                  org.jivesoftware.util.ParamUtils,
@@ -47,6 +49,9 @@
     // Null when the form does not include the field, which leaves the list of permitted rooms unchanged.
     final String permittedRoomsString = request.getParameter("roomconfig_fmuc_inbound_jids");
     final boolean fmucEnabled = ParamUtils.getBooleanParameter(request, "fmuc-enabled");
+    // The room's own setting for kicks announced by federated rooms (R87): blank for the service's setting. Null when the
+    // form does not include the field, which leaves the setting unchanged.
+    final String remoteKicksString = request.getParameter("fmuc-remote-kicks");
     String stopSessionString = ParamUtils.getParameter(request,"stopSession", true);
     JID stopSession = null;
     boolean stopRequested = stopSessionString != null && !stopSessionString.isEmpty();
@@ -124,6 +129,13 @@
         // Validate input (R70)
         final RoomFederationForm form = RoomFederationForm.parse(room.getJID(), outboundJoinPeerString, permittedRoomsString, room.getFmucInboundNodes());
         errors.putAll(form.getErrors());
+        final Boolean remoteKicks = remoteKicksString == null || remoteKicksString.isEmpty() ? null : Boolean.valueOf("true".equals(remoteKicksString));
+        if (remoteKicksString != null && !remoteKicksString.isEmpty() && !"true".equals(remoteKicksString) && !"false".equals(remoteKicksString)) {
+            errors.put("remote_kicks", null);
+        }
+        if (remoteKicks != null && roomName.length() > FMUCServiceSettings.MAX_ROOM_NAME_LENGTH) {
+            errors.put("remote_kicks_room_name", null);
+        }
 
         // Apply changes (if there are no errors)
         if ( errors.isEmpty() ) {
@@ -135,6 +147,9 @@
                 room.setFmucOutboundMode(FMUCMode.MasterMaster); // We currently do not support another mode than master-master.
                 if (form.getPermittedRooms() != null) {
                     room.setFmucInboundNodes(form.getPermittedRooms());
+                }
+                if (remoteKicksString != null && roomName.length() <= FMUCServiceSettings.MAX_ROOM_NAME_LENGTH) {
+                    FMUCServiceSettings.of(service.getServiceName()).setRoomRemoteKicks(roomName, remoteKicks);
                 }
                 if (fmuc != null) {
                     fmuc.applyConfigurationChanges(room);
@@ -155,7 +170,8 @@
             webManager.logEvent("Updated FMUC settings for MUC room "+roomName, "FMUC enabled = " + room.isFmucEnabled()
                 + ",\noutbound peer = "+(room.getFmucOutboundNode() == null ? "(none)" :room.getFmucOutboundNode())
                 + ",\noutbound mode = "+(room.getFmucOutboundMode() == null ? "(none)" :room.getFmucOutboundMode())
-                + ",\npermitted rooms = "+(permitted == null || permitted.isEmpty() ? "(none)" : permitted.stream().map(JID::toString).collect(Collectors.joining(", "))));
+                + ",\npermitted rooms = "+(permitted == null || permitted.isEmpty() ? "(none)" : permitted.stream().map(JID::toString).collect(Collectors.joining(", ")))
+                + ",\nkicks from federated rooms = "+(remoteKicksString == null ? "(unchanged)" : remoteKicks == null ? "(service setting)" : remoteKicks));
             response.sendRedirect("muc-room-federation.jsp?success=true&roomJID=" + roomParam);
             return;
         }
@@ -163,7 +179,14 @@
 
     final Set<JID> permittedRooms = room.getFmucInboundNodes();
     pageContext.setAttribute( "killSwitchEnabled", !FMUCServiceCoordinator.FMUC_ENABLED.getValue() );
-    pageContext.setAttribute( "primaryReplica", room.getFmucOutboundNode() != null && room.getFmucOutboundMode() == FMUCMode.MasterSlave );
+    // The settings that keep the room from federating, each with what to change (R89).
+    pageContext.setAttribute( "configurationWarnings", FMUCConfigurationCheck.of(room) );
+    // The room's maximum counts only the occupants that join it on this server (R79).
+    final long directOccupants = room.getOccupants().stream().filter(occupant -> !occupant.isRemoteFmuc()).count();
+    pageContext.setAttribute( "directOccupants", directOccupants );
+    pageContext.setAttribute( "federatedOccupants", room.getOccupantsCount() - directOccupants );
+    final Boolean roomRemoteKicks = roomName.length() > FMUCServiceSettings.MAX_ROOM_NAME_LENGTH ? null : FMUCServiceSettings.of(service.getServiceName()).getRoomRemoteKicks(roomName);
+    pageContext.setAttribute( "roomRemoteKicks", roomRemoteKicks == null ? "" : roomRemoteKicks.toString() );
     pageContext.setAttribute( "errors", errors );
     pageContext.setAttribute( "room", room );
     pageContext.setAttribute( "roomJIDBare", roomJID.toBareJID() );
@@ -203,9 +226,15 @@
     </admin:infoBox>
 </c:if>
 
-<c:if test="${primaryReplica}">
+<c:forEach var="warning" items="${configurationWarnings}">
     <admin:infoBox type="warning">
-        <fmt:message key="muc.room.federation.primary_replica_warning" />
+        <fmt:message key="${warning.key}" />
+    </admin:infoBox>
+</c:forEach>
+
+<c:if test="${room.fmucEnabled and room.maxUsers gt 0}">
+    <admin:infoBox type="info">
+        <fmt:message key="muc.room.federation.max_users_local_only"><fmt:param value="${room.maxUsers}"/></fmt:message>
     </admin:infoBox>
 </c:if>
 
@@ -219,7 +248,7 @@
     <admin:infobox type="error">
         <c:choose>
             <c:when test="${err.key eq 'csrf'}"><fmt:message key="global.csrf.failed" /></c:when>
-            <c:when test="${fn:startsWith(err.key, 'outbound_') or fn:startsWith(err.key, 'permitted_')}">
+            <c:when test="${fn:startsWith(err.key, 'outbound_') or fn:startsWith(err.key, 'permitted_') or fn:startsWith(err.key, 'remote_kicks')}">
                 <fmt:message key="muc.room.federation.error.${err.key}"><fmt:param value="${fn:escapeXml(err.value)}"/></fmt:message>
             </c:when>
             <c:otherwise>
@@ -261,11 +290,14 @@
                                 <c:param name="roomJID" value="${roomJIDBare}"/>
                             </c:url>
                             <a href="${mucroomoccupantslink}">
-                                <c:out value="${room.occupantsCount}"/>
+                                <c:out value="${directOccupants}"/>
                                 <c:if test="${room.maxUsers gt 0}">
                                     / <c:out value="${room.maxUsers}"/>
                                 </c:if>
                             </a>
+                            <c:if test="${federatedOccupants gt 0}">
+                                <fmt:message key="muc.room.federation.occupants_through_federation"><fmt:param value="${federatedOccupants}"/></fmt:message>
+                            </c:if>
                         </c:otherwise>
                     </c:choose>
                 </td>
@@ -306,6 +338,17 @@
             <td>
                 <textarea name="roomconfig_fmuc_inbound_jids" id="roomconfig_fmuc_inbound_jids" rows="5" cols="40"><c:out value="${fmucInboundJIDs}"/></textarea>
                 <br><fmt:message key="muc.room.federation.form.inbound_jids.descr" />
+            </td>
+        </tr>
+        <tr>
+            <td style="vertical-align: top"><label for="fmuc-remote-kicks"><fmt:message key="muc.room.federation.form.remote_kicks" /></label>:</td>
+            <td>
+                <select name="fmuc-remote-kicks" id="fmuc-remote-kicks">
+                    <option value="" ${roomRemoteKicks eq '' ? 'selected' : ''}><fmt:message key="muc.room.federation.form.remote_kicks.service" /></option>
+                    <option value="true" ${roomRemoteKicks eq 'true' ? 'selected' : ''}><fmt:message key="muc.room.federation.form.remote_kicks.on" /></option>
+                    <option value="false" ${roomRemoteKicks eq 'false' ? 'selected' : ''}><fmt:message key="muc.room.federation.form.remote_kicks.off" /></option>
+                </select>
+                <br><fmt:message key="muc.room.federation.form.remote_kicks.descr" />
             </td>
         </tr>
     </table>

@@ -424,7 +424,7 @@ Probe (R54) and a nickname collision returned (R24):
 
 ### Plugins and other callers (ADR-010)
 
-FMUC is experimental, off by default and not known to be used by any plugin. Federation state no longer lives in an object that a room holds: one coordinator for each group chat service owns it, and builds the handler for a room for each call. The handler a caller used to reach through the room therefore no longer exists in a form that a delegate could stand for, so the members below are removed or narrowed without deprecated delegates, and each is an API change under ADR-010, to be listed in the pull request and the changelog.
+FMUC is off by default, not yet supported in a cluster, and not known to be used by any plugin. Federation state no longer lives in an object that a room holds: one coordinator for each group chat service owns it, and builds the handler for a room for each call. The handler a caller used to reach through the room therefore no longer exists in a form that a delegate could stand for, so the members below are removed or narrowed without deprecated delegates, and each is an API change under ADR-010, to be listed in the pull request and the changelog.
 
 Removed or narrowed, against `main`:
 
@@ -466,7 +466,7 @@ Downgrade: an unset or empty permitted list is stored as no value (R3), because 
 | The joined node | Joining, messages, joins and leaves. It ignores the marker, `sync_stamp`, `<stop/>` (it reads `<left/>`) and `<history/>`. | It discards presence updates and has every defect in the Summary on its own side. It does not answer a stray stanza with an end notice, so after it restarts this server is not told, and the federation recovers only when an administrator stops it here or the joining room empties. It keeps a stale view when this server restarts, and then sends no answer to the new join. |
 | The joining node | The same. Its second presence for each join is read as an update (R18), which carries the user's real status. | It sends no marker. After it restarts, its join is recognised in the cases R16 lists (the same full address still listed, or a nickname held through it by someone else), or when the federation was already interrupted or ended (R56, R60); otherwise it is taken for one more occupant and gets no answer. A `<stop/>`-only notice from a joining node makes it log an exception; it is never the joining node's only signal (R51). |
 
-Both sides need this change for the federation to recover from a restart. FMUC is experimental and off by default, so no switch for the old behaviour is proposed.
+Both sides need this change for the federation to recover from a restart. FMUC is off by default and not yet supported in a cluster, so no switch for the old behaviour is proposed.
 
 ## Open questions for the maintainers
 

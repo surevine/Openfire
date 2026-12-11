@@ -10,12 +10,12 @@ The joining side asks to join when its first local user arrives. The request is 
 
 The design is built for a slow or unreliable link, which is what the XEP is written for. A failed federation is detected by a probe (an XMPP Ping) and repaired by joining again and asking for the history since the last timestamp received; both sides apply what they receive by difference, so occupants see only real changes.
 
-FMUC is experimental and off by default (`xmpp.muc.room.fmuc.enabled`). With it off for the server or for a room, the room sends no FMUC stanza, starts no timer, keeps no federation state, and behaves as any other room.
+FMUC is off by default (`xmpp.muc.room.fmuc.enabled`). With it off for the server or for a room, the room sends no FMUC stanza, starts no timer, keeps no federation state, and behaves as any other room.
 
 Scope:
 
 - Openfire to Openfire, using XEP-0289 version 0.2.1 in its published namespace with the profile's additions. A peer that implements only the published XEP can ignore every addition and is still served, but cannot be repaired after a failure.
-- Not supported in a cluster: while clustering is started, every room behaves as with FMUC switched off, and a federation that exists when clustering starts is ended (R81).
+- Not yet supported in a cluster: while clustering is started, every room behaves as with FMUC switched off, and a federation that exists when clustering starts is ended (R81).
 - Primary-primary mode only. A room whose stored outbound mode is primary-replica (`FMUCMode.MasterSlave`) does not federate, and the admin console says why.
 
 ## 2. Components and responsibilities
@@ -280,7 +280,7 @@ Integration tests are in the separate `openfire-integration-tests` project (the 
 
 ## 9. Limits
 
-- **Not supported in a cluster.** While clustering is started, every room behaves as with FMUC switched off, and the admin console shows why. State is in one store keyed by room address and holds serialisable values, so a later change can share it across a cluster by replacing the store; that change has to decide which node sends to a peer server, how order is kept across nodes, and what a node leaving means for its federations.
+- **Not yet supported in a cluster.** While clustering is started, every room behaves as with FMUC switched off, and the admin console shows why. State is in one store keyed by room address and holds serialisable values, so a later change can share it across a cluster by replacing the store; that change has to decide which node sends to a peer server, how order is kept across nodes, and what a node leaving means for its federations.
 - **Stream Management detach is not observed.** When a server-to-server session is detached for resumption, FMUC sees only the close of an outgoing session's first connection. It is not told of the close of a connection opened by resumption, nor of a detached session that ends without being resumed, and a probe sent into a detached session waits the full probe timeout before it counts as a failure. A decision on how FMUC should observe detachment is pending. Openfire does not announce an incoming session authenticated by SASL EXTERNAL, nor a further domain validated by dialback on an incoming session that already exists; a federation whose only session with the peer is one of these is checked by the probe interval alone.
 - **Constants.** The window size (eight stanzas) and the queue bound (ten thousand stanzas per peer server) are constants in `FMUCPeerTransmit`. Eight stanzas cross a 2.4 kbit/s link in about twenty seconds, within the default probe timeout.
 - **Repair is by join.** During a repair a room's own live messages to that peer wait until its repair has crossed, to keep its order. An exchange that keeps moving slowly is never timed out. A peer that follows only the published XEP answers a join request only once, so it cannot be repaired after a failure.

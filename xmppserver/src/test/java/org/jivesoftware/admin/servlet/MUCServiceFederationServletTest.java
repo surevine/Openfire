@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -179,17 +180,33 @@ public class MUCServiceFederationServletTest
     public void serviceFormSavesWhetherKicksAnnouncedByOtherRoomsAreCarriedOut() throws Exception {
         // Arrange
         final FMUCServiceSettings settings = mock(FMUCServiceSettings.class);
-        final HttpServletRequest withoutTheBox = postWithToken(Map.of("mucname", "conference", "csrf", "token", "action", "saveService"));
-        final HttpServletRequest withTheBox = postWithToken(Map.of("mucname", "conference", "csrf", "token", "action", "saveService",
-            MUCServiceFederationServlet.FIELD_REMOTE_KICKS, "on"));
+        final HttpServletRequest unticked = postWithToken(Map.of("mucname", "conference", "csrf", "token", "action", "saveService",
+            MUCServiceFederationServlet.FIELD_REMOTE_KICKS_SHOWN, "true"));
+        final HttpServletRequest ticked = postWithToken(Map.of("mucname", "conference", "csrf", "token", "action", "saveService",
+            MUCServiceFederationServlet.FIELD_REMOTE_KICKS_SHOWN, "true", MUCServiceFederationServlet.FIELD_REMOTE_KICKS, "on"));
 
         // Act
-        servletOver(settings).doPost(withoutTheBox, mock(HttpServletResponse.class));
-        servletOver(settings).doPost(withTheBox, mock(HttpServletResponse.class));
+        servletOver(settings).doPost(unticked, mock(HttpServletResponse.class));
+        servletOver(settings).doPost(ticked, mock(HttpServletResponse.class));
 
         // Assert
         verify(settings, times(1).description("an unticked box switches kicks announced by other rooms off for the service")).setServiceRemoteKicks(false);
         verify(settings, times(1).description("a ticked box switches them on")).setServiceRemoteKicks(true);
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    public void serviceFormWithoutTheKickFieldLeavesTheKickSettingAlone() throws Exception {
+        // Arrange: a form posted without the kick field, as by a client written before the field existed.
+        final FMUCServiceSettings settings = mock(FMUCServiceSettings.class);
+        final HttpServletRequest request = postWithToken(Map.of("mucname", "conference", "csrf", "token", "action", "saveService"));
+
+        // Act
+        servletOver(settings).doPost(request, mock(HttpServletResponse.class));
+
+        // Assert
+        verify(settings, never().description("a form that does not include the kick field must not switch kicks off")).setServiceRemoteKicks(anyBoolean());
+        verify(settings, times(1).description("the rest of the form is still saved")).setServiceDefaults(anyMap());
     }
 
     @Test
@@ -207,6 +224,25 @@ public class MUCServiceFederationServletTest
         // Assert
         verify(settings, times(1).description("the peer's timings and kick setting are saved together"))
             .setPeerOverride("conference.south.example", Map.of(Timing.PROBE_TIMEOUT, Duration.ofSeconds(120)), false);
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    public void peerFormWithoutTheKickFieldKeepsThePeersKickSetting() throws Exception {
+        // Arrange: a form posted without the kick field, as by a client written before the field existed.
+        final FMUCServiceSettings settings = mock(FMUCServiceSettings.class);
+        when(settings.getPeerOverrides()).thenReturn(new java.util.TreeMap<>());
+        final HttpServletRequest request = postWithToken(Map.of("mucname", "conference", "csrf", "token", "action", "savePeer",
+            "peerDomain", "conference.south.example", "peer_PROBE_TIMEOUT", "120"));
+
+        // Act
+        servletOver(settings).doPost(request, mock(HttpServletResponse.class));
+
+        // Assert
+        verify(settings, times(1).description("the timings are saved in the way that keeps the peer's kick setting"))
+            .setPeerOverride("conference.south.example", Map.of(Timing.PROBE_TIMEOUT, Duration.ofSeconds(120)));
+        verify(settings, never().description("a form without the kick field must not clear the peer's kick setting"))
+            .setPeerOverride(anyString(), anyMap(), any());
     }
 
     @Test

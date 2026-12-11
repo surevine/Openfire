@@ -116,6 +116,7 @@
     <fmt:message key="muc.service.federation.remote_kicks.title" var="remoteKicksTitle"/>
     <admin:contentBox title="${remoteKicksTitle}">
         <p><fmt:message key="muc.service.federation.remote_kicks.info"/></p>
+        <input type="hidden" name="remoteKicksShown" value="true">
         <input type="checkbox" name="remoteKicks" id="remoteKicks" ${serviceRemoteKicks ? 'checked' : ''}>
         <label for="remoteKicks"><fmt:message key="muc.service.federation.remote_kicks.label"/></label>
     </admin:contentBox>

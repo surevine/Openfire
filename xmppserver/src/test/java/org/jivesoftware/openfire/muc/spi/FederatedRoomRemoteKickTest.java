@@ -466,6 +466,24 @@ public class FederatedRoomRemoteKickTest
 
     @Test
     @Tag("fmuc-R88")
+    public void testModeratorIsToldOnceForAnOccupantWithSeveralSessions() {
+        // Arrange: Cy is in WEST with two sessions, both known here under the nickname Cy.
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+        h.receive(h.peerPresence(WEST, "Cy", "cy@west.example/tablet", ""));
+        final List<MUCOccupant> sessions = h.room.getOccupants().stream().filter(occupant -> "Cy".equals(occupant.getNickname())).collect(Collectors.toList());
+        assertEquals(2, sessions.size(), "scenario: Cy must be known here with two sessions");
+
+        // Act: the moderator's kick is relayed for each session, and WEST does nothing with it.
+        sessions.forEach(session -> h.handler.kickRemoteOccupant(session, ada, "Out"));
+        h.elapse(linkTimeout().plusSeconds(2));
+
+        // Assert
+        assertEquals(List.of(new FMUCFakeRoom.ToldOfKickNotCarriedOut("Ada", "Cy", WEST, false)), h.room.toldOfKickNotCarriedOut,
+            "the moderator is told once that the kick of the occupant was not carried out, not once for each session");
+    }
+
+    @Test
+    @Tag("fmuc-R88")
     public void testKickOfARemoteOccupantIsRefusedWhileItsRoomIsNotFederated() {
         // Arrange: the link to WEST fails, so WEST's occupants are still listed but nothing can reach WEST.
         final MUCOccupant ada = h.localJoins("Ada");
@@ -511,7 +529,7 @@ public class FederatedRoomRemoteKickTest
         // Arrange
         adaWithModeratorMoOfWest();
         h.serviceSettings.setServiceRemoteKicks(false);
-        final String kick = kickNotice(WEST, "Ada", localUser("Ada").toString(), actorNick("Mo")).replaceFirst("<presence ", "<presence id='kick-1' ");
+        final String kick = kickNotice(WEST, "Ada", localUser("Ada").toString(), actorNick("Mo")).replaceFirst("<presence ", "<presence id='" + FMUCHandler.KICK_ID_PREFIX + "1' ");
 
         // Act
         h.receive(kick);
@@ -520,7 +538,7 @@ public class FederatedRoomRemoteKickTest
         final List<Presence> refusals = h.presencesTo(WEST).stream().filter(presence -> presence.getType() == Presence.Type.error).collect(Collectors.toList());
         assertEquals(1, refusals.size(), "the kicking room is sent one refusal: " + FMUCTestHarness.describe(h.sentTo(WEST)));
         assertAll(
-            () -> assertEquals("kick-1", refusals.get(0).getID(), "with the id of the kick, so that the kicking room can match it"),
+            () -> assertEquals(FMUCHandler.KICK_ID_PREFIX + "1", refusals.get(0).getID(), "with the id of the kick, so that the kicking room can match it"),
             () -> assertEquals(new JID(WEST + "/Ada"), refusals.get(0).getTo(), "to the address that the kick came from"),
             () -> assertEquals(new JID(ROOM + "/Ada"), refusals.get(0).getFrom(), "from the address that the kick was sent to"),
             () -> assertEquals(org.xmpp.packet.PacketError.Condition.not_allowed, refusals.get(0).getError() == null ? null : refusals.get(0).getError().getCondition(), "as not allowed"),
@@ -530,10 +548,30 @@ public class FederatedRoomRemoteKickTest
 
     @Test
     @Tag("fmuc-R87")
+    @Tag("fmuc-R88")
+    public void testKickThatOpenfireDidNotRelayIsNotRefused() {
+        // Arrange: a kick with an id of another form, as a node of the published XEP or another implementation sends.
+        adaWithModeratorMoOfWest();
+        h.serviceSettings.setServiceRemoteKicks(false);
+        final String kick = kickNotice(WEST, "Ada", localUser("Ada").toString(), actorNick("Mo")).replaceFirst("<presence ", "<presence id='kick-3' ");
+
+        // Act
+        h.receive(kick);
+
+        // Assert
+        assertAll(
+            () -> assertTrue(h.presencesTo(WEST).stream().noneMatch(presence -> presence.getType() == Presence.Type.error),
+                "only a kick that Openfire relayed is refused, so that a node that does not expect a refusal is never sent one: " + FMUCTestHarness.describe(h.sentTo(WEST))),
+            () -> assertEquals(List.of(new FMUCFakeRoom.ToldOfKick("Ada", WEST, "Mo")), h.room.toldOfRemoteKick, "the local occupant is still told"),
+            () -> assertNotNull(h.room.occupant("Ada"), "and stays"));
+    }
+
+    @Test
+    @Tag("fmuc-R87")
     public void testKickThatIsCarriedOutIsNotRefused() {
         // Arrange
         adaWithModeratorMoOfWest();
-        final String kick = kickNotice(WEST, "Ada", localUser("Ada").toString(), actorNick("Mo")).replaceFirst("<presence ", "<presence id='kick-2' ");
+        final String kick = kickNotice(WEST, "Ada", localUser("Ada").toString(), actorNick("Mo")).replaceFirst("<presence ", "<presence id='" + FMUCHandler.KICK_ID_PREFIX + "2' ");
 
         // Act
         h.receive(kick);

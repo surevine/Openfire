@@ -2164,7 +2164,10 @@ class FMUCHandler
             return;
         }
         final boolean last = occupantsThrough( node ).stream().allMatch( remaining -> remaining == occupant );
-        local.pendingKicks.removeIf( kick -> kick.node().equals( node ) && kick.user().equals( occupant.getUserAddress() ) );
+        if ( occupantsThrough( node ).stream().noneMatch( other -> other != occupant && sameNickname( other.getNickname(), occupant.getNickname() ) ) ) {
+            // The last session of the kicked occupant is gone: a kick relayed for it is confirmed.
+            local.pendingKicks.removeIf( kick -> kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) );
+        }
         removeRemote( occupant, isKick( presence ) ? Integer.valueOf( STATUS_KICKED ) : null );
         if ( federation.getRole() == FMUCFederation.Role.JOINED && last ) {
             endAfterLastJoiningOccupantLeft( federation );
@@ -2372,7 +2375,10 @@ class FMUCHandler
             }
             final String id = sendKickVia( federation, occupant, moderator.getNickname(), reason );
             final Instant deadline = clock.instant().plus( settingsFor( federation ).linkTimeout() );
-            local.pendingKicks.add( new FMUCRoomLocalState.PendingKick( id, node, occupant.getUserAddress(), occupant.getNickname(), moderator.getUserAddress(), deadline ) );
+            // One kick waits for each kicked occupant, whatever its number of sessions, so that its moderator is told once.
+            if ( local.pendingKicks.stream().noneMatch( kick -> kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) ) ) {
+                local.pendingKicks.add( new FMUCRoomLocalState.PendingKick( id, node, occupant.getUserAddress(), occupant.getNickname(), moderator.getUserAddress(), deadline ) );
+            }
             Log.debug( "(room: '{}'): Relayed the kick of '{}' by '{}' to '{}'. The occupant stays until '{}' reports it gone.", room.getJID(), occupant.getUserAddress(), moderator.getNickname(), node, node );
             afterChange();
             return true;
@@ -2389,7 +2395,7 @@ class FMUCHandler
     private void expireRelayedKicks( @Nonnull final Instant now )
     {
         for ( final FMUCRoomLocalState.PendingKick kick : List.copyOf( local.pendingKicks ) ) {
-            if ( occupantThrough( kick.node(), kick.user() ) == null ) {
+            if ( occupantsThrough( kick.node() ).stream().noneMatch( occupant -> sameNickname( kick.nickname(), occupant.getNickname() ) ) ) {
                 local.pendingKicks.remove( kick );
             } else if ( !now.isBefore( kick.deadline() ) ) {
                 local.pendingKicks.remove( kick );
@@ -2440,14 +2446,15 @@ class FMUCHandler
     /**
      * Refuses a kick that a node announced and that the room does not carry out (R87), so that a node that relayed it
      * for one of its moderators can tell that moderator at once (R88): an error presence 'not-allowed' with the kick's
-     * 'id', from the address that the kick was sent to. A kick without an 'id' cannot be matched, and is not answered.
+     * 'id', from the address that the kick was sent to. Only a kick whose 'id' has the prefix of a kick that Openfire
+     * relays is answered, so that a node that does not expect such a refusal is never sent one.
      *
      * @param federation the federation with the node that announced the kick.
      * @param kick the kick.
      */
     private void refuseKick( @Nonnull final FMUCFederation federation, @Nonnull final Presence kick )
     {
-        if ( kick.getID() == null || kick.getFrom() == null || kick.getTo() == null ) {
+        if ( kick.getID() == null || !kick.getID().startsWith( KICK_ID_PREFIX ) || kick.getFrom() == null || kick.getTo() == null ) {
             return;
         }
         final Presence refusal = new Presence( Presence.Type.error );

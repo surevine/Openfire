@@ -81,6 +81,11 @@ final class FMUCStanzas
     private static final QName STANZA_ID = QName.get("stanza-id", "urn:xmpp:sid:0");
 
     /**
+     * The element that carries an occupant's identifier in a room (XEP-0421).
+     */
+    static final QName OCCUPANT_ID = QName.get("occupant-id", "urn:xmpp:occupant-id:0");
+
+    /**
      * Characters that end a line in some log viewers although they are not control characters.
      */
     private static final char LINE_SEPARATOR = (char) 0x2028;
@@ -779,6 +784,9 @@ final class FMUCStanzas
      * Returns a copy of a stanza that carries an 'fmuc' element naming its author, the time at which the local room
      * accepted it and, on a message, its identity.
      *
+     * The copy carries no 'stanza-id' and no 'occupant-id': they are identifiers that the sending room gave for its own
+     * use, the receiving room gives its own, and a message's identity travels as 'origin_id' (R28).
+     *
      * @param stanza the stanza to copy.
      * @param author the real address of the user that the stanza is from or about.
      * @param stamp the timestamp to send.
@@ -789,6 +797,8 @@ final class FMUCStanzas
     @SuppressWarnings("unchecked")
     static <S extends Packet> S enrich(S stanza, JID author, Instant stamp, String originIdOrNull) {
         final S result = strip(stanza);
+        result.getElement().elements(STANZA_ID).forEach(result.getElement()::remove);
+        result.getElement().elements(OCCUPANT_ID).forEach(result.getElement()::remove);
         final Element fmuc = result.getElement().addElement(FMUC);
         fmuc.addAttribute("from", author.toString());
         if (stamp != null) {

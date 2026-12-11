@@ -16,6 +16,7 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.dom4j.Element;
+import org.dom4j.QName;
 import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.Role;
 import org.junit.jupiter.api.Tag;
@@ -253,6 +254,46 @@ public class FMUCStanzasTest
             () -> assertEquals("m-9", enriched.getID(), "enriching must keep the 'id' attribute"),
             () -> assertEquals(original.getFrom(), enriched.getFrom(), "enriching must keep the sender"),
             () -> assertEquals(original.getTo(), enriched.getTo(), "enriching must keep the addressee"));
+    }
+
+    @Test
+    @Tag("fmuc-R26")
+    @Tag("fmuc-R28")
+    @Tag("fmuc-R44")
+    public void relayedMessageCarriesNoStanzaIdOrOccupantId() {
+        // Arrange: a message as the room holds it, with the identifiers that the room gave it for its own users.
+        final Message original = message("<message from='orchard@rooms.north.example/Ben' to='harbour@talk.south.example' type='groupchat' id='m-71'><body>Is anyone from the south site here?</body>"
+            + "<stanza-id xmlns='urn:xmpp:sid:0' by='orchard@rooms.north.example' id='6f1c2a9e-4b7d-4c1a-9e52-0d3b8a7f1c46'/>"
+            + "<occupant-id xmlns='urn:xmpp:occupant-id:0' id='Q7s0nK2m'/></message>");
+
+        // Act
+        final Message enriched = FMUCStanzas.enrich(original, ADA, NOW, "6f1c2a9e-4b7d-4c1a-9e52-0d3b8a7f1c46");
+
+        // Assert
+        assertAll(
+            () -> assertNull(enriched.getElement().element(QName.get("stanza-id", "urn:xmpp:sid:0")), "a relayed message must not carry the stanza-id of the room that sends it: the receiving room adds its own"),
+            () -> assertNull(enriched.getElement().element(QName.get("occupant-id", "urn:xmpp:occupant-id:0")), "a relayed message must not carry the occupant-id that the sending room gave its author: the receiving room adds its own"),
+            () -> assertEquals("6f1c2a9e-4b7d-4c1a-9e52-0d3b8a7f1c46", fmucAttribute(enriched, "origin_id"), "the identity of the message travels as 'origin_id', whatever is stripped"),
+            () -> assertEquals("Is anyone from the south site here?", enriched.getBody(), "the body must be kept"),
+            () -> assertNotNull(original.getElement().element(QName.get("stanza-id", "urn:xmpp:sid:0")), "the original must keep its stanza-id"));
+    }
+
+    @Test
+    @Tag("fmuc-R26")
+    @Tag("fmuc-R44")
+    public void relayedPresenceCarriesNoOccupantId() {
+        // Arrange
+        final Presence original = presence("<presence from='orchard@rooms.north.example/Ben' to='harbour@talk.south.example'><status>In a meeting</status>"
+            + "<occupant-id xmlns='urn:xmpp:occupant-id:0' id='Q7s0nK2m'/></presence>");
+
+        // Act
+        final Presence enriched = FMUCStanzas.enrich(original, ADA, NOW, null);
+
+        // Assert
+        assertAll(
+            () -> assertNull(enriched.getElement().element(QName.get("occupant-id", "urn:xmpp:occupant-id:0")), "a relayed presence must not carry the occupant-id that the sending room gave its occupant: the receiving room adds its own"),
+            () -> assertEquals("In a meeting", enriched.getStatus(), "the status must be kept"),
+            () -> assertNotNull(original.getElement().element(QName.get("occupant-id", "urn:xmpp:occupant-id:0")), "the original must keep its occupant-id"));
     }
 
     @Test

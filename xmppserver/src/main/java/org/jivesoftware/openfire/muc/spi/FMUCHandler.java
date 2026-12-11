@@ -180,11 +180,6 @@ public class FMUCHandler
     static final QName MUC_USER = QName.get( "x", "http://jabber.org/protocol/muc#user" );
 
     /**
-     * The element that carries an occupant's identifier in a room (XEP-0421).
-     */
-    private static final QName OCCUPANT_ID = QName.get( "occupant-id", "urn:xmpp:occupant-id:0" );
-
-    /**
      * The status code of XEP-0045 with which a presence announces a new nickname.
      */
     private static final String STATUS_NICKNAME_CHANGE = "303";
@@ -2148,7 +2143,7 @@ public class FMUCHandler
         final List<String> result = new LinkedList<>();
         for ( final Element child : presence.getElement().elements() ) {
             final boolean addedByRoom = MUC_USER.equals( child.getQName() ) || MUC_JOIN.equals( child.getQName() )
-                || OCCUPANT_ID.equals( child.getQName() )
+                || FMUCStanzas.OCCUPANT_ID.equals( child.getQName() )
                 || FMUC.equals( child.getQName() );
             if ( !addedByRoom ) {
                 result.add( child.asXML() );
@@ -2240,9 +2235,9 @@ public class FMUCHandler
     @Nonnull
     static <S extends Packet> S withOccupantId( @Nonnull final S stanza, @Nullable final MUCOccupant author )
     {
-        stanza.getElement().elements( OCCUPANT_ID ).forEach( stanza.getElement()::remove );
+        stanza.getElement().elements( FMUCStanzas.OCCUPANT_ID ).forEach( stanza.getElement()::remove );
         if ( author != null && author.getOccupantId() != null ) {
-            stanza.getElement().addElement( OCCUPANT_ID ).addAttribute( "id", author.getOccupantId() );
+            stanza.getElement().addElement( FMUCStanzas.OCCUPANT_ID ).addAttribute( "id", author.getOccupantId() );
         }
         return stanza;
     }

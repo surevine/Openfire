@@ -1,6 +1,6 @@
 # Federated MUC (XEP-0289): design
 
-This document describes how Openfire implements Federated MUC (XEP-0289): the parts, what each owns, and how they work together. It is for a developer or reviewer who knows XMPP and Multi-User Chat but not this code. The rules the implementation follows (R1 to R86) are in the [protocol profile](2026-11-28-fmuc-federated-muc-rework.md); the decisions behind the structure, and the options set aside, are in the FMUC design ADR (proposed). This document explains how; the ADR records why. To read first, at a gentler pace, see the [FMUC map](2026-12-11-fmuc-map.md).
+This document describes how Openfire implements Federated MUC (XEP-0289): the parts, what each owns, and how they work together. It is for a developer or reviewer who knows XMPP and Multi-User Chat but not this code. The rules the implementation follows (R1 to R89) are in the [protocol profile](2026-11-28-fmuc-federated-muc-rework.md); the decisions behind the structure, and the options set aside, are in the FMUC design ADR (proposed). This document explains how; the ADR records why. To read first, at a gentler pace, see the [FMUC map](2026-12-11-fmuc-map.md).
 
 ## 1. Overview
 
@@ -146,7 +146,9 @@ flowchart TB
 
 `MultiUserChatServiceImpl` hands the coordinator every stanza with an `fmuc` element, every probe answer and error stanza (before ordinary processing), and every ping to a room's bare address; tells it when a room is loaded (`roomLoaded`) or leaves memory (`forget`); calls `clusteringChanged` from `joinedCluster` and `leftCluster`; and asks `isKnownThroughFmucNode` so that its idle checks leave remote occupants alone.
 
-The room's Federation page (`muc-room-federation.jsp`) sets federation on or off, the outbound peer and the permitted rooms (validated by `RoomFederationForm`), shows each federation as a `FederationStatus`, and can stop one. The service's federation settings page (`MUCServiceFederationServlet`) edits the timing defaults, the per-peer overrides and the presence-stripping list.
+The room's Federation page (`muc-room-federation.jsp`) sets federation on or off, the outbound peer, the permitted rooms (validated by `RoomFederationForm`) and the room's own setting for kicks from federated rooms, shows each federation as a `FederationStatus`, and can stop one. It shows the warnings of `FMUCConfigurationCheck` (no room to join and none permitted, primary-replica mode, federation off for a room with peers), each saying what to change, and notes that the room's maximum counts only the occupants who join on this server. The service's federation settings page (`MUCServiceFederationServlet`) edits the timing defaults, the per-peer overrides (timings and kicks), the service's kick default and the presence-stripping list.
+
+A kick crosses a federation in both directions. `FMUCHandler.kickAnnounced` handles an unavailable presence with status 307 for an occupant that the room does not know through the sending node: it carries out the kick for a local occupant (`FMUCRoom.kickLocalOccupant`) when the actor is an occupant known through that node as a moderator and the settings allow it, tells the user when they do not (`FMUCRoom.tellOfRemoteKick`), and passes a kick for an occupant of a third node to that node. `MUCRoom.kickOccupant` sends a local moderator's kick of a remote occupant through `FMUCServiceCoordinator.kickRemoteOccupant` to the occupant's node, and removes the occupant here.
 
 ## 3. Federation lifecycle
 
@@ -304,7 +306,9 @@ At shutdown, `FMUCServiceCoordinator.stop` has each room write its high-water ma
 
 **Presence stripping** (per service, `fmuc.relay.presence.strip`, empty by default): a comma-separated list of presence extensions removed from every presence the service's rooms relay. A namespace removes every child element in it; `{namespace}name` removes only elements of that name. A deployment on a narrow link can use it to drop entity capabilities, avatar hashes and similar payload. MUC's own elements and FMUC's are never removed (`FMUCStanzas.NEVER_STRIPPED`); messages are not affected.
 
-**Per room** (the room's Federation page): federation on or off, the outbound peer, and the permitted rooms, one bare room address per line. An empty list permits no room.
+**Kicks from federated rooms** (R87): whether a room carries out a kick that a federated room announces for one of its own users, once the kicker is established as a moderator there. On by default. `FMUCServiceSettings.carriesOutRemoteKicks` resolves it as the room's own setting, else the peer server's override (found as for the timings), else the service default; each level overrides the one below in both directions. They are service properties: `fmuc.remote-kicks` (stored only when off), `remote-kicks=true|false` among the entries of `fmuc.peer.<domain>`, and `fmuc.room-remote-kicks.<room name>`, removed when the room is destroyed.
+
+**Per room** (the room's Federation page): federation on or off, the outbound peer, the permitted rooms, one bare room address per line, and the room's kick setting. An empty list permits no room.
 
 ## 7. Persistence
 

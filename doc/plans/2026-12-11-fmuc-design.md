@@ -1,6 +1,6 @@
 # Federated MUC (XEP-0289): design
 
-This document describes how Openfire implements Federated MUC (XEP-0289): the parts, what each owns, and how they work together. It is for a developer or reviewer who knows XMPP and Multi-User Chat but not this code. The rules the implementation follows (R1 to R86) are in the [protocol profile](2026-11-28-fmuc-federated-muc-rework.md); the decisions behind the structure, and the options set aside, are in the FMUC design ADR (proposed). This document explains how; the ADR records why.
+This document describes how Openfire implements Federated MUC (XEP-0289): the parts, what each owns, and how they work together. It is for a developer or reviewer who knows XMPP and Multi-User Chat but not this code. The rules the implementation follows (R1 to R86) are in the [protocol profile](2026-11-28-fmuc-federated-muc-rework.md); the decisions behind the structure, and the options set aside, are in the FMUC design ADR (proposed). This document explains how; the ADR records why. To read first, at a gentler pace, see the [FMUC map](2026-12-11-fmuc-map.md).
 
 ## 1. Overview
 
@@ -17,6 +17,50 @@ Scope:
 - Openfire to Openfire, using XEP-0289 version 0.2.1 in its published namespace with the profile's additions. A peer that implements only the published XEP can ignore every addition and is still served, but cannot be repaired after a failure.
 - Not yet supported in a cluster: while clustering is started, every room behaves as with FMUC switched off, and a federation that exists when clustering starts is ended (R81).
 - Primary-primary mode only. A room whose stored outbound mode is primary-replica (`FMUCMode.MasterSlave`) does not federate, and the admin console says why.
+
+The parts, by the plain names used in the [FMUC map](2026-12-11-fmuc-map.md) (each box), and the classes in each:
+
+```mermaid
+flowchart LR
+    subgraph Room
+        MUCRoom
+        MUCOccupant
+        MUCRoomFMUCAdapter
+    end
+    subgraph Coordinator
+        FMUCServiceCoordinator
+        FederationServerSessionListener
+    end
+    subgraph Handler
+        FMUCHandler
+        FMUCSynchroniser
+        FMUCPeerPolicy
+        FMUCMessageIdentity
+        FMUCPrivateMessages
+        FMUCStanzas
+    end
+    subgraph Record["Federation record"]
+        FMUCFederation
+        FMUCLinkSupervisor
+        FMUCStateStore
+        FMUCHighWaterMarkStore
+    end
+    subgraph Ticker
+        FMUCTicker
+    end
+    subgraph Sender
+        FMUCTransmitter
+        FMUCPeerTransmit
+    end
+    Room -->|"local events"| Coordinator
+    Coordinator -->|"one event"| Handler
+    Ticker -->|"deadline due"| Handler
+    Handler -->|"reads, updates"| Record
+    Handler -->|"remote people, messages"| Room
+    Handler -->|"stanzas to send"| Sender
+```
+
+Settings (`FMUCSettings`, `FMUCServiceSettings`) are read by the handler, the ticker and the sender, and are left out of the picture. Section 2 describes each class.
 
 ## 2. Components and responsibilities
 

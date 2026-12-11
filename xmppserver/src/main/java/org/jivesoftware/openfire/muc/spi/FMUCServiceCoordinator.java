@@ -101,6 +101,11 @@ public final class FMUCServiceCoordinator
     private final FMUCStateStore store = new InMemoryFMUCStateStore();
 
     /**
+     * Where the high-water mark of each room of the service is kept across a restart (R64).
+     */
+    private final FMUCHighWaterMarkStore highWaterMarks;
+
+    /**
      * What is kept for each room that has state on this server only (the times of stray end notices,
      * two warnings), by room address. An entry is added and removed with the room's state.
      */
@@ -129,6 +134,7 @@ public final class FMUCServiceCoordinator
         this.rooms = rooms;
         this.ticker = new FMUCTicker(service, this);
         this.transmitter = new FMUCTransmitter(service.getServiceName(), stanza -> XMPPServer.getInstance().getPacketRouter().route(stanza), Clock.systemUTC(), FMUCSettings::fromProperties);
+        this.highWaterMarks = new FMUCHighWaterMarkStore.InServiceProperties(service.getServiceName());
     }
 
     /**
@@ -167,9 +173,10 @@ public final class FMUCServiceCoordinator
     /**
      * Stops the parts of this service: the source of server-to-server closes, the ticker, and the sender, once the
      * live stanzas that the rooms queued are sent (repair stanzas that still wait for the peer are dropped). The parts
-     * of other services are not affected.
+     * of other services are not affected. First, each room writes its high-water mark (R64).
      */
     void stop() {
+        storeHighWaterMarks();
         synchronized (this) {
             if (linkCloseSource != null) {
                 linkCloseSource.stop();
@@ -178,6 +185,28 @@ public final class FMUCServiceCoordinator
         }
         ticker.stop();
         transmitter.shutdown();
+    }
+
+    /**
+     * Has each room of the service that has federation state and is in memory write its high-water mark, when it
+     * differs from the one last written, so that the room asks after a restart only for the history it missed (R64).
+     * A room that fails to write it asks for all history after the restart.
+     */
+    private void storeHighWaterMarks() {
+        for (final JID address : store.rooms()) {
+            final Lock lock = service.getChatRoomLock(address.getNode());
+            lock.lock();
+            try {
+                final MUCRoom room = rooms.get(address.getNode());
+                if (room != null) {
+                    handlerFor(room).storeHighWaterMark();
+                }
+            } catch (final RuntimeException e) {
+                Log.warn("(room: '{}'): Unable to store the high-water mark at shutdown.", address, e);
+            } finally {
+                lock.unlock();
+            }
+        }
     }
 
     /**
@@ -199,6 +228,16 @@ public final class FMUCServiceCoordinator
     @Nullable
     String getStrippedPresenceExtensions() {
         return MUCPersistenceManager.getProperty(service.getServiceName(), FMUCStanzas.STRIPPED_PRESENCE_EXTENSIONS_PROPERTY);
+    }
+
+    /**
+     * Returns where the high-water mark of each room of the service is kept across a restart (R64).
+     *
+     * @return the store of marks.
+     */
+    @Nonnull
+    FMUCHighWaterMarkStore getHighWaterMarks() {
+        return highWaterMarks;
     }
 
     /**

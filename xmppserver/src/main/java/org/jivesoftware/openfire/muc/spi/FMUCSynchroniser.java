@@ -204,10 +204,13 @@ class FMUCSynchroniser
             if ( outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
                 handler.endOutbound( outbound, FMUCCause.outboundPeerChanged( peer ), false );
             }
+            handler.forgetHighWaterMark();
             outbound = null;
         }
         if ( outbound == null ) {
             outbound = new FMUCFederation( peer, FMUCFederation.Role.JOINING );
+            // R64: after a restart, the room asks for the history since the mark it kept, when it kept its history.
+            handler.restoreHighWaterMark( outbound );
             state.setOutbound( outbound );
         }
         return outbound;
@@ -241,6 +244,7 @@ class FMUCSynchroniser
             if ( desired == null ) {
                 handler.endOutbound( outbound, FMUCCause.OUTBOUND_PEER_CLEARED, false );
                 state.setOutbound( null );
+                handler.forgetHighWaterMark();
             } else {
                 attemptOutbound();
             }
@@ -322,7 +326,8 @@ class FMUCSynchroniser
         final JID peer = outbound.getPeer();
         final Presence own = withRoleAndAffiliation( occupant.getPresence(), occupant );
         // R62: a room that has received timestamps from the peer asks for the history since the latest of them, less a
-        // minute; one that has none (a first join, a peer without timestamps, or after a restart) asks for all of it.
+        // minute; one that has none (a first join, a peer without timestamps, or a restart of a room whose history is not reloaded,
+        // R64) asks for all of it.
         final Instant latest = outbound.getLatestStamp();
         final Instant since = latest == null ? null : latest.minus( FMUCHandler.SINCE_MARGIN );
         // R7: every request asks for no more history than the room keeps, in the way XEP-0045 limits a user's history.

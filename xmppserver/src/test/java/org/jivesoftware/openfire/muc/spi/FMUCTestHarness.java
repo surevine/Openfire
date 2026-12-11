@@ -212,8 +212,22 @@ final class FMUCTestHarness
      * @param queueBound how many stanzas may wait for a peer server at most.
      */
     FMUCTestHarness(int windowSize, int queueBound) {
+        this(windowSize, queueBound, FMUCHighWaterMarkStore.NONE);
+    }
+
+    /**
+     * Creates a harness whose handler keeps the room's high-water mark in the given store, so that a second harness
+     * over the same store stands for the room after a restart of the server.
+     *
+     * @param marks where the high-water mark of the room is kept across a restart.
+     */
+    FMUCTestHarness(FMUCHighWaterMarkStore marks) {
+        this(Integer.MAX_VALUE, FMUCPeerTransmit.QUEUE_BOUND, marks);
+    }
+
+    private FMUCTestHarness(int windowSize, int queueBound, FMUCHighWaterMarkStore marks) {
         transmitter = new FMUCTransmitter(outbox, clock, settings::get, Runnable::run, windowSize, queueBound);
-        handler = new FMUCHandler(room, outbox, clock, settings::get, transmitter);
+        handler = new FMUCHandler(room, outbox, clock, settings::get, transmitter, marks);
     }
 
     // --- The server around the handler ------------------------------------------------------------------------------

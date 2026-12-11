@@ -297,6 +297,92 @@ public class FMUCStanzasTest
     }
 
     @Test
+    @Tag("fmuc-R85")
+    public void listedPresenceExtensionIsNotRelayed() {
+        // Arrange: a presence with entity capabilities, an avatar hash and an extension that is not listed.
+        final Presence original = presence("<presence from='orchard@rooms.north.example/Ben' to='harbour@talk.south.example'><status>In a meeting</status>"
+            + "<c xmlns='http://jabber.org/protocol/caps' hash='sha-1' node='https://client.example' ver='QgayPKawpkPSDYmwT/WM94uAlu0='/>"
+            + "<x xmlns='vcard-temp:x:update'><photo>b1a7ff3d0c</photo></x>"
+            + "<x xmlns='urn:example:unlisted'/></presence>");
+
+        // Act
+        final Presence relayed = FMUCStanzas.withoutListedExtensions(original, "http://jabber.org/protocol/caps, {vcard-temp:x:update}x");
+
+        // Assert
+        assertAll(
+            () -> assertNull(relayed.getElement().element(QName.get("c", "http://jabber.org/protocol/caps")), "an extension listed by its namespace must not be relayed"),
+            () -> assertNull(relayed.getElement().element(QName.get("x", "vcard-temp:x:update")), "an extension listed by its namespace and element name must not be relayed"),
+            () -> assertNotNull(relayed.getElement().element(QName.get("x", "urn:example:unlisted")), "an extension that is not listed must be relayed"),
+            () -> assertEquals("In a meeting", relayed.getStatus(), "the status must be kept"),
+            () -> assertNotNull(original.getElement().element(QName.get("c", "http://jabber.org/protocol/caps")), "the original must keep its extensions"));
+    }
+
+    @Test
+    @Tag("fmuc-R85")
+    public void listedElementNameOnlyStripsThatElementOfTheNamespace() {
+        // Arrange
+        final Presence original = presence("<presence from='orchard@rooms.north.example/Ben' to='harbour@talk.south.example'>"
+            + "<x xmlns='urn:example:pair'/><y xmlns='urn:example:pair'/></presence>");
+
+        // Act
+        final Presence relayed = FMUCStanzas.withoutListedExtensions(original, "{urn:example:pair}x");
+
+        // Assert
+        assertAll(
+            () -> assertNull(relayed.getElement().element(QName.get("x", "urn:example:pair")), "the listed element must not be relayed"),
+            () -> assertNotNull(relayed.getElement().element(QName.get("y", "urn:example:pair")), "another element of the same namespace must be relayed"));
+    }
+
+    @Test
+    @Tag("fmuc-R85")
+    public void emptySettingRelaysPresenceUnchanged() {
+        // Arrange
+        final Presence original = presence("<presence from='orchard@rooms.north.example/Ben' to='harbour@talk.south.example'><status>In a meeting</status>"
+            + "<c xmlns='http://jabber.org/protocol/caps' hash='sha-1' node='https://client.example' ver='QgayPKawpkPSDYmwT/WM94uAlu0='/></presence>");
+
+        // Act
+        final Presence unset = FMUCStanzas.withoutListedExtensions(original, null);
+        final Presence empty = FMUCStanzas.withoutListedExtensions(original, "");
+        final Presence blank = FMUCStanzas.withoutListedExtensions(original, " , ,");
+
+        // Assert
+        assertAll(
+            () -> assertEquals(original.toXML(), unset.toXML(), "a setting that is not set must leave the presence as it is"),
+            () -> assertEquals(original.toXML(), empty.toXML(), "an empty setting must leave the presence as it is"),
+            () -> assertEquals(original.toXML(), blank.toXML(), "a setting with no entries must leave the presence as it is"));
+    }
+
+    @Test
+    @Tag("fmuc-R85")
+    public void federationAndRoomElementsAreNeverStripped() {
+        // Arrange: a presence that carries what the federation depends on, listed by mistake.
+        final Presence original = presence("<presence from='orchard@rooms.north.example/Ben' to='harbour@talk.south.example'>"
+            + "<x xmlns='" + MUC_USER_NS + "'><item affiliation='member' role='participant'/></x>"
+            + "<x xmlns='" + MUC_NS + "'/>"
+            + "<fmuc xmlns='" + FMUC_NS + "' from='ada@example.org/laptop'/></presence>");
+
+        // Act
+        final Presence relayed = FMUCStanzas.withoutListedExtensions(original, MUC_USER_NS + "," + MUC_NS + "," + FMUC_NS);
+
+        // Assert
+        assertEquals(original.toXML(), relayed.toXML(), "the elements of the room and of the federation must be relayed whatever the setting lists");
+    }
+
+    @Test
+    @Tag("fmuc-R85")
+    public void messagesAreNotAffectedByThePresenceSetting() {
+        // Arrange
+        final Message original = message("<message from='orchard@rooms.north.example/Ben' to='harbour@talk.south.example' type='groupchat'><body>Hello</body>"
+            + "<active xmlns='http://jabber.org/protocol/chatstates'/></message>");
+
+        // Act
+        final Message relayed = FMUCStanzas.withoutListedExtensions(original, "http://jabber.org/protocol/chatstates");
+
+        // Assert
+        assertEquals(original.toXML(), relayed.toXML(), "the setting lists presence extensions only: a message must be relayed as it is");
+    }
+
+    @Test
     @Tag("fmuc-R26")
     public void testEnrichingLeavesTheOriginalStanzaUnchanged() {
         final Message original = message("<message from='harbour@talk.south.example/Ada' type='groupchat' id='m-9'><body>Hello</body></message>");

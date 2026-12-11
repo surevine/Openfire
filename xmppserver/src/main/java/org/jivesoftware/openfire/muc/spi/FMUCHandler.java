@@ -265,6 +265,12 @@ public class FMUCHandler
     private final Supplier<FMUCSettings> settings;
 
     /**
+     * The source of the setting that lists the presence extensions removed from what is sent to a peer (R85); it
+     * supplies null or nothing when no extension is listed.
+     */
+    private final Supplier<String> strippedPresenceExtensions;
+
+    /**
      * Takes the stanzas that the room sends to other nodes, and has them written when their turn comes: the sender of
      * the room's service, which schedules what all its rooms send to each peer server.
      */
@@ -338,6 +344,7 @@ public class FMUCHandler
                 throw new RejectedExecutionException( "The service of room '" + chatroom.getName() + "' has no FMUC sender." );
             }, FMUCPeerTransmit.WINDOW_SIZE, FMUCPeerTransmit.QUEUE_BOUND );
             this.ticker = () -> null;
+            this.strippedPresenceExtensions = () -> null;
         } else {
             final JID address = chatroom.getJID();
             this.state = coordinator.stateFor( chatroom );
@@ -345,6 +352,7 @@ public class FMUCHandler
             this.forget = () -> coordinator.forget( address );
             this.transmitter = coordinator.getTransmitter();
             this.ticker = coordinator::getTicker;
+            this.strippedPresenceExtensions = coordinator::getStrippedPresenceExtensions;
         }
         this.synchroniser = new FMUCSynchroniser( this, room, clock, settings, state, local );
         this.peerPolicy = new FMUCPeerPolicy( room );
@@ -386,6 +394,7 @@ public class FMUCHandler
         this.settings = settings;
         this.transmitter = transmitter;
         this.ticker = () -> null;
+        this.strippedPresenceExtensions = () -> null;
         this.state = new FMUCState();
         this.local = new FMUCRoomLocalState();
         this.forget = () -> {};
@@ -2506,7 +2515,7 @@ public class FMUCHandler
      */
     void send( @Nonnull final Packet stanza, @Nonnull final FMUCPeerTransmit.Traffic traffic )
     {
-        if ( transmitter.submit( stanza, traffic ) ) {
+        if ( transmitter.submit( FMUCStanzas.withoutListedExtensions( stanza, strippedPresenceExtensions.get() ), traffic ) ) {
             return;
         }
         Log.debug( "(room: '{}'): A stanza to '{}' was dropped: too many stanzas wait to be sent to that server.", room.getJID(), stanza.getTo() );

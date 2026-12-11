@@ -23,7 +23,6 @@
                  java.util.stream.Collectors,
                  org.jivesoftware.openfire.muc.MUCRoom,
                  org.jivesoftware.openfire.muc.MultiUserChatService,
-                 org.jivesoftware.openfire.muc.spi.FMUCHandler,
                  org.jivesoftware.openfire.muc.spi.FMUCMode,
                  org.jivesoftware.openfire.muc.spi.FMUCServiceCoordinator,
                  org.jivesoftware.openfire.muc.spi.RoomFederationForm,
@@ -163,7 +162,7 @@
     }
 
     final Set<JID> permittedRooms = room.getFmucInboundNodes();
-    pageContext.setAttribute( "killSwitchEnabled", !FMUCHandler.FMUC_ENABLED.getValue() );
+    pageContext.setAttribute( "killSwitchEnabled", !FMUCServiceCoordinator.FMUC_ENABLED.getValue() );
     pageContext.setAttribute( "primaryReplica", room.getFmucOutboundNode() != null && room.getFmucOutboundMode() == FMUCMode.MasterSlave );
     pageContext.setAttribute( "errors", errors );
     pageContext.setAttribute( "room", room );

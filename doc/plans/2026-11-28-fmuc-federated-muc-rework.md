@@ -8,16 +8,6 @@ human_reviewer: matthewvivian
 implementation_tracking: in_review
 tags: [muc, fmuc, xep-0289, federation, resynchronisation]
 jira_ticket: OF-2922
-session_status:
-  session_1_restructure: completed (2026-11-27)
-  session_2_presence_subject_events: completed (2026-11-28)
-  session_3_federation_lifecycle: completed (2026-11-28)
-  session_4_failure_detection_and_interruption: completed (2026-11-28)
-  session_5_messages_history_resynchronisation: completed (2026-11-28)
-  session_6_validation_standing_private_messages: completed (2026-11-28)
-  session_7_nickname_collisions: completed (2026-11-28)
-  session_8_admin_console_and_logging: completed (2026-11-28)
-  session_9_hold_and_repeat: completed (2026-11-28)
 ---
 
 # Federated MUC (XEP-0289): what Openfire's implementation must do
@@ -431,16 +421,175 @@ Probe (R54) and a nickname collision returned (R24):
 
 ### Plugins and other callers (ADR-010)
 
-- `FMUCHandler` keeps its public methods with their signatures: `join`, `propagate`, `process`, `applyConfigurationChanges`, `startOutbound`, `stop`, `stopInbound`, `stopOutbound`, `abortOutboundJoinProgress`, the static helpers and `FMUC_ENABLED`. `join` and `propagate` now always return a completed future, since nothing waits for an echo.
-- The nested classes `FMUCHandler.OutboundJoin`, `OutboundJoinProgress`, `InboundJoin` and `OutboundJoinConfiguration`, and the getters that return them, stay as deprecated read-only views for one minor release. Their mutating methods are removed, which is an API change to list in the changelog.
-- `MUCOccupant.augmentOutboundStanzaWithFMUCData` stays, deprecated, and is no longer called.
-- Behaviour changes that a caller can see, with no delegate because the meaning changes: `MUCOccupant.send` does nothing for a remote occupant (R23); `MUCRoom.setFmucInboundNodes(null)` now permits no room (R3); `MUCRoom.kickOccupant` `addParticipant` and `addVisitor` throw `NotAllowedException` for a remote occupant, and `addModerator` throws `ForbiddenException` (R40); `MUCEventDispatcher.messageReceived` now also fires for remote messages (R68).
-- Changes in shared group chat code that only take effect for a room with remote occupants: a room's maximum number of occupants no longer counts them (R79); the service's idle kick and idle ping skip them (R77); a federated message is delivered and stored with a `<stanza-id/>` of the local room (R28).
-- `MUCOccupant` gains the node an occupant is known through. `MUCRoom` gains methods that `FMUCHandler` needs to admit, update and remove a remote occupant, deliver a federated message and apply a federated subject.
+FMUC is experimental, off by default and not known to be used by any plugin. Federation state no longer lives in an object that a room holds: one coordinator for each group chat service owns it, and builds the handler for a room for each call. The handler a caller used to reach through the room therefore no longer exists in a form that a delegate could stand for, so the members below are removed or narrowed without deprecated delegates, and each is an API change under ADR-010, to be listed in the pull request and the changelog.
+
+Removed or narrowed, against `main`:
+
+- `MUCRoom.getFmucHandler()`: removed. A room holds no handler; the room, the service and the admin console call `FMUCServiceCoordinator` instead.
+- `FMUCHandler`: narrowed from public to package-private, with all its members: the constructor `FMUCHandler(MUCRoom)`, `join(MUCOccupant)`, the protected `join(MUCOccupant, boolean, boolean)`, `propagate`, `process`, `applyConfigurationChanges`, `startOutbound`, `stop`, `stopInbound()`, `stopInbound(JID)`, `stopOutbound`, `abortOutboundJoinProgress`, the field `FMUC` and the static helpers `createCopyWithoutFMUC`, `getFMUCFromJID`, `isSubject`, `isFMUCReject` and `isFMUCJoinRequest`. The handler is built by the coordinator over state the coordinator keeps, so a handler made by a caller would act on nothing; the static helpers read and strip the `fmuc` element, which is internal to the wire format.
+- `FMUCHandler.FMUC_ENABLED`: moved to `FMUCServiceCoordinator.FMUC_ENABLED`, without a delegate because its class is no longer public. The property key `xmpp.muc.room.fmuc.enabled`, its default (off) and its behaviour are kept, so a stored value still applies.
+- `FMUCHandler.getOutboundJoin()`, `getOutboundJoinProgress()` and `getInboundJoins()`, and the nested classes they returned, `FMUCHandler.OutboundJoin`, `OutboundJoinProgress` (with `getResponses`, `getCallback`, `addToQueue` and `purgeQueue`), `InboundJoin` and `OutboundJoinConfiguration`: removed. They described state that is no longer held in that form (the outbound and inbound joins, and the queue of a join in progress waiting for an echo); what the admin console shows of each federation is `FederationStatus`, through `FMUCServiceCoordinator.getFederationStatus`.
+
+New public API, each needed by a caller outside its package:
+
+- `FMUCServiceCoordinator` (public class) with `of`, `join`, `propagate`, `roomDestroyed`, `applyConfigurationChanges`, `getFederationStatus`, `getUnavailableReason`, `stopFederation` and the field `FMUC_ENABLED`: the room (package `muc`) calls `join`, `propagate` and `roomDestroyed`; the admin page `muc-room-federation.jsp` calls `of`, `applyConfigurationChanges`, `getFederationStatus`, `getUnavailableReason` and `stopFederation`, and reads `FMUC_ENABLED`.
+- `FederationStatus` (public class, read-only, with its getters): what `getFederationStatus` returns, and the page reads by its getters.
+- `RoomFederationForm` (public class) with `parse`, `isValid`, `getErrors`, `getOutboundPeer` and `getPermittedRooms`: the page validates its form with it.
+- `FMUCRoom` (public interface) and `MUCRoomFMUCAdapter` (public class in `muc`, with its constructor): the handler reaches a room only through `FMUCRoom`, and the operations it performs on a room are package-private in `MUCRoom`, so the one class that calls them, the adapter, is in the room's package and implements an interface of the handler's package. Both packages being separate is what makes them public.
+- `MUCRoom.isKnownOnlyThroughFmuc(JID)`: called by `IQAdminHandler` (package `muc.spi`).
+- `MUCOccupant.getFmucNode()` and `isFmucAddressWithheld()`: read by the FMUC classes and `IQAdminHandler` (package `muc.spi`).
+
+New members narrowed because no caller outside their package needs them: `MUCRoomHistory.mergeMessages(List)` and `HistoryStrategy.mergeMessages(List)` (called only by `MUCRoom` and `MUCRoomHistory`), and the error keys of `RoomFederationForm` (`OUTBOUND_INVALID`, `OUTBOUND_NOT_BARE_ROOM`, `OUTBOUND_SELF`, `OUTBOUND_PERMITTED`, `PERMITTED_INVALID`, `PERMITTED_NOT_BARE_ROOM`, `PERMITTED_SELF`), which the page uses only as keys of the map `getErrors` returns.
+
+Kept: `MUCOccupant.augmentOutboundStanzaWithFMUCData` stays, deprecated for removal, and is no longer called. `FMUCException`, `FMUCMode` (with `MasterSlave`, see R5) and the room's settings (`isFmucEnabled`, `getFmucOutboundNode`, `getFmucOutboundMode`, `getFmucInboundNodes` and their setters) and `MUCOccupant.isRemoteFmuc`, `getReportedFmucAddress` and `setReportedFmucAddress` keep their signatures.
+
+Behaviour changes that a caller can see, with no delegate because the meaning changes: `MUCOccupant.send` does nothing for a remote occupant (R23); `MUCRoom.setFmucInboundNodes(null)` now permits no room (R3); `MUCRoom.kickOccupant` `addParticipant` and `addVisitor` throw `NotAllowedException` for a remote occupant, and `addModerator` throws `ForbiddenException` (R40); `MUCEventDispatcher.messageReceived` now also fires for remote messages (R68).
+
+Changes in shared group chat code that only take effect for a room with remote occupants: a room's maximum number of occupants no longer counts them (R79); the service's idle kick and idle ping skip them (R77); a federated message is delivered and stored with a `<stanza-id/>` of the local room (R28).
+
+`FMUCPublicSurfaceTest` compares the code with the two lists below: the first is every public or protected member of the public classes in `muc` and `muc.spi` whose name contains `FMUC` or `Federation`, and the members of `MUCRoom`, `MUCOccupant`, `MUCRoomHistory` and `HistoryStrategy` whose name contains `fmuc` or `federat`; the second is what was removed or narrowed, which must not be reachable. A change to either is an API change to list here.
+
+<!-- fmuc-public-surface:start -->
+```
+FMUCException
+FMUCException#new()
+FMUCException#new(String)
+FMUCException#new(String,Throwable)
+FMUCException#new(Throwable)
+FMUCException#printStackTrace()
+FMUCException#printStackTrace(PrintStream)
+FMUCException#printStackTrace(PrintWriter)
+FMUCMode
+FMUCMode#MasterMaster
+FMUCMode#MasterSlave
+FMUCRoom
+FMUCRoom#admitRemoteOccupant(JID,JID,String,Role,Affiliation,Presence)
+FMUCRoom#applyFederatedSubject(Message,Instant)
+FMUCRoom#canOccupantsChangeSubject()
+FMUCRoom#deliverFederatedMessage(Message,MUCOccupant)
+FMUCRoom#deliverFederatedPrivateMessage(Message,MUCOccupant,MUCOccupant)
+FMUCRoom#getHistory(HistoryRequest)
+FMUCRoom#getHistoryLimit()
+FMUCRoom#getJID()
+FMUCRoom#getMemberForReservedNickname(String)
+FMUCRoom#getOccupants()
+FMUCRoom#getOutboundMode()
+FMUCRoom#getOutboundPeer()
+FMUCRoom#getPermittedNodes()
+FMUCRoom#getPrivateMessagePolicy()
+FMUCRoom#getSubjectStanza()
+FMUCRoom#getSubjectTime()
+FMUCRoom#isClusteringStarted()
+FMUCRoom#isFederationEnabled()
+FMUCRoom#isModerated()
+FMUCRoom#isNicknameReserved(String)
+FMUCRoom#isSemiAnonymous()
+FMUCRoom#mergeHistory(List)
+FMUCRoom#mergeHistory(List,List)
+FMUCRoom#removeLocalOccupantForConflict(MUCOccupant)
+FMUCRoom#removeRemoteOccupant(MUCOccupant,Integer)
+FMUCRoom#renameRemoteOccupant(MUCOccupant,String,Presence)
+FMUCRoom#restampSubject(Instant)
+FMUCRoom#updateRemoteOccupant(MUCOccupant,Role,Affiliation,Presence)
+FMUCServiceCoordinator
+FMUCServiceCoordinator#FMUC_ENABLED
+FMUCServiceCoordinator#applyConfigurationChanges(MUCRoom)
+FMUCServiceCoordinator#getFederationStatus(MUCRoom)
+FMUCServiceCoordinator#getUnavailableReason(MUCRoom)
+FMUCServiceCoordinator#join(MUCRoom,MUCOccupant)
+FMUCServiceCoordinator#of(MultiUserChatService)
+FMUCServiceCoordinator#propagate(MUCRoom,Packet,MUCOccupant)
+FMUCServiceCoordinator#roomDestroyed(MUCRoom)
+FMUCServiceCoordinator#stopFederation(MUCRoom,JID)
+FederationStatus
+FederationStatus#getLastCause()
+FederationStatus#getLastCauseKey()
+FederationStatus#getLastCauseParameters()
+FederationStatus#getOccupants()
+FederationStatus#getPeer()
+FederationStatus#getSecondsSinceLastReceived()
+FederationStatus#getSecondsUntilNextAttempt()
+FederationStatus#getState()
+FederationStatus#isOutbound()
+MUCOccupant#augmentOutboundStanzaWithFMUCData(Packet)
+MUCOccupant#getFmucNode()
+MUCOccupant#getReportedFmucAddress()
+MUCOccupant#isFmucAddressWithheld()
+MUCOccupant#isRemoteFmuc()
+MUCOccupant#setReportedFmucAddress(JID)
+MUCRoom#getFmucInboundNodes()
+MUCRoom#getFmucOutboundMode()
+MUCRoom#getFmucOutboundNode()
+MUCRoom#isFmucEnabled()
+MUCRoom#isKnownOnlyThroughFmuc(JID)
+MUCRoom#setFmucEnabled(boolean)
+MUCRoom#setFmucInboundNodes(Set)
+MUCRoom#setFmucOutboundMode(FMUCMode)
+MUCRoom#setFmucOutboundNode(JID)
+MUCRoomFMUCAdapter
+MUCRoomFMUCAdapter#admitRemoteOccupant(JID,JID,String,Role,Affiliation,Presence)
+MUCRoomFMUCAdapter#applyFederatedSubject(Message,Instant)
+MUCRoomFMUCAdapter#canOccupantsChangeSubject()
+MUCRoomFMUCAdapter#deliverFederatedMessage(Message,MUCOccupant)
+MUCRoomFMUCAdapter#deliverFederatedPrivateMessage(Message,MUCOccupant,MUCOccupant)
+MUCRoomFMUCAdapter#getHistory(HistoryRequest)
+MUCRoomFMUCAdapter#getHistoryLimit()
+MUCRoomFMUCAdapter#getJID()
+MUCRoomFMUCAdapter#getMemberForReservedNickname(String)
+MUCRoomFMUCAdapter#getOccupants()
+MUCRoomFMUCAdapter#getOutboundMode()
+MUCRoomFMUCAdapter#getOutboundPeer()
+MUCRoomFMUCAdapter#getPermittedNodes()
+MUCRoomFMUCAdapter#getPrivateMessagePolicy()
+MUCRoomFMUCAdapter#getSubjectStanza()
+MUCRoomFMUCAdapter#getSubjectTime()
+MUCRoomFMUCAdapter#isClusteringStarted()
+MUCRoomFMUCAdapter#isFederationEnabled()
+MUCRoomFMUCAdapter#isModerated()
+MUCRoomFMUCAdapter#isNicknameReserved(String)
+MUCRoomFMUCAdapter#isSemiAnonymous()
+MUCRoomFMUCAdapter#mergeHistory(List)
+MUCRoomFMUCAdapter#mergeHistory(List,List)
+MUCRoomFMUCAdapter#new(MUCRoom)
+MUCRoomFMUCAdapter#removeLocalOccupantForConflict(MUCOccupant)
+MUCRoomFMUCAdapter#removeRemoteOccupant(MUCOccupant,Integer)
+MUCRoomFMUCAdapter#renameRemoteOccupant(MUCOccupant,String,Presence)
+MUCRoomFMUCAdapter#restampSubject(Instant)
+MUCRoomFMUCAdapter#updateRemoteOccupant(MUCOccupant,Role,Affiliation,Presence)
+RoomFederationForm
+RoomFederationForm#getErrors()
+RoomFederationForm#getOutboundPeer()
+RoomFederationForm#getPermittedRooms()
+RoomFederationForm#isValid()
+RoomFederationForm#parse(JID,String,String,Set)
+```
+<!-- fmuc-public-surface:end -->
+
+<!-- fmuc-removed-or-narrowed:start -->
+```
+MUCRoom#getFmucHandler()
+FMUCHandler
+FMUCHandler.OutboundJoin
+FMUCHandler.OutboundJoinProgress
+FMUCHandler.InboundJoin
+FMUCHandler.OutboundJoinConfiguration
+MUCRoomHistory#mergeMessages(List)
+HistoryStrategy#mergeMessages(List)
+RoomFederationForm#OUTBOUND_INVALID
+RoomFederationForm#OUTBOUND_NOT_BARE_ROOM
+RoomFederationForm#OUTBOUND_SELF
+RoomFederationForm#OUTBOUND_PERMITTED
+RoomFederationForm#PERMITTED_INVALID
+RoomFederationForm#PERMITTED_NOT_BARE_ROOM
+RoomFederationForm#PERMITTED_SELF
+```
+<!-- fmuc-removed-or-narrowed:end -->
 
 ### Stored data and upgrade (ADR-011)
 
 No schema change and no data migration. Messages stored before this change carry no identity and are recognised by the second key of R28. One stored value changes meaning: a federated room whose permitted list is unset accepted every room and now accepts none. After an upgrade, a room that other rooms join stops accepting them until an administrator lists them; the refusal names the reason, and the Federation page shows it. This is an incompatible change under ADR-011 and needs a maintainer's explicit agreement (open question 1). A stored primary-replica mode stops the room federating (R5); no installation can have one unless it was written to the database by hand.
+
+Downgrade: an unset or empty permitted list is stored as no value (R3), because an older Openfire splits a stored empty text into one empty address, which it cannot parse, and so would fail to load the room. An older Openfire reads no value as "allow all", so after a downgrade to it a federated room whose permitted list is unset or empty accepts a join from any room on any server. An administrator who downgrades should first set each federated room's permitted list, or switch federation off for the room or the server.
 
 ### An older Openfire on the other side
 
@@ -516,7 +665,7 @@ Every rule is proved by at least one test. Kinds: **unit** (in `xmppserver`, no 
 8. Admin console, settings descriptions, logging (R69 to R72).
 9. Hold and repeat (R73 to R75) was built behind a switch and then removed.
 
-The steps are the sessions of the same number in the `session_status` map at the top of this document. The work stands at the end of any step from 2 onwards. Step 9 was removed.
+The work stands at the end of any step from 2 onwards. Step 9 was removed.
 
 ## Critical files
 

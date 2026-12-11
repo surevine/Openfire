@@ -202,7 +202,7 @@ public final class MUCRoomHistory implements Externalizable {
      *
      * @param messages The messages to merge.
      */
-    public void mergeMessages(@Nonnull final List<Message> messages) {
+    void mergeMessages(@Nonnull final List<Message> messages) {
         final List<Message> toMerge = new ArrayList<>();
         for (final Message message : messages) {
             if (message.getBody() == null || message.getBody().trim().isEmpty() || message.getChildElement("delay", "urn:xmpp:delay") == null) {

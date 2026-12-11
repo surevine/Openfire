@@ -241,7 +241,7 @@ public class HistoryStrategy implements Externalizable {
      *
      * @param messages The messages to merge, each with a delayed-delivery element.
      */
-    public void mergeMessages(@Nonnull final List<Message> messages)
+    void mergeMessages(@Nonnull final List<Message> messages)
     {
         final List<Message> toMerge = messages.stream()
             .filter(message -> !isSubjectChangeRequest(message) && message.getChildElement("delay", "urn:xmpp:delay") != null)

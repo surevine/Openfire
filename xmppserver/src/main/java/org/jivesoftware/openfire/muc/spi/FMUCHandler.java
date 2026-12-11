@@ -57,7 +57,8 @@ import java.util.stream.Collectors;
 
 /**
  * Federates a chat room with rooms on other servers, as XEP-0289 (Federated MUC for Constrained Environments)
- * describes and the FMUC profile of Openfire (doc/plans/2026-11-28-fmuc-federated-muc-rework.md) specifies.
+ * describes it, with the additions and decisions of Openfire's FMUC protocol profile: the numbered rules (R1, R2 and
+ * so on) that the comments of the FMUC classes cite.
  *
  * A handler is built for a room for each call, over the room and the state that the coordinator of the room's service
  * ({@link FMUCServiceCoordinator}) keeps for it by room address. The room, the MUC service and the admin console reach

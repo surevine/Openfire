@@ -96,6 +96,21 @@ public class MUCServiceFederationServletTest
 
     @Test
     @Tag("fmuc-R86")
+    @Tag("fmuc-R90")
+    public void resumptionHoldAcceptsZero() {
+        // Act
+        final MUCServiceFederationServlet.TimingForm zero = timings(Map.of("service_RESUMPTION_HOLD", "0"));
+        final MUCServiceFederationServlet.TimingForm negative = timings(Map.of("service_RESUMPTION_HOLD", "-1"));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(Map.of(), zero.getErrors(), "a hold of zero, which switches the hold off, must be accepted"),
+            () -> assertEquals(Map.of(Timing.RESUMPTION_HOLD, Duration.ZERO), zero.toDurations(), "a hold of zero must be saved as zero"),
+            () -> assertEquals(MUCServiceFederationServlet.ERROR_DURATION, negative.getErrors().get("RESUMPTION_HOLD"), "a negative hold is refused"));
+    }
+
+    @Test
+    @Tag("fmuc-R86")
     public void longestRetryIntervalShorterThanTheFirstIsRefused() {
         // Act
         final MUCServiceFederationServlet.TimingForm form = timings(Map.of("service_RETRY_INITIAL", "60", "service_RETRY_MAX", "30"));

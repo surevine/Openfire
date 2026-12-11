@@ -754,9 +754,10 @@ final class FMUCFederation implements Serializable
      * note of the state of the outgoing server-to-server session that carries what the room sends to the peer (R90).
      *
      * While that session is detached and can still be resumed, what the room sent is held by it, so the join timeout,
-     * the probe timeout and the link timeout do not pass; once it is resumed, they run again (see
-     * {@link FMUCLinkSupervisor#outgoingSession(FMUCLinkCloseSource.SessionState, Instant)}). A session that is found
-     * detached is a close: a Federated federation for which no probe awaits its answer probes at once (R58).
+     * the probe timeout and the link timeout do not pass, for at most the resumption hold of the settings (zero by
+     * default, which holds nothing); once it is resumed, or the hold has passed, they run again (see
+     * {@link FMUCLinkSupervisor#outgoingSession(FMUCLinkCloseSource.SessionState, Instant, Duration)}). A session that
+     * is found detached is a close: a Federated federation for which no probe awaits its answer probes at once (R58).
      *
      * @param now the current time.
      * @param s the settings.
@@ -768,7 +769,7 @@ final class FMUCFederation implements Serializable
      */
     List<Action> tick(Instant now, FMUCSettings s, Instant linkProgress, FMUCLinkCloseSource.SessionState outgoingSession) {
         supervisor.linkProgress(linkProgress);
-        final boolean foundDetached = supervisor.outgoingSession(outgoingSession, now);
+        final boolean foundDetached = supervisor.outgoingSession(outgoingSession, now, s.resumptionHold());
         final List<Action> actions = new ArrayList<>();
         if (phase == Phase.FEDERATED) {
             if (supervisor.hasPendingProbe()) {

@@ -150,6 +150,20 @@ class FMUCHandler
         .build();
 
     /**
+     * How long, at most, the join timeout, the probe timeout and the link timeout of a federation are held while the
+     * outgoing server-to-server session to the peer's server is detached and Stream Management can still resume it
+     * (R90). Zero, the default, holds nothing, so that a peer that stopped or crashed is found out as quickly as
+     * without Stream Management.
+     */
+    static final SystemProperty<Duration> RESUMPTION_HOLD = SystemProperty.Builder.ofType(Duration.class)
+        .setKey("xmpp.muc.room.fmuc.link.resumption-hold")
+        .setDynamic(true)
+        .setDefaultValue(Duration.ZERO)
+        .setMinValue(Duration.ZERO)
+        .setChronoUnit(ChronoUnit.SECONDS)
+        .build();
+
+    /**
      * Qualified name of the element that denotes FMUC functionality, as specified by XEP-0289.
      */
     static final QName FMUC = FMUCStanzas.FMUC;

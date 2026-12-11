@@ -49,8 +49,8 @@ import java.util.function.Supplier;
 /**
  * Tells the FMUC handlers of the rooms of one service that a server-to-server session closed, so that a Federated
  * federation with a room on a domain that the session served probes the link at once (R58), and reports the state of
- * the outgoing session from the service to a peer server, so that the rooms hold their deadlines while Stream
- * Management can still resume it (R90).
+ * the outgoing session from the service to a peer server, so that the rooms can hold their deadlines while Stream
+ * Management can still resume it, for at most the resumption hold (R90).
  *
  * Openfire announces every server session that it authenticates (ServerSessionEventDispatcher): each outgoing session
  * when a domain pair is authenticated on it, and each incoming session when the peer's server authenticated a domain

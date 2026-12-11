@@ -466,7 +466,9 @@ public class FederationServerSessionListenerTest
     @Test
     @Tag("fmuc-R90")
     public void testSessionDestroyedAfterAFailedResumptionIsTreatedAsAClose() {
-        // Arrange: the session is announced as Openfire announces it, and the room reads its state from the listener.
+        // Arrange: the session is announced as Openfire announces it, and the room reads its state from the listener. A
+        // resumption hold longer than the test is set, so that the probe is held while the session can be resumed.
+        h.settings.set(h.settings.get().withResumptionHold(Duration.ofMinutes(10)));
         h.federateWithNorth();
         settle(NORTH);
         listener.start();

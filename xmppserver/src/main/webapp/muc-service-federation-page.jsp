@@ -95,9 +95,9 @@
                         <span style="color: #666"><fmt:message key="muc.service.federation.timing.${timing.name}.info"/></span>
                     </td>
                     <td style="vertical-align: top">
-                        <input type="number" min="${minSeconds}" max="${maxSeconds}" style="width: 8em;${not empty serviceForm.errors[timing.name] ? ' background-color: #ffdddd;' : ''}"
+                        <input type="number" min="${timing.minSeconds}" max="${maxSeconds}" style="width: 8em;${not empty serviceForm.errors[timing.name] ? ' background-color: #ffdddd;' : ''}"
                                name="${field}" id="${field}" value="${fn:escapeXml(serviceForm.values[timing.name])}">
-                        <c:if test="${not empty serviceForm.errors[timing.name]}"><br><span class="jive-error-text"><fmt:message key="${serviceForm.errors[timing.name]}"><fmt:param value="${minSeconds}"/><fmt:param value="${maxSeconds}"/></fmt:message></span></c:if>
+                        <c:if test="${not empty serviceForm.errors[timing.name]}"><br><span class="jive-error-text"><fmt:message key="${serviceForm.errors[timing.name]}"><fmt:param value="${timing.minSeconds}"/><fmt:param value="${maxSeconds}"/></fmt:message></span></c:if>
                     </td>
                     <td style="vertical-align: top"><fmt:message key="muc.service.federation.seconds"><fmt:param value="${timing.serverWideSeconds}"/></fmt:message></td>
                 </tr>
@@ -202,10 +202,10 @@
                 <tr>
                     <td style="white-space: nowrap"><label for="${field}"><fmt:message key="muc.service.federation.timing.${timing.name}"/></label></td>
                     <td>
-                        <input type="number" min="${minSeconds}" max="${maxSeconds}" style="width: 8em;${not empty peerForm.timings.errors[timing.name] ? ' background-color: #ffdddd;' : ''}"
+                        <input type="number" min="${timing.minSeconds}" max="${maxSeconds}" style="width: 8em;${not empty peerForm.timings.errors[timing.name] ? ' background-color: #ffdddd;' : ''}"
                                name="${field}" id="${field}" value="${fn:escapeXml(peerForm.timings.values[timing.name])}"
                                placeholder="${timing.serviceSeconds}">
-                        <c:if test="${not empty peerForm.timings.errors[timing.name]}"><span class="jive-error-text"><fmt:message key="${peerForm.timings.errors[timing.name]}"><fmt:param value="${minSeconds}"/><fmt:param value="${maxSeconds}"/></fmt:message></span></c:if>
+                        <c:if test="${not empty peerForm.timings.errors[timing.name]}"><span class="jive-error-text"><fmt:message key="${peerForm.timings.errors[timing.name]}"><fmt:param value="${timing.minSeconds}"/><fmt:param value="${maxSeconds}"/></fmt:message></span></c:if>
                     </td>
                 </tr>
             </c:forEach>

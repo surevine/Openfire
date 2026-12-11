@@ -290,6 +290,11 @@ public class MUCServiceFederationServlet extends HttpServlet
         public String getKey() { return timing.getKey(); }
 
         /**
+         * @return the shortest duration that the setting can be given, in seconds.
+         */
+        public long getMinSeconds() { return timing.getMinSeconds(); }
+
+        /**
          * @return the server-wide value, in seconds.
          */
         public long getServerWideSeconds() { return timing.getServerWideValue().toSeconds(); }
@@ -351,8 +356,8 @@ public class MUCServiceFederationServlet extends HttpServlet
 
     /**
      * The fields of the timing settings, for a service's defaults or a peer's overrides: the values to show, and when
-     * submitted, their validation. A blank field sets nothing; a value is a whole number of seconds from
-     * {@link FMUCServiceSettings#MIN_SECONDS} to {@link FMUCServiceSettings#MAX_SECONDS}.
+     * submitted, their validation. A blank field sets nothing; a value is a whole number of seconds from the setting's
+     * minimum ({@link Timing#getMinSeconds()}) to {@link FMUCServiceSettings#MAX_SECONDS}.
      */
     public static final class TimingForm
     {
@@ -392,12 +397,12 @@ public class MUCServiceFederationServlet extends HttpServlet
                 final String value = parameters.apply(prefix + timing.name());
                 final String trimmed = value == null ? "" : value.trim();
                 form.values.put(timing.name(), trimmed);
-                if (!trimmed.isEmpty() && seconds(trimmed) == null) {
+                if (!trimmed.isEmpty() && seconds(timing, trimmed) == null) {
                     form.errors.put(timing.name(), ERROR_DURATION);
                 }
             }
-            final Long initial = seconds(form.values.get(Timing.RETRY_INITIAL.name()));
-            final Long max = seconds(form.values.get(Timing.RETRY_MAX.name()));
+            final Long initial = seconds(Timing.RETRY_INITIAL, form.values.get(Timing.RETRY_INITIAL.name()));
+            final Long max = seconds(Timing.RETRY_MAX, form.values.get(Timing.RETRY_MAX.name()));
             if (initial != null && max != null && max < initial) {
                 form.errors.put(Timing.RETRY_MAX.name(), ERROR_RETRY);
             }
@@ -405,13 +410,13 @@ public class MUCServiceFederationServlet extends HttpServlet
         }
 
         @Nullable
-        private static Long seconds(@Nonnull final String value)
+        private static Long seconds(@Nonnull final Timing timing, @Nonnull final String value)
         {
             if (!value.matches("[0-9]{1,9}")) {
                 return null;
             }
             final long seconds = Long.parseLong(value);
-            return seconds < FMUCServiceSettings.MIN_SECONDS || seconds > FMUCServiceSettings.MAX_SECONDS ? null : seconds;
+            return seconds < timing.getMinSeconds() || seconds > FMUCServiceSettings.MAX_SECONDS ? null : seconds;
         }
 
         /**
@@ -422,7 +427,7 @@ public class MUCServiceFederationServlet extends HttpServlet
         {
             final EnumMap<Timing, Duration> durations = new EnumMap<>(Timing.class);
             for (final Timing timing : Timing.values()) {
-                final Long seconds = seconds(values.get(timing.name()));
+                final Long seconds = seconds(timing, values.get(timing.name()));
                 if (seconds != null) {
                     durations.put(timing, Duration.ofSeconds(seconds));
                 }

@@ -468,12 +468,11 @@ public class MUCPersistenceManager {
                     pstmt.setInt(23, room.getFmucOutboundMode().equals(MasterMaster) ? 0 : 1);
                 }
 
-                // Store a newline-separated collection, which is an 'allow only on list' configuration. Note that the list can be empty (effectively: disallow all), or null: this is an 'allow all' configuration.
-                if (room.getFmucInboundNodes() == null) {
-                    pstmt.setNull(24, Types.VARCHAR); // Null: allow all.
+                final String inboundNodes = formatFmucInboundNodes(room.getFmucInboundNodes());
+                if (inboundNodes == null) {
+                    pstmt.setNull(24, Types.VARCHAR);
                 } else {
-                    final String content = room.getFmucInboundNodes().stream().map(JID::toString).collect(Collectors.joining("\n")); // result potentially is an empty String, but will not be null.
-                    pstmt.setString(24, content);
+                    pstmt.setString(24, inboundNodes);
                 }
                 pstmt.setLong(25, room.getID());
                 pstmt.executeUpdate();
@@ -531,12 +530,11 @@ public class MUCPersistenceManager {
                     pstmt.setInt(29, room.getFmucOutboundMode().equals(MasterMaster) ? 0 : 1);
                 }
 
-                // Store a newline-separated collection, which is an 'allow only on list' configuration. Note that the list can be empty (effectively: disallow all), or null: this is an 'allow all' configuration.
-                if (room.getFmucInboundNodes() == null) {
-                    pstmt.setNull(30, Types.VARCHAR); // Null: allow all.
+                final String inboundNodes = formatFmucInboundNodes(room.getFmucInboundNodes());
+                if (inboundNodes == null) {
+                    pstmt.setNull(30, Types.VARCHAR);
                 } else {
-                    final String content = room.getFmucInboundNodes().stream().map(JID::toString).collect(Collectors.joining("\n")); // result potentially is an empty String, but will not be null.
-                    pstmt.setString(30, content);
+                    pstmt.setString(30, inboundNodes);
                 }
                 pstmt.executeUpdate();
             }
@@ -1695,6 +1693,27 @@ public class MUCPersistenceManager {
         finally {
             DbConnectionManager.closeConnection(resultSet, statement, connection);
         }
+    }
+
+    /**
+     * Writes the list of the rooms that may join a federated room (XEP-0289) in the form in which it is stored: one bare
+     * room address on each line.
+     *
+     * An unset list and an empty list both permit no room (R3), and neither is stored with a value: a version of
+     * Openfire that reads an empty stored value as an error can then still load the room. (That version reads the
+     * missing value as permitting every room.)
+     *
+     * @param nodes the rooms that may join, or null when the list is unset.
+     * @return the stored form, or null when there is nothing to store.
+     */
+    @VisibleForTesting
+    @Nullable
+    static String formatFmucInboundNodes(@Nullable final Set<JID> nodes)
+    {
+        if (nodes == null || nodes.isEmpty()) {
+            return null;
+        }
+        return nodes.stream().map(JID::toString).collect(Collectors.joining("\n"));
     }
 
     /**

@@ -1221,8 +1221,10 @@ public class FMUCHandler
                 endAll( switchedOffCause() );
                 updateTicker();
                 forgetWhenSwitchedOff();
+                local.noPermittedRoomsWarned = false;
                 return;
             }
+            warnWhenNoRoomMayJoin();
 
             final JID desired = synchroniser.desiredOutboundPeer();
             final FMUCFederation outbound = state.getOutbound();
@@ -2676,6 +2678,22 @@ public class FMUCHandler
         }
         local.clusteringWarned = false;
         return true;
+    }
+
+    /**
+     * Logs a warning, once each time the room starts with federation on, when its list of permitted rooms is unset or
+     * empty: such a room permits no room to join it (R3), which differs from earlier versions, where an unset list
+     * permitted every room. The room can still join the room that it is configured to join.
+     */
+    private void warnWhenNoRoomMayJoin()
+    {
+        final Set<JID> permitted = room.getPermittedNodes();
+        if ( permitted != null && !permitted.isEmpty() ) {
+            local.noPermittedRoomsWarned = false;
+        } else if ( !local.noPermittedRoomsWarned ) {
+            local.noPermittedRoomsWarned = true;
+            Log.warn( "(room: '{}'): Federation is switched on for this room, but its list of permitted rooms is unset or empty, so it permits no room to join it. Add the rooms that may join, in the room's federation settings.", room.getJID() );
+        }
     }
 
     /**

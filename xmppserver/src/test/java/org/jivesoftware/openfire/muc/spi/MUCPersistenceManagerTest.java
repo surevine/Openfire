@@ -30,6 +30,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -273,5 +274,40 @@ public class MUCPersistenceManagerTest
     public void testParseFmucInboundNodesReadsNullAsNull()
     {
         assertNull(MUCPersistenceManager.parseFmucInboundNodes(null), "a missing stored list must stay unset");
+    }
+
+    // =====================================
+    // Tests for the stored form of the permitted rooms
+    // =====================================
+
+    /**
+     * Verifies that an empty list of permitted rooms is stored as no value rather than as an empty string, so that a
+     * version of Openfire that reads an empty string as an error can still load the room.
+     */
+    @Test
+    public void emptyPermittedListIsStoredAsNull()
+    {
+        assertNull(MUCPersistenceManager.formatFmucInboundNodes(new LinkedHashSet<>()), "an empty list must be stored as no value");
+        assertNull(MUCPersistenceManager.formatFmucInboundNodes(null), "an unset list must be stored as no value");
+        assertEquals("b@conference.example.org\na@conference.example.org",
+            MUCPersistenceManager.formatFmucInboundNodes(new LinkedHashSet<>(List.of(new JID("b@conference.example.org"), new JID("a@conference.example.org")))),
+            "a list with rooms is stored one on each line, in order");
+    }
+
+    /**
+     * Verifies that a room loaded with no stored value and a room loaded with an empty stored value both permit no
+     * room (R3).
+     */
+    @Test
+    public void nullAndEmptyBothPermitNoRoomWhenLoaded()
+    {
+        final FMUCFakeRoom room = new FMUCFakeRoom(new JID("local@conference.example.org"), java.time.Clock.systemUTC());
+        final JID peer = new JID("room@conference.example.org");
+        for (final String stored : new String[] { null, "" }) {
+            room.permittedNodes = MUCPersistenceManager.parseFmucInboundNodes(stored);
+            assertFalse(new FMUCPeerPolicy(room).isPermitted(peer), "a room loaded with the stored value " + (stored == null ? "null" : "'" + stored + "'") + " must permit no room");
+        }
+        room.permittedNodes = MUCPersistenceManager.parseFmucInboundNodes(MUCPersistenceManager.formatFmucInboundNodes(new LinkedHashSet<>()));
+        assertFalse(new FMUCPeerPolicy(room).isPermitted(peer), "an empty list that was stored and loaded again must permit no room");
     }
 }

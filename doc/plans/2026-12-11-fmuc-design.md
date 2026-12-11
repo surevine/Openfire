@@ -1,0 +1,287 @@
+# Federated MUC (XEP-0289): design
+
+This document describes how Openfire implements Federated MUC (XEP-0289): the parts, what each owns, and how they work together. It is for a developer or reviewer who knows XMPP and Multi-User Chat but not this code. The rules the implementation follows (R1 to R86) are in the [protocol profile](2026-11-28-fmuc-federated-muc-rework.md); the decisions behind the structure, and the options set aside, are in the FMUC design ADR (proposed). This document explains how; the ADR records why.
+
+## 1. Overview
+
+FMUC links a chat room on one server to a room on another, so that the occupants of both see one conversation. Each room that takes part is a node. The room that asks to federate is the joining side; the room it asks is the joined side. A room joins at most one other room (its outbound peer, set by an administrator) and may be joined by any number of rooms on its permitted list, so federations form a tree, and a room in the middle of a chain is the joined side of one federation and the joining side of another.
+
+The joining side asks to join when its first local user arrives. The request is that user's presence, sent to the peer room with an `fmuc` payload. The joined side answers with its occupants, its history and its subject, and from then on each room relays what its own occupants do (joins, presence changes, messages, subject changes, leaves) to the other. A user who joins either room is admitted at once, whatever the state of the federation.
+
+The design is built for a slow or unreliable link, which is what the XEP is written for. A failed federation is detected by a probe (an XMPP Ping) and repaired by joining again and asking for the history since the last timestamp received; both sides apply what they receive by difference, so occupants see only real changes.
+
+FMUC is experimental and off by default (`xmpp.muc.room.fmuc.enabled`). With it off for the server or for a room, the room sends no FMUC stanza, starts no timer, keeps no federation state, and behaves as any other room.
+
+Scope:
+
+- Openfire to Openfire, using XEP-0289 version 0.2.1 in its published namespace with the profile's additions. A peer that implements only the published XEP can ignore every addition and is still served, but cannot be repaired after a failure.
+- Not supported in a cluster: while clustering is started, every room behaves as with FMUC switched off, and a federation that exists when clustering starts is ended (R81).
+- Primary-primary mode only. A room whose stored outbound mode is primary-replica (`FMUCMode.MasterSlave`) does not federate, and the admin console says why.
+
+## 2. Components and responsibilities
+
+FMUC's classes are in `org.jivesoftware.openfire.muc.spi`, except `MUCRoomFMUCAdapter` (in `org.jivesoftware.openfire.muc`, beside `MUCRoom`) and the admin pages.
+
+```mermaid
+flowchart TB
+    subgraph Openfire["Group chat service"]
+        Svc["MultiUserChatServiceImpl"]
+        Room["MUCRoom"]
+    end
+    Admin["Admin pages"]
+    Coord["FMUCServiceCoordinator (one per service)"]
+    Store[("FMUCStateStore: FMUCState by room address")]
+    Ticker["FMUCTicker"]
+    Listener["FederationServerSessionListener"]
+    Settings["FMUCServiceSettings"]
+    Marks[("FMUCHighWaterMarkStore")]
+    subgraph PerCall["Built for each call, for one room"]
+        Handler["FMUCHandler"]
+        Parts["FMUCSynchroniser, FMUCPeerPolicy, FMUCMessageIdentity, FMUCPrivateMessages"]
+        Adapter["MUCRoomFMUCAdapter"]
+    end
+    Fed["FMUCFederation and FMUCLinkSupervisor (in FMUCState)"]
+    TX["FMUCTransmitter (send thread per service)"]
+    PT["FMUCPeerTransmit (one per peer server)"]
+    Router["Packet router, server-to-server connections"]
+
+    Svc -->|"FMUC stanzas, probe answers, errors, pings"| Coord
+    Room -->|"join, propagate, roomDestroyed"| Coord
+    Admin -->|"status, stop, apply settings"| Coord
+    Admin --> Settings
+    Coord --> Store
+    Coord --> Ticker
+    Coord --> Listener
+    Coord -->|"handlerFor"| Handler
+    Ticker -->|"tick"| Handler
+    Listener -->|"serverSessionClosed"| Handler
+    Handler --> Parts
+    Handler --> Adapter
+    Adapter --> Room
+    Handler --> Fed
+    Handler --> Marks
+    Handler -->|"submit"| TX
+    TX --> PT
+    PT -->|"drain, on the send thread"| Router
+```
+
+### One per group chat service
+
+**FMUCServiceCoordinator.** Each `MultiUserChatServiceImpl` creates one with itself, starts it when the service is initialised and stops it when the service shuts down. It owns everything that serves all rooms of the service (the state store, ticker, sender, session listener, settings and high-water mark store) and is the only way in. The service routes FMUC traffic to it (`processFmucStanza`, `routeAnswerOrError`, `answerPingFromRoom`); the room calls it (`join`, `propagate`, `roomDestroyed`); the admin console calls it (`getFederationStatus`, `getUnavailableReason`, `stopFederation`, `applyConfigurationChanges`). For each call it takes the room's lock, looks the room up, builds a handler (`handlerFor`), calls it, and makes the change visible (`syncChatRoom`) before releasing the lock. It also tells every room when FMUC is switched on or off (`fmucSwitched`) and when clustering starts or stops (`clusteringChanged`).
+
+**FMUCStateStore** (`InMemoryFMUCStateStore`). One `FMUCState` per room, keyed by the room's bare address. State is kept apart from the room object because Openfire hands out copies of a room, and every copy must find the same state. A room has state only while FMUC is on for the server and the room; the coordinator removes it (`forget`) when the room is destroyed, removed from memory, or switched off.
+
+**FMUCState.** Everything FMUC remembers for one room: the federation with its outbound peer, the federations with rooms that joined it, the answer to a join request being assembled (`FMUCState.PendingAnswer`), and the identities of the last 1000 messages it accepted. It holds serialisable values only. Remote occupants are not here: they are ordinary `MUCOccupant` entries in the room, each recording the node it is known through (`getFmucNode`, `isRemoteFmuc`). Beside it, **FMUCRoomLocalState** holds what matters to this server only (when a stray end notice was last sent, two warnings, the high-water mark last written).
+
+**FMUCTicker.** One repeating `TaskEngine` task per service, once a second, scheduled only while some room has a deadline. Rooms register and deregister as their deadlines come and go; for each, the task takes the room's lock and calls `FMUCHandler.tick`.
+
+**FMUCTransmitter** and **FMUCPeerTransmit.** The transmitter sends every FMUC stanza of the service. It keeps one `FMUCPeerTransmit` scheduler per peer server while something waits for that server, and writes what they release on a thread of its own (`fmuc-send-` and the service name). Each scheduler keeps a room's order towards a peer room, puts live traffic ahead of other rooms' repairs, paces repairs in windows confirmed by a ping, and bounds its queue (section 4.3). The transmitter also records when repair traffic last moved on the link to each peer server (`linkProgress`), which the deadlines use.
+
+**FederationServerSessionListener.** Registers a close listener on every server-to-server session that Openfire announces, so that when one closes, each Federated room with a peer on that domain probes at once instead of waiting for the probe interval.
+
+**FMUCServiceSettings** and **FMUCHighWaterMarkStore** hold the service's settings (section 6) and each room's high-water mark (section 7).
+
+### Built for each call, for one room
+
+**FMUCHandler.** Built over the room and its state, and discarded after the call. It classifies each stanza another node sends, applies the profile's rules and drives the room's federations. Entry points: `process`, `processProbeAnswer`, `processPeerError`, `probeReceived`, `serverSessionClosed`, `tick`, `join`, `propagate`, `applyConfigurationChanges`, `stop`, `stopOutbound` and `stopInbound`. Each holds the monitor of the room's `FMUCState`, because handlers share only that state. After each event, `afterChange` updates the room's registration with the ticker and writes the high-water mark when the outbound federation changed phase. The handler delegates to four parts built with it:
+
+- **FMUCSynchroniser**: everything a join moves. On the joining side the request (`sendJoinRequest`), the answer assembled from what arrives (`processDuringJoin`), its application by difference (`applyAnswer`) and the catch-up; on the joined side the answer (`acceptJoin`) and the reset for a node that joins again (`reset`).
+- **FMUCPeerPolicy**: which rooms may join (`refusalReason`) and what a peer may claim, such as history attributed to a local user (`historyRefusal`) or a time too far ahead (`isTooFarAhead`). It changes nothing and sends nothing.
+- **FMUCMessageIdentity**: gives a local message the identity that travels as `origin_id` (`identifyLocalMessage`), recognises a message already held, selects history for an answer (`historyFor`), and merges and passes on history from a node (`acceptHistory`).
+- **FMUCPrivateMessages**: private messages that cross a federation.
+
+**FMUCFederation**, with its **FMUCLinkSupervisor**, is one relationship between the room and one other room: the room's role (`Role.JOINING` or `Role.JOINED`), the phase (section 3), retries, and the latest timestamp received from the peer. It performs no I/O and reads no clock: each method is given the time and returns `Action` values (`SendProbe`, `RetryJoin`, `JoinTimedOut`, `Interrupted`, `Lost`, `Send`), which the handler carries out. The supervisor keeps the deadlines. The join timeout and the probe timeout count from the last progress: a stanza from the peer room, or repair traffic moving on the link to the peer's server. The link deadline, which bounds how long the peer's occupants stay listed after a failure, counts from the failure.
+
+**MUCRoomFMUCAdapter** (implementing `FMUCRoom`) performs FMUC's operations on a `MUCRoom`: admitting, updating, renaming and removing remote occupants, delivering federated messages, applying a federated subject, and reading and merging history. Those operations are not public methods of the room, so the adapter sits in the room's package. Tests implement `FMUCRoom` with a fake room.
+
+**FMUCStanzas** is the wire format: a builder for each stanza one node sends another (`joinRequest`, `reject`, `endNotice`, `leave`, `probe`) and a parser (`parse`) that classifies a received stanza or marks it malformed. It holds no state. **FMUCCause** gives each change of state a reason that the log and admin console share, and **FMUCDropLog** limits WARN lines for dropped stanzas to one a minute per sending domain.
+
+### In the room, the service and the admin console
+
+`MUCRoom` holds its FMUC configuration (`isFmucEnabled`, `getFmucOutboundNode`, `getFmucOutboundMode`, `getFmucInboundNodes`) and its occupants, remote ones included, and no federation state. It calls the coordinator from `joinRoom`, `broadcastPresence` and `broadcast` (through `propagateThroughFmuc`), `sendPrivatePacket` and `destroyRoom`. Its broadcast skips remote occupants, who are reached through their own node.
+
+`MultiUserChatServiceImpl` hands the coordinator every stanza with an `fmuc` element, every probe answer and error stanza (before ordinary processing), and every ping to a room's bare address; tells it when a room is loaded (`roomLoaded`) or leaves memory (`forget`); calls `clusteringChanged` from `joinedCluster` and `leftCluster`; and asks `isKnownThroughFmucNode` so that its idle checks leave remote occupants alone.
+
+The room's Federation page (`muc-room-federation.jsp`) sets federation on or off, the outbound peer and the permitted rooms (validated by `RoomFederationForm`), shows each federation as a `FederationStatus`, and can stop one. The service's federation settings page (`MUCServiceFederationServlet`) edits the timing defaults, the per-peer overrides and the presence-stripping list.
+
+## 3. Federation lifecycle
+
+The phases are those of `FMUCFederation.Phase`. The joining side uses Not federated, Joining, Federated and Waiting; the joined side keeps one federation for each room that joins it, in Not federated, Federated or Interrupted.
+
+```mermaid
+stateDiagram-v2
+    state "Joining side" as JoiningSide {
+        state "Not federated" as J_NF
+        state "Joining" as J_JOINING
+        state "Federated" as J_FED
+        state "Waiting" as J_WAIT
+        [*] --> J_NF
+        J_NF --> J_JOINING : first contributed occupant
+        J_JOINING --> J_FED : subject completes the answer
+        J_JOINING --> J_WAIT : refusal, delivery error, join timeout, answer too large
+        J_FED --> J_WAIT : failure, end notice, administrator stop
+        J_WAIT --> J_JOINING : retry with peer heard from, or answer resumes
+        J_WAIT --> J_WAIT : retry with link silent, probe sent
+        J_FED --> J_NF : last contributed occupant leaves
+        J_WAIT --> J_NF : last contributed occupant leaves
+        J_JOINING --> J_NF : switched off, peer changed, room destroyed
+    }
+    state "Joined side, per joining room" as JoinedSide {
+        state "Not federated" as D_NF
+        state "Federated" as D_FED
+        state "Interrupted" as D_INT
+        [*] --> D_NF
+        D_NF --> D_FED : request from a permitted room, answer sent
+        D_FED --> D_FED : request again, reset by difference
+        D_FED --> D_INT : failure
+        D_INT --> D_FED : request, reset by difference
+        D_INT --> D_NF : link timeout, or end notice
+        D_FED --> D_NF : end notice, last occupant leaves, stop, not permitted
+    }
+```
+
+What moves a federation:
+
+- **Starting.** `FMUCSynchroniser.considerJoining` sends a join request when a contributed occupant (one the room brings to the link: a local user, or in a chain an occupant known through another node) appears and the outbound federation is Not federated; `attemptOutbound` does the same when settings change.
+- **Completing.** The subject that completes the answer makes the joining side Federated (`FMUCFederation.joinCompleted`); `acceptJoin` creates the joined side's federation as Federated when it sends the answer.
+- **Failing.** A failure (section 4.3) interrupts a Federated federation (`FMUCFederation.failure`): the joining side goes to Waiting with a retry scheduled, the joined side to Interrupted to wait to be joined. On both sides the peer's occupants stay listed until a join completes, a refusal arrives, or the link timeout passes.
+- **Waiting.** A retry follows after `retry.initial`, doubling up to `retry.max`. If nothing has been heard from the peer since the failure, the retry is a probe and the join request follows its answer. A stalled answer is kept: if more of it arrives before the room asks again, the room returns to Joining without a new request (`FMUCSynchroniser.processWhileWaiting`).
+- **Losing.** When the link timeout passes without a join completing, `tick` returns `Lost` and the peer's occupants are removed with status code 333. The joining side keeps retrying; the joined side forgets the federation.
+- **Ending**: section 4.4.
+
+## 4. Main flows
+
+In the examples, room A on server A joins room B on server B.
+
+### 4.1 Joining a remote room
+
+1. A user joins room A. `MUCRoom.joinRoom` admits the user and calls `FMUCServiceCoordinator.join`, which reaches `FMUCSynchroniser.considerJoining`.
+2. `sendJoinRequest` sends the user's own presence from their occupant address in A to the same nickname in B, with an `fmuc` element (`from` the user's real address, `initial="true"`, `sync_stamp`), a `<history/>` limit of what A keeps, and `since` when A has received timestamps from B before. The request has a fresh `id` (`fmuc-join-` and a UUID), recorded in the room's `PendingAnswer`. The federation becomes Joining.
+3. On server B, `processFmucStanza` reaches B's handler; with no federation yet, `FMUCPeerPolicy.refusalReason` decides. A room that is not permitted gets a refusal. A permitted one reaches `FMUCSynchroniser.acceptJoin`, which creates the federation and sends the answer: first `supersedeAnswer` drops any unsent rest of an earlier answer to A, then one presence for each occupant not known through A, the requested history, and the subject from B's bare address carrying the request's `id`. These are repair traffic (`Traffic.JOIN_ANSWER`). Then the request's occupant is admitted.
+4. On server A, `processDuringJoin` folds each stanza into the pending answer: a presence replaces what the answer holds for its author, a delayed message joins its history, and live messages and subject changes are held (at most 100) until the join completes. Each stanza is progress, so the join timeout counts from the last one.
+5. The subject completes the answer. If `FMUCStanzas.answersAnEarlierJoinRequest` finds the `id` of an earlier request, it completes nothing: what arrived since the latest request belongs to the earlier answer and is dropped. A subject with the latest `id`, or with none (a peer that follows only the published XEP), completes the join: `applyAnswer` admits or updates the answer's occupants, removes occupants known through B that it does not list, merges new history in time order (delivered as delayed messages), and adopts the subject.
+6. Room A then catches B up (`Traffic.CATCH_UP`): a leave for the request's occupant if they left meanwhile, the presence of every other contributed occupant, and the messages B missed since A last had confirmation from it. Held live traffic is handled last.
+
+### 4.2 A live message crossing
+
+1. A local user in A sends a groupchat message. `MUCRoom.broadcast` calls `propagateThroughFmuc` before its own broadcast, which reaches `FMUCHandler.propagate`.
+2. `identifyLocalMessage` gives the message its identity (the room's stanza id, or a new UUID), carried as `origin_id` and never changed. A copy goes to each federated node except the one the sender is known through, from the sender's occupant address to the peer room's bare address.
+3. `FMUCFederation.stanzaToSend` allows the send only while Federated; nothing is kept for later in any other phase, because a join repairs what was missed. `FMUCHandler.send` removes the listed presence extensions and hands the stanza to `FMUCTransmitter.submit` as live traffic.
+4. On server B, the handler finds a Federated federation and handles it as live traffic (`processLiveTraffic`). The author must be an occupant known through A; a message B already holds (by `origin_id`, or by nickname, `id` and body) is dropped. A new one is delivered to B's local occupants from the author's occupant address without the `fmuc` element, stored with its identity, announced to plugins, and passed on to B's other federated nodes.
+5. Once the confirmation delay has passed since the first stanza no probe covers, A's ticker sends a probe: a ping from A's bare address to B's, with an id beginning `fmuc-probe-`. Its answer reaches `processProbeAnswer`, and the time the probe was sent becomes the time A last had confirmation. A quiet federation sends one probe each probe interval.
+
+### 4.3 A link failure detected and repaired
+
+A failure is a probe unanswered for the probe timeout since the last progress; a stanza returned as `remote-server-not-found` or `remote-server-timeout` (and, for a presence or message, `service-unavailable` or `recipient-unavailable`); or a stanza refused because the queue for that server is full. A closed server-to-server session makes each Federated room on that domain probe at once, and the probe decides.
+
+```mermaid
+sequenceDiagram
+    participant TA as FMUCTicker (server A)
+    participant A as Room A handler (joining side)
+    participant SA as Server A sender (FMUCTransmitter)
+    participant B as Room B (joined side, server B)
+
+    Note over A,B: Federated. The link fails without an error.
+    TA->>A: tick: confirmation delay passed
+    A->>SA: probe (live)
+    SA--xB: ping is lost
+    TA->>A: tick: probe timeout since last progress
+    Note over A: Waiting. B's occupants stay listed until the link timeout.
+    TA->>A: tick: retry due, link silent since the failure
+    A->>SA: probe before joining
+    SA->>B: ping
+    B-->>A: result
+    A->>SA: join request (new id, initial, history since the mark less a minute)
+    SA->>B: join request
+    Note over B: reset: occupants known through A await confirmation
+    B->>A: answer window: occupants and history (8 stanzas)
+    B->>SA: window ping from service B to service A (progress for A)
+    SA-->>B: result (progress for B, next window released)
+    B->>A: next window, then subject with the request's id
+    Note over A: join completes, answer applied by difference
+    A->>SA: catch-up (occupants, missed messages), then probe
+    SA->>B: catch-up in windows, then probe
+    Note over B: occupants not announced again are removed
+```
+
+1. **Detection.** `FMUCFederation.tick` finds the probe overdue and interrupts the federation. Nothing more is sent to the peer for it; local users go on talking, and their messages stay in A's history.
+2. **Probe before rejoin.** When the retry is due and the peer has not been heard from since the failure, `tick` returns `SendProbe` rather than `RetryJoin`, because a join request repeated into a link that is slow rather than dead makes the peer start a large answer again. Anything from the peer clears the silence, and the room asks to join at once (`probeAnswered`, then `retryJoin`).
+3. **Rejoin.** The request has a new `id`, the first-join marker, and `since` the latest timestamp received from B less one minute. That timestamp is B's own clock handed back, so no two clocks are compared. After a restart, a room whose history is reloaded takes it from its high-water mark.
+4. **Reset on the joined side.** A request with the marker from a node that is Federated or Interrupted reaches `FMUCSynchroniser.reset`: the occupants B knows through A await confirmation, the federation is Federated again, and B sends a full answer, replacing any unsent earlier one. Occupants A announces again in its catch-up are kept; the rest are removed when A's first probe, message or subject change arrives, or when the confirmation deadline passes (`removeUnconfirmed`).
+5. **Live traffic first, repairs paced.** A service's rooms federated with rooms of one other server share one server-to-server connection, and XMPP has no priority within a stream, so ordering happens before a stanza reaches the connection. `FMUCPeerTransmit` keeps a queue of live stanzas and a lane for each pair of local room and peer room with a repair under way, and takes live traffic first. A room's own live stanzas to a peer room with a repair waiting go behind that repair, to keep the room's order (this includes its probe, so the probe's answer confirms the catch-up). Repairs go one lane at a time, in the order they started. After eight repair stanzas (`WINDOW_SIZE`) the scheduler pings the peer's service from its own service address (id prefix `fmuc-window-`) and writes no more repair stanzas to that server until the ping is answered (`FMUCTransmitter.confirm`) or the probe timeout passes. A live stanza therefore waits behind at most about one window of repair traffic. A queue holds at most ten thousand stanzas (`QUEUE_BOUND`); a stanza beyond that fails its federation, which a join repairs.
+6. **Window pings count as progress.** The answer to a window ping shows the sender that its repair is arriving; a window ping received from the peer (`windowPingReceived`) shows that the peer is sending a repair, behind which what this side awaits may be queued. Each federation counts its join and probe timeouts from the later of that and the last stanza from the peer room, so an answer that takes minutes to cross a narrow link is not given up while it moves.
+7. **History both ways.** B sends its history since the requested time; A merges what it does not already hold and delivers it as delayed messages. A sends back what B missed (`FMUCSynchroniser.missedBy`, read before the answer's history is merged), and B drops any it already had.
+8. **Too late.** If the link timeout passes first, each side removes the other's occupants with status code 333 and shows them again when a join completes.
+
+A peer room that no longer exists answers a probe with `item-not-found`, which is read as an end notice (R78).
+
+### 4.4 Ending a federation
+
+- **The last contributed occupant leaves A.** The leave is relayed as usual and `afterLeave` ends the outbound federation and removes B's occupants. When the last occupant known through A leaves B, B forgets the federation and sends an end notice.
+- **On purpose.** An administrator's stop (`stopFederation`, which calls `stopOutbound` or `stopInbound`), federation switched off, a changed outbound peer, a room taken off the permitted list, or the room destroyed (`roomDestroyed`, then `FMUCHandler.stop`). The ending side removes the other side's occupants and tells the peer: a joining room sends a leave for each contributed occupant and then an end notice (`endOutbound`); a joined room sends an end notice (`endInbound`); `endAll` ends every federation of the room. A stopped outbound federation is retried while the room has users; to keep a room out, take it off the permitted list.
+- **Receiving an end notice** (a presence from the peer room's bare address whose `fmuc` element holds `<left/>` or `<stop/>`; `endNoticeReceived`). The joined side removes the sender's occupants and forgets the federation. The joining side, if it still has users, keeps the peer's occupants listed and joins again, so a peer that only lost its state is rejoined without a visible change. End notices are not answered.
+- **Stray traffic.** An FMUC stanza from a permitted room, or the outbound peer, with which there is no federation is answered with an end notice (at most once per initial retry interval for each room), so a node whose peer restarted learns that it has to join again.
+
+## 5. Threading and locking
+
+Three locks, always taken in this order:
+
+1. **The room lock** (`MultiUserChatServiceImpl.getChatRoomLock`). Every entry into FMUC for a room holds it: the coordinator, ticker and session listener take it; the room's own calls are made by `MUCRoom` with it already held.
+2. **The monitor of the room's FMUCState**, held by each handler entry point.
+3. **The monitor of one FMUCPeerTransmit**, held briefly to queue a stanza or take the next one. It takes no other lock.
+
+Threads:
+
+- Stanzas from other servers arrive on whichever thread routes them to the service.
+- The ticker runs on the `TaskEngine` once a second and visits registered rooms one at a time, each under its lock; a run that finds the last still in progress is skipped.
+- A session close is seen on the connection's I/O thread; the listener returns at once and hands the work to the `TaskEngine`. Only rooms in memory with a deadline are visited.
+- Sending happens on the service's send thread (`FMUCTransmitter.drainAll`): for each peer server, `FMUCPeerTransmit.drain` takes the next stanza under the scheduler's monitor, releases it, and writes the stanza through the packet router. One thread serves every peer server of the service; routing does not wait for the peer, so a slow peer does not hold up the others.
+
+**Nothing is written to the network under the room lock.** A handler only queues: `FMUCTransmitter.submit` never writes. Writing to a room on the same server takes that room's lock, so writing under one room's lock could make two federated rooms wait for each other, or make a room process a stanza in the middle of sending its own. The `TaskEngine` is not used for sending because it runs a task its pool refuses on the caller's thread, which may hold a room lock. The coordinator routes its own answers (to a ping from a room, and for a missing room) after releasing the lock. One exception: with FMUC off for the room, an IQ request carrying an `fmuc` element is answered with `service-unavailable` directly, so that such a room never starts the send thread.
+
+At shutdown, `FMUCServiceCoordinator.stop` has each room write its high-water mark, stops the listener and the ticker, and stops the sender: queued live stanzas (a leave, an end notice) are written within a few seconds, and repair stanzas still waiting for a window are dropped. Stopping one service does not affect another.
+
+## 6. Settings
+
+**Server-wide** (dynamic system properties):
+
+| Property | Default | Meaning |
+|---|---|---|
+| `xmpp.muc.room.fmuc.enabled` | false | FMUC on for the server |
+| `xmpp.muc.room.fmuc.join.timeout` | 30 seconds | how long nothing may arrive of a join answer |
+| `xmpp.muc.room.fmuc.retry.initial` | 5 seconds | first retry after a failure |
+| `xmpp.muc.room.fmuc.retry.max` | 1 minute | longest retry interval |
+| `xmpp.muc.room.fmuc.link.confirm-delay` | 5 seconds | how long after sending a probe follows |
+| `xmpp.muc.room.fmuc.link.probe-interval` | 5 minutes | probe when nothing was received for this long |
+| `xmpp.muc.room.fmuc.link.probe-timeout` | 30 seconds | unanswered probe, with no other progress, is a failure; also the longest wait for a window ping |
+| `xmpp.muc.room.fmuc.link.timeout` | 10 seconds | how long a peer's occupants stay listed after a failure or end notice |
+
+**Per service and per peer server.** On the service's federation settings page each timing setting can have a service default and an override for a peer domain. An override applies to that domain's group chat service and to those of its subdomains, so one for a server's domain covers its group chat services, and one for a group chat service's own domain wins over its server's. `FMUCServiceSettings.forPeer` resolves each setting as the peer override, else the service default, else the system property, within one second to one day. Settings are read each time a room needs them, so a change takes effect at once. They are service properties: `fmuc.timing.<setting>` (whole seconds; `<setting>` is the property key without `xmpp.muc.room.fmuc.`, such as `link.probe-timeout`) and `fmuc.peer.<domain>` (`<setting>=<seconds>` pairs separated by commas).
+
+**Presence stripping** (per service, `fmuc.relay.presence.strip`, empty by default): a comma-separated list of presence extensions removed from every presence the service's rooms relay. A namespace removes every child element in it; `{namespace}name` removes only elements of that name. A deployment on a narrow link can use it to drop entity capabilities, avatar hashes and similar payload. MUC's own elements and FMUC's are never removed (`FMUCStanzas.NEVER_STRIPPED`); messages are not affected.
+
+**Per room** (the room's Federation page): federation on or off, the outbound peer, and the permitted rooms, one bare room address per line. An empty list permits no room.
+
+## 7. Persistence
+
+Stored:
+
+- **Room settings** in the room's own `ofMucRoom` columns: `fmucEnabled`, `fmucOutboundNode`, `fmucOutboundMode` and `fmucInboundNodes` (the permitted list). There is no schema change.
+- **The high-water mark**, as the service property `fmuc.highwatermark.<room name>`: the outbound peer's bare address and the latest timestamp received from it. It is kept only for a room whose history is reloaded after a restart (a persistent room that logs its conversation), and written when the outbound federation changes phase and when the service shuts down, never for each stanza. After a crash it is therefore older than the last stanza, which asks for more history than was missed; duplicates are recognised by identity. It is removed when the room is destroyed, federation is switched off for it, or its outbound peer changes.
+- **Service settings** (section 6), as service properties.
+
+In memory only: every `FMUCState` (federations, deadlines, the pending answer, the message memory, which is rebuilt from the room's history when needed), `FMUCRoomLocalState`, the ticker's registrations, the send queues and link progress, and the drop log. Remote occupants are in-memory `MUCOccupant` entries, restored by the next join. After a restart a joining room joins when its first user returns, with `since` when it kept a mark from the same peer; a joined room waits to be joined. The server that stayed up finds out through a failure, an end notice sent in answer to stray traffic, or the returning room's first-join marker.
+
+## 8. Testing
+
+Unit tests are in `xmppserver/src/test/java/org/jivesoftware/openfire/muc/spi`. Tests named after a class (`FMUCFederationTest`, `FMUCLinkSupervisorTest`, `FMUCPeerTransmitTest`, `FMUCSynchroniserTest`, `FMUCStanzasTest` and others) test one part; the `FederatedRoom*Test` classes test a behaviour across a pair or chain of rooms. They need no server: `FMUCHandler` has constructors that take an `FMUCRoom`, an outbox, a `Clock` and a sender, and `FMUCFakeRoom` and `FMUCTestHarness` connect handlers with a controllable clock. `MUCRoomFederatedOccupantTest` and `MUCServiceFederationServletTest` cover the room and the settings page.
+
+Integration tests are in the separate `openfire-integration-tests` project (the `Fmuc*IT` classes in `org.igniterealtime.openfire.integration.federation`). They run two Openfire servers in the Docker Compose federation environment. Maven profiles select the runs: `fmuc` (the profile's behaviour, including restarts, crashes and host failures of either server), `fmuc-stream-management` (the same with Stream Management between the servers), `fmuc-network` (impaired links) and `fmuc-soak` (a seeded convergence soak). `FakeFmucNode` plays a peer at the wire level, including one that follows only the published XEP.
+
+## 9. Limits
+
+- **Not supported in a cluster.** While clustering is started, every room behaves as with FMUC switched off, and the admin console shows why. State is in one store keyed by room address and holds serialisable values, so a later change can share it across a cluster by replacing the store; that change has to decide which node sends to a peer server, how order is kept across nodes, and what a node leaving means for its federations.
+- **Stream Management detach is not observed.** When a server-to-server session is detached for resumption, FMUC sees only the close of an outgoing session's first connection. It is not told of the close of a connection opened by resumption, nor of a detached session that ends without being resumed, and a probe sent into a detached session waits the full probe timeout before it counts as a failure. A decision on how FMUC should observe detachment is pending. Openfire does not announce an incoming session authenticated by SASL EXTERNAL, nor a further domain validated by dialback on an incoming session that already exists; a federation whose only session with the peer is one of these is checked by the probe interval alone.
+- **Constants.** The window size (eight stanzas) and the queue bound (ten thousand stanzas per peer server) are constants in `FMUCPeerTransmit`. Eight stanzas cross a 2.4 kbit/s link in about twenty seconds, within the default probe timeout.
+- **Repair is by join.** During a repair a room's own live messages to that peer wait until its repair has crossed, to keep its order. An exchange that keeps moving slowly is never timed out. A peer that follows only the published XEP answers a join request only once, so it cannot be repaired after a failure.
+- **Not recovered**: messages older than the room's history holds, messages without a body, what a crashed server had accepted and not yet sent, and a subject set on the joining side while the federation was down (the joined side's subject replaces it at the join).

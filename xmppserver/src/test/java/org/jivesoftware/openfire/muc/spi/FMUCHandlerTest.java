@@ -4313,6 +4313,66 @@ public class FMUCHandlerTest
         }
 
         @Test
+        @Tag("fmuc-R91")
+        public void testUnansweredProbeClosesTheOutgoingSessionToThePeersServer() {
+            // Arrange
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            settle(NORTH);
+            h.localSays(ada, "m1", "Hello");
+            final IQ probe = h.elapseUntilProbe(NORTH, Duration.ofSeconds(30));
+            assertNotNull(probe, "scenario: a probe must follow the message");
+            final Instant sentAt = h.now();
+
+            // Act
+            h.elapse(h.settings.get().probeTimeout().minusSeconds(2));
+            final List<FMUCTestHarness.StalledClose> beforeTheTimeout = List.copyOf(h.stalledCloses);
+            h.elapse(Duration.ofSeconds(4));
+
+            // Assert
+            assertAll(
+                () -> assertTrue(beforeTheTimeout.isEmpty(), "nothing is closed while the probe may still be answered"),
+                () -> assertEquals(Phase.WAITING, outboundPhase(), "scenario: the unanswered probe is a failure"),
+                () -> assertEquals(List.of(new FMUCTestHarness.StalledClose(NORTH.getDomain(), sentAt)), h.stalledCloses, "the outgoing session to the peer's server, over which the probe went, is closed once, so that the room joins again over a new connection"));
+        }
+
+        @Test
+        @Tag("fmuc-R91")
+        public void testUnansweredProbeOfAJoinedRoomClosesTheOutgoingSessionToThePeersServer() {
+            // Arrange
+            final MUCOccupant ada = h.localJoins("Ada");
+            h.acceptJoinFrom(WEST, "Cy");
+            settle(WEST);
+            h.localSays(ada, "m1", "Hello");
+            assertNotNull(h.elapseUntilProbe(WEST, Duration.ofSeconds(30)), "scenario: a probe must follow the message");
+
+            // Act
+            h.elapse(h.settings.get().probeTimeout().plusSeconds(2));
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.INTERRUPTED, inboundPhase(WEST), "scenario: the unanswered probe is a failure"),
+                () -> assertEquals(List.of(WEST.getDomain()), h.stalledCloses.stream().map(FMUCTestHarness.StalledClose::peerDomain).toList(), "the joined room closes its outgoing session too, so that its answer to the next join goes over a new connection"));
+        }
+
+        @Test
+        @Tag("fmuc-R91")
+        public void testMessageReturnedUndeliveredClosesNoSession() {
+            // Arrange
+            final MUCOccupant ada = h.federateWithNorth();
+            h.localSays(ada, "m1", "Hello");
+            assertEquals(1, chatTo(NORTH).size(), "scenario: the message must be sent");
+
+            // Act
+            h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+            h.elapse(h.settings.get().retryInitial().plus(h.settings.get().probeTimeout()).plusSeconds(5));
+
+            // Assert
+            assertAll(
+                () -> assertNotEquals(Phase.FEDERATED, outboundPhase(), "scenario: the returned message is a failure"),
+                () -> assertTrue(h.stalledCloses.isEmpty(), "a failure other than an unanswered probe of a Federated link closes no session: " + h.stalledCloses));
+        }
+
+        @Test
         @Tag("fmuc-R58")
         public void testTrafficFromThePeerPostponesTheIdleProbe() {
             h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));

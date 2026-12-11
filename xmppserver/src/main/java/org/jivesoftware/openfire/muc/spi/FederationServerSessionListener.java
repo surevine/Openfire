@@ -32,11 +32,15 @@ import org.xmpp.packet.JID;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
@@ -68,6 +72,13 @@ import java.util.function.Supplier;
  * The state of an outgoing session is read from the outgoing sessions that Openfire announced on this server, which
  * this class keeps from their announcement until they are reported as destroyed: whether the session is detached (or
  * being resumed, which leaves it without a connection), and how much longer Openfire keeps it while detached.
+ *
+ * When a room's probe goes unanswered for the probe timeout, this class closes the outgoing session to the peer's
+ * domain that the probe went over, if it has a connection, so that the room starts again on a new connection (R91).
+ * It remembers when it last did so for each domain, so that the probes of several rooms that went over one session
+ * close it once, and it tells the rooms of that close as such: a probe that went over the closed connection is sent
+ * again at once. Incoming sessions are left alone: the peer's server closes its own outgoing session when its probe
+ * goes unanswered.
  *
  * With FMUC switched off for the server, a close is ignored before anything is read from the session.
  *
@@ -108,6 +119,18 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      * once nothing else refers to it.
      */
     private final Set<LocalOutgoingServerSession> outgoingSessions = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+
+    /**
+     * For each peer server's domain (in lower case), when an outgoing session to it was last closed because a probe
+     * went unanswered (R91). Its own monitor guards it, and {@link #closedForStall} with it.
+     */
+    private final Map<String, Instant> stalledCloses = new HashMap<>();
+
+    /**
+     * The outgoing sessions that were closed because a probe went unanswered, with when (R91), so that the rooms are
+     * told of their close as such. Weakly held.
+     */
+    private final Map<LocalOutgoingServerSession, Instant> closedForStall = Collections.synchronizedMap(new WeakHashMap<>());
 
     /**
      * True once the service shut down: a connection that closes later is ignored.
@@ -209,6 +232,9 @@ final class FederationServerSessionListener implements ServerSessionEventListene
             outgoingSessions.remove(outgoing);
         }
         closed(session);
+        if (session instanceof LocalOutgoingServerSession outgoing) {
+            closedForStall.remove(outgoing);
+        }
     }
 
     @Nonnull
@@ -230,6 +256,59 @@ final class FederationServerSessionListener implements ServerSessionEventListene
             }
         }
         return best;
+    }
+
+    @Override
+    public boolean closeStalledOutgoingSession(@Nonnull final String peerDomain, @Nonnull final Instant probeSentAt, @Nonnull final Instant now) {
+        if (stopped) {
+            return false;
+        }
+        final List<LocalOutgoingServerSession> stalled = new ArrayList<>();
+        synchronized (stalledCloses) {
+            final String key = peerDomain.toLowerCase(Locale.ROOT);
+            final Instant last = stalledCloses.get(key);
+            if (last != null && !last.isBefore(probeSentAt)) {
+                // The probe went over the session that was closed then, or over one that was being closed.
+                return false;
+            }
+            final List<LocalOutgoingServerSession> sessions;
+            synchronized (outgoingSessions) {
+                sessions = new ArrayList<>(outgoingSessions);
+            }
+            for (final LocalOutgoingServerSession session : sessions) {
+                // A detached session has no connection to stall, and closing it would discard what it holds for its resumption.
+                if (carries(session, peerDomain) && stateOf(session) == SessionState.ATTACHED) {
+                    stalled.add(session);
+                }
+            }
+            if (stalled.isEmpty()) {
+                return false;
+            }
+            stalledCloses.put(key, now);
+            for (final LocalOutgoingServerSession session : stalled) {
+                closedForStall.put(session, now);
+            }
+        }
+        for (final LocalOutgoingServerSession session : stalled) {
+            Log.info("Closing the outgoing server-to-server session from '{}' to '{}' (stream {}): a probe sent over it at {} went unanswered for the probe timeout. What is sent to '{}' next opens a new connection.", serviceDomain, peerDomain, session.getStreamID(), probeSentAt, peerDomain);
+            try {
+                executor.execute(() -> close(session));
+            } catch (final RuntimeException e) {
+                Log.warn("Could not close the outgoing server-to-server session from '{}' to '{}'.", serviceDomain, peerDomain, e);
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Closes a session, away from the thread of the room that asked for it.
+     */
+    private void close(@Nonnull final LocalOutgoingServerSession session) {
+        try {
+            session.close();
+        } catch (final RuntimeException e) {
+            Log.warn("An exception occurred while closing the outgoing server-to-server session from '{}' (stream {}).", serviceDomain, session.getStreamID(), e);
+        }
     }
 
     /**
@@ -272,8 +351,9 @@ final class FederationServerSessionListener implements ServerSessionEventListene
             return;
         }
         final boolean outgoing = session instanceof LocalOutgoingServerSession;
+        final Instant closedForStallAt = session instanceof LocalOutgoingServerSession outgoingSession ? closedForStall.get(outgoingSession) : null;
         try {
-            executor.execute(() -> serverSessionClosed(domains, outgoing));
+            executor.execute(() -> serverSessionClosed(domains, outgoing, closedForStallAt));
         } catch (final RuntimeException e) {
             Log.warn("Could not tell the rooms of service '{}' that a server-to-server session for {} closed.", serviceDomain, domains, e);
         }
@@ -284,8 +364,9 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      *
      * @param domains the remote domains that the session served.
      * @param outgoing whether the session was an outgoing one, which carries what the rooms send.
+     * @param closedForStallAt when this listener closed the session because a probe went unanswered (R91), or null.
      */
-    private void serverSessionClosed(@Nonnull final Set<String> domains, final boolean outgoing) {
+    private void serverSessionClosed(@Nonnull final Set<String> domains, final boolean outgoing, @Nullable final Instant closedForStallAt) {
         final Collection<String> roomNames = new ArrayList<>();
         for (final JID room : roomsWithDeadlines.get()) {
             if (room.getNode() != null && serviceDomain.equals(room.getDomain())) {
@@ -294,14 +375,14 @@ final class FederationServerSessionListener implements ServerSessionEventListene
         }
         for (final String roomName : roomNames) {
             try {
-                serverSessionClosed(roomName, domains, outgoing);
+                serverSessionClosed(roomName, domains, outgoing, closedForStallAt);
             } catch (final RuntimeException e) {
                 Log.warn("An exception occurred while telling room '{}' of service '{}' that a server-to-server session for {} closed.", roomName, serviceDomain, domains, e);
             }
         }
     }
 
-    private void serverSessionClosed(@Nonnull final String roomName, @Nonnull final Set<String> domains, final boolean outgoing) {
+    private void serverSessionClosed(@Nonnull final String roomName, @Nonnull final Set<String> domains, final boolean outgoing, @Nullable final Instant closedForStallAt) {
         final Lock lock = lockOfRoom.apply(roomName);
         lock.lock();
         try {
@@ -312,7 +393,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
             final FMUCHandler handler = handlerOfRoom.apply(room);
             boolean changed = false;
             for (final String domain : domains) {
-                changed |= handler.serverSessionClosed(domain, outgoing);
+                changed |= handler.serverSessionClosed(domain, outgoing, closedForStallAt);
             }
             if (changed) {
                 // Ensure that other cluster nodes see the changes applied by the method above.

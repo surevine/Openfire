@@ -149,18 +149,18 @@ public final class FMUCServiceSettings
      */
     public enum Timing
     {
-        JOIN_TIMEOUT(FMUCHandler.JOIN_TIMEOUT),
-        RETRY_INITIAL(FMUCHandler.RETRY_INITIAL),
-        RETRY_MAX(FMUCHandler.RETRY_MAX),
-        CONFIRM_DELAY(FMUCHandler.CONFIRM_DELAY),
-        PROBE_INTERVAL(FMUCHandler.PROBE_INTERVAL),
-        PROBE_TIMEOUT(FMUCHandler.PROBE_TIMEOUT),
-        LINK_TIMEOUT(FMUCHandler.LINK_TIMEOUT),
+        JOIN_TIMEOUT(FMUCSettings.JOIN_TIMEOUT),
+        RETRY_INITIAL(FMUCSettings.RETRY_INITIAL),
+        RETRY_MAX(FMUCSettings.RETRY_MAX),
+        CONFIRM_DELAY(FMUCSettings.CONFIRM_DELAY),
+        PROBE_INTERVAL(FMUCSettings.PROBE_INTERVAL),
+        PROBE_TIMEOUT(FMUCSettings.PROBE_TIMEOUT),
+        LINK_TIMEOUT(FMUCSettings.LINK_TIMEOUT),
         /**
          * How long, at most, the deadlines are held while the session to the peer's server can be resumed (R90); zero
          * holds nothing.
          */
-        RESUMPTION_HOLD(FMUCHandler.RESUMPTION_HOLD, 0);
+        RESUMPTION_HOLD(FMUCSettings.RESUMPTION_HOLD, 0);
 
         private final SystemProperty<Duration> property;
         private final long minSeconds;

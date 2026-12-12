@@ -230,7 +230,7 @@ public class FederatedRoomSettingsTest
     public void resumptionHoldIsOffByDefault() {
         assertAll(
             () -> assertEquals(Duration.ZERO, FMUCSettings.defaults().resumptionHold(), "by default, no deadline is held while a session can be resumed"),
-            () -> assertEquals(Duration.ZERO, FMUCHandler.RESUMPTION_HOLD.getDefaultValue(), "the server-wide property must default to no hold"));
+            () -> assertEquals(Duration.ZERO, FMUCSettings.RESUMPTION_HOLD.getDefaultValue(), "the server-wide property must default to no hold"));
     }
 
     @Test

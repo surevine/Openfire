@@ -55,6 +55,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Future;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -143,6 +144,11 @@ class FMUCHandler
      * How far ahead of the local clock the time of a live subject change may be (R49).
      */
     static final Duration MAX_CLOCK_AHEAD = Duration.ofMinutes( 1 );
+
+    /**
+     * A control character, which a peer could put in what is logged of a stanza that the room drops to break the line.
+     */
+    private static final Pattern CONTROL_CHARACTER = Pattern.compile( "\\p{Cntrl}" );
 
     /**
      * How far before the latest timestamp received from a peer the history asked for at a join starts (R62).
@@ -1535,16 +1541,22 @@ class FMUCHandler
      */
     void dropped( @Nullable final JID sender, @Nullable final Packet stanza, @Nonnull final String template, @Nonnull final Object... args )
     {
+        final String domain = sender == null ? "" : sender.getDomain();
+        final boolean debug = Log.isDebugEnabled();
+        final boolean warn = FMUCDropLog.SHARED.shouldWarn( domain, clock.instant() );
+        if ( !debug && !warn ) {
+            return;
+        }
         // A peer chooses some of what is logged here (addresses, nicknames, reasons): it is kept on one line.
-        final String what = MessageFormatter.arrayFormat( template, args ).getMessage().replaceAll( "\\p{Cntrl}", " " );
-        if ( Log.isDebugEnabled() ) {
+        final String what = CONTROL_CHARACTER.matcher( MessageFormatter.arrayFormat( template, args ).getMessage() ).replaceAll( " " );
+        if ( debug ) {
             Log.debug( "(room: '{}'): {}{}", room.getJID(), what, stanza == null ? "" : " " + stanza.toXML() );
         }
-        final String domain = sender == null ? "" : sender.getDomain();
-        if ( FMUCDropLog.SHARED.shouldWarn( domain, clock.instant() ) ) {
+        if ( warn ) {
             Log.warn( "(room: '{}'): {} Anything else refused or dropped from '{}' in the next minute is logged at DEBUG only.", room.getJID(), what, domain );
         }
     }
+
 
     // ================================================================================================================
     // The joining side

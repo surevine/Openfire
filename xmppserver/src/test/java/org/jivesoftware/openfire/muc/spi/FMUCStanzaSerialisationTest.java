@@ -23,11 +23,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.NORTH;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.ROOM;
@@ -157,5 +159,36 @@ public class FMUCStanzaSerialisationTest
 
         // Assert
         verify(again, never().description("a duplicate history message must not be written out as XML with TRACE off")).toXML();
+    }
+
+    /**
+     * A stanza that a peer sends and the room drops is logged at DEBUG, and at WARN at most once a minute for each
+     * sending domain. With DEBUG off, a drop within that minute is logged nowhere, so neither its description nor the
+     * stanza is formatted.
+     */
+    @Test
+    public void testDropThatIsLoggedNowhereIsNotFormatted() {
+        // Arrange: DEBUG is off, and the sending domain was warned about a moment ago.
+        Configurator.setLevel(HANDLER_LOGGER, Level.INFO);
+        final JID sender = new JID("orchard@rooms.drop-" + UUID.randomUUID() + ".example/Ben");
+        h.handler.dropped(sender, null, "Dropping a first stanza from '{}'.", sender);
+        final AtomicInteger formatted = new AtomicInteger();
+        final Object reason = new Object() {
+            @Override
+            public String toString() {
+                formatted.incrementAndGet();
+                return "a reason";
+            }
+        };
+        final Message stanza = spy(message("<message type='groupchat' from='" + sender + "' to='" + ROOM + "'><body>hello</body></message>"));
+
+        // Act
+        final List<String> warnings = FMUCTestHarness.warningsLoggedDuring(() -> h.handler.dropped(sender, stanza, "Dropping a stanza from '{}': {}.", sender, reason));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(List.of(), warnings, "scenario: a second drop from the same domain within a minute is not warned about"),
+            () -> assertEquals(0, formatted.get(), "the description of a drop that is logged nowhere must not be formatted"),
+            () -> verify(stanza, never().description("a stanza whose drop is logged nowhere must not be written out as XML")).toXML());
     }
 }

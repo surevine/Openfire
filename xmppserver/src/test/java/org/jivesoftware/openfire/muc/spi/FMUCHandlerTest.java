@@ -4801,6 +4801,58 @@ public class FMUCHandlerTest
             // Assert
             assertEquals(Phase.WAITING, outboundPhase(), "an error that this server generated for a " + kind + " that it gave up on is a failure of the link, whatever its condition");
         }
+
+        @Test
+        @Tag("fmuc-R55")
+        @Tag("fmuc-R66")
+        public void testPresenceDroppedUnacknowledgedIsAFailure() {
+            // Arrange
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            settle(NORTH);
+            h.localUpdates(ada, "<show>away</show>");
+            final List<Presence> sent = h.presencesTo(NORTH);
+            assertEquals(1, sent.size(), "scenario: the presence is sent");
+
+            // Act: Stream Management gives up on the presence, for which it returns no error.
+            final boolean claimed = h.handler.stanzaDropped(sent.get(0));
+
+            // Assert
+            assertAll(
+                () -> assertTrue(claimed, "a dropped stanza that the room sent to a peer is taken by its handler"),
+                () -> assertEquals(Phase.WAITING, outboundPhase(), "a presence that was dropped without reaching the peer is a failure of the link, which the next join repairs"));
+        }
+
+        @Test
+        @Tag("fmuc-R55")
+        public void testJoinRequestDroppedUnacknowledgedFailsTheJoin() {
+            // Arrange
+            h.room.outboundPeer = NORTH;
+            h.localJoins("Ada");
+            assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: a join request must be sent");
+            assertEquals(Phase.JOINING, outboundPhase(), "scenario: the room is joining");
+
+            // Act
+            h.handler.stanzaDropped(h.joinRequestsTo(NORTH).get(0));
+
+            // Assert
+            assertEquals(Phase.WAITING, outboundPhase(), "a join request that was dropped without reaching the peer has failed: the room tries again later rather than waiting out the join timeout");
+        }
+
+        @Test
+        @Tag("fmuc-R55")
+        public void testDroppedStanzaToARoomWithoutAFederationIsNotClaimed() {
+            // Arrange
+            h.federateWithNorth();
+            final Presence stray = presence("<presence from='" + ROOM + "/Ada' to='" + STRANGER + "/Ada'/>");
+
+            // Act
+            final boolean claimed = h.handler.stanzaDropped(stray);
+
+            // Assert
+            assertAll(
+                () -> assertFalse(claimed, "a dropped stanza to a room with which the room has no federation is not for FMUC"),
+                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "and changes nothing"));
+        }
     }
 
     // ================================================================================================================

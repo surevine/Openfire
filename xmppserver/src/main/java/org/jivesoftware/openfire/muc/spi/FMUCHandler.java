@@ -1138,6 +1138,38 @@ class FMUCHandler
         return server != null && server.getServerInfo() != null
             && RequestingStreamManager.isErrorGeneratedBy( stanza, server.getServerInfo().getXMPPDomain() );
     }
+
+    /**
+     * Acts on a stanza that the room sent to a room with which it has a federation, and that this server dropped
+     * without knowing whether the peer's server received it and without returning an error for it, as Stream Management
+     * does with a presence that the peer's server did not acknowledge. The peer room may have missed it, which nothing
+     * but a join repairs: this is a failure of the link (R55, R66). A Federated federation is interrupted; a join
+     * request that was dropped has failed, and the room tries again later. In any other phase nothing is done.
+     *
+     * @param stanza the stanza that was dropped, as the room sent it.
+     * @return true when the stanza was addressed to a room with which the local room has a federation.
+     */
+    boolean stanzaDropped( @Nonnull final Packet stanza )
+    {
+        synchronized ( state ) {
+            if ( !isEnabled() || stanza.getTo() == null ) {
+                return false;
+            }
+            final FMUCFederation federation = federationWith( stanza.getTo().asBareJID() );
+            if ( federation == null ) {
+                return false;
+            }
+            final FMUCFederation.Phase phase = federation.getPhase();
+            if ( phase != FMUCFederation.Phase.FEDERATED && phase != FMUCFederation.Phase.JOINING ) {
+                Log.debug( "(room: '{}'): A stanza to '{}' was dropped unacknowledged while the federation is {}. Nothing changes.", room.getJID(), stanza.getTo(), phase );
+                return true;
+            }
+            linkFailed( federation, FMUCCause.DROPPED_UNACKNOWLEDGED );
+            afterChange();
+            return true;
+        }
+    }
+
     /**
      * Returns the federation in which the local room is the joining node.
      *

@@ -4853,6 +4853,131 @@ public class FMUCHandlerTest
                 () -> assertFalse(claimed, "a dropped stanza to a room with which the room has no federation is not for FMUC"),
                 () -> assertEquals(Phase.FEDERATED, outboundPhase(), "and changes nothing"));
         }
+
+        @Test
+        @Tag("fmuc-R55")
+        @Tag("fmuc-R63")
+        public void testOutgoingSessionThatEndsWithStanzasUnconfirmedInterruptsTheFederation() {
+            // Arrange: a message goes over the outgoing session, and nothing has confirmed it yet.
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            settle(NORTH);
+            h.clock.advance(Duration.ofSeconds(10));
+            h.localSays(ada, "m", "written to the connection that then closed");
+            h.forget();
+
+            // Act: the session ends, without Stream Management to say what became of the message.
+            h.clock.advance(Duration.ofSeconds(1));
+            h.handler.serverSessionClosed(NORTH.getDomain(), true, null, true);
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.WAITING, outboundPhase(), "what went over a session that ended and was not confirmed may be lost: the federation is interrupted, so that a join repairs it"),
+                () -> assertEquals(List.of(), h.probesTo(NORTH), "no probe is sent in place of the interruption: its answer would come over a new connection and confirm what went over the old one"));
+
+            // The join that follows sends the message back.
+            h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(2));
+            assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the joining node must join again: " + describe(h.sent()));
+            h.forget();
+            h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
+            assertEquals(List.of("written to the connection that then closed"), bodies(chatTo(NORTH)), "the message that went over the session that ended is sent back by the next join");
+        }
+
+        @Test
+        @Tag("fmuc-R55")
+        public void testOutgoingSessionThatEndsWhileAProbeForUnconfirmedStanzasIsPendingInterruptsTheFederation() {
+            // Arrange: the probe that covers a message was sent over the same session, and is not answered.
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            settle(NORTH);
+            h.localSays(ada, "m", "written to the connection that then closed");
+            assertNotNull(h.elapseUntilProbe(NORTH, Duration.ofSeconds(30)), "scenario: a probe follows the message");
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain(), true, null, true);
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.WAITING, outboundPhase(), "the probe and the message it covers went over the session that ended: the federation is interrupted"),
+                () -> assertEquals(List.of(), h.probesTo(NORTH), "the probe is not sent again in its place"));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testOutgoingSessionThatEndsWithNothingUnconfirmedProbesAtOnce() {
+            // Arrange
+            h.federateWithNorth();
+            settle(NORTH);
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain(), true, null, true);
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "nothing that the room sent is unconfirmed, so nothing can be lost with the session: the federation stands"),
+                () -> assertEquals(1, h.probesTo(NORTH).size(), "the room probes at once, to find out whether the peer's server is still there: " + describe(h.sent())));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testOutgoingSessionThatEndsReplacesAPendingProbeThatCoversNothing() {
+            // Arrange: an idle link is probed, and the probe is not answered.
+            h.federateWithNorth();
+            settle(NORTH);
+            h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
+            final IQ idleProbe = h.elapseUntilProbe(NORTH, h.settings.get().probeInterval().plusSeconds(5));
+            assertNotNull(idleProbe, "scenario: an idle link is probed");
+            h.forget();
+
+            // Act: the session that carried the probe ends.
+            h.clock.advance(Duration.ofSeconds(2));
+            h.handler.serverSessionClosed(NORTH.getDomain(), true, null, true);
+
+            // Assert
+            final List<IQ> probes = h.probesTo(NORTH);
+            assertEquals(1, probes.size(), "the probe went over the session that ended, so a new one is sent at once in its place: " + describe(h.sent()));
+            assertNotEquals(idleProbe.getID(), probes.get(0).getID(), "the new probe has an id of its own");
+            h.answerProbe(probes.get(0));
+            h.elapse(h.settings.get().probeTimeout().plusSeconds(5));
+            assertEquals(Phase.FEDERATED, outboundPhase(), "the federation stands once the new probe is answered: the timeout of the lost probe no longer counts");
+        }
+
+        @Test
+        @Tag("fmuc-R55")
+        public void testJoinedSideIsInterruptedWhenItsOutgoingSessionEndsWithStanzasUnconfirmed() {
+            // Arrange: the answer to the join request is not confirmed yet.
+            final MUCOccupant ada = h.localJoins("Ada");
+            h.acceptJoinFrom(WEST, "Cy");
+            settle(WEST);
+            h.localSays(ada, "m", "written to the connection that then closed");
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(WEST.getDomain(), true, null, true);
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.INTERRUPTED, h.inbound(WEST).getPhase(), "a joined room whose unconfirmed stanzas went over a session that ended is interrupted, and waits to be joined again"),
+                () -> assertEquals(List.of(), h.probesTo(WEST), "no probe is sent in place of the interruption"));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testIncomingSessionThatClosesWithStanzasUnconfirmedDoesNotInterrupt() {
+            // Arrange
+            final MUCOccupant ada = h.federateWithNorth();
+            settle(NORTH);
+            h.localSays(ada, "m", "sent over the outgoing session, which stays");
+            h.forget();
+
+            // Act: the session that the peer's server opened ends.
+            h.handler.serverSessionClosed(NORTH.getDomain(), false, null, true);
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "what the room sent went over its own outgoing session: the end of the peer's session loses none of it"),
+                () -> assertEquals(1, h.probesTo(NORTH).size(), "the room probes at once (R58): " + describe(h.sent())));
+        }
     }
 
     // ================================================================================================================

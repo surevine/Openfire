@@ -937,6 +937,26 @@ class FMUCHandler
      * @return true when a probe was sent, so that the room needs to be synchronised with the cluster.
      */
     boolean serverSessionClosed(@Nonnull final String domain, final boolean outgoing, @Nullable final Instant closedForStallAt) {
+        return serverSessionClosed( domain, outgoing, closedForStallAt, closedForStallAt != null );
+    }
+
+    /**
+     * Acts on a server-to-server session that closed, as {@link #serverSessionClosed(String, boolean, Instant)} does,
+     * and on one that ended. When the outgoing session ended, rather than only lost a connection that Stream Management
+     * may replace, whatever the room sent over it and that the peer has not confirmed may be lost with it: a Federated
+     * federation with anything unconfirmed is interrupted (R55), so that a join repairs it, and one with nothing
+     * unconfirmed probes at once, also in place of a probe that awaits its answer, which went over the session that
+     * ended.
+     *
+     * @param domain a domain that the session that closed served.
+     * @param outgoing whether the session was an outgoing session of this server.
+     * @param closedForStallAt when this server closed the session because a probe went unanswered, or null when it
+     *                         closed for any other reason.
+     * @param ended whether the session ended; false when only its connection closed.
+     * @return true when a probe was sent or a federation was interrupted, so that the room needs to be synchronised
+     * with the cluster.
+     */
+    boolean serverSessionClosed(@Nonnull final String domain, final boolean outgoing, @Nullable final Instant closedForStallAt, final boolean ended) {
         synchronized ( state ) {
             if ( !isEnabled() ) {
                 return false;
@@ -953,9 +973,9 @@ class FMUCHandler
                     continue;
                 }
                 final boolean wasHeld = federation.isHeldForResumption();
-                final List<FMUCFederation.Action> actions = federation.serverSessionClosed( now, outgoing, closedForStallAt );
+                final List<FMUCFederation.Action> actions = federation.serverSessionClosed( now, outgoing, closedForStallAt, ended, settingsFor( federation ) );
                 if ( !actions.isEmpty() ) {
-                    Log.debug( "(room: '{}'): A server-to-server session for '{}' closed. Probing the link to '{}'.", room.getJID(), domain, federation.getPeer() );
+                    Log.debug( "(room: '{}'): A server-to-server session for '{}' {}. Acting on the link to '{}': {}", room.getJID(), domain, ended ? "ended" : "closed", federation.getPeer(), actions );
                     changed = true;
                 }
                 // The hold that a detached session began has ended (R90): the deadlines run again.

@@ -19,6 +19,7 @@ import org.dom4j.Element;
 import org.dom4j.QName;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.streammanagement.RequestingStreamManager;
+import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MUCRoomFMUCAdapter;
@@ -2386,10 +2387,12 @@ class FMUCHandler
      *
      * The kick is acted on only when its actor is an occupant that the room knows through the same node, as a
      * moderator, whose affiliation is not lower than that of the kicked occupant; otherwise it is dropped. A local
-     * occupant is then removed as kicked, and its kick is passed on to every federated node, unless the settings of
-     * the service, of the peer or of the room say not to carry out such kicks: the user is then told, in a message from
-     * the room, and stays. A kick that is not carried out for the settings, or for the affiliations, is refused to the
-     * node (R88). An occupant known through a third node is that node's to remove: the kick is passed to it.
+     * owner or admin is never removed: the affiliation that the node announced for the actor cannot be checked here, so
+     * the user is told, in a message from the room, and stays, whatever the settings. Another local occupant is then
+     * removed as kicked, and its kick is passed on to every federated node, unless the settings of the service, of the
+     * peer or of the room say not to carry out such kicks: the user is then told, in a message from the room, and
+     * stays. A kick that is not carried out for the settings, or for the affiliations, is refused to the node (R88). An
+     * occupant known through a third node is that node's to remove: the kick is passed to it.
      *
      * @param federation the federation with the node that announced the kick.
      * @param presence the presence.
@@ -2429,6 +2432,14 @@ class FMUCHandler
                 Log.debug( "(room: '{}'): Passing a kick from '{}' of '{}' to '{}', through which the occupant is known.", room.getJID(), node, parsed.author(), through );
                 sendKickVia( owner, target, actor.getNickname(), reason );
             }
+            return true;
+        }
+        // The affiliation that a node announces for its own occupant cannot be checked here, so it cannot protect a
+        // local owner or admin: their kick from another room is never carried out, whatever the settings.
+        if ( target.getAffiliation() == Affiliation.owner || target.getAffiliation() == Affiliation.admin ) {
+            Log.debug( "(room: '{}'): Not carrying out a kick from '{}' of '{}', who is an {} of this room.", room.getJID(), node, parsed.author(), target.getAffiliation() );
+            room.tellOfRemoteKick( target, node, actor.getNickname() );
+            refuseKick( federation, presence );
             return true;
         }
         // As for a local kick: a moderator does not kick an occupant with a higher affiliation than its own.

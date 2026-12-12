@@ -21,6 +21,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Presence;
 
@@ -224,6 +226,45 @@ public class FederatedRoomRemoteKickTest
         assertAll(
             () -> assertTrue(h.room.kicked.isEmpty(), "a moderator cannot kick an occupant whose affiliation is higher than its own, as for a local kick"),
             () -> assertSame(ada, h.room.occupant("Ada"), "the local occupant is still in the room"));
+    }
+
+    @ParameterizedTest(name = "local {0}, remote kicks {1}")
+    @CsvSource({"owner, true", "owner, false", "admin, true", "admin, false"})
+    @Tag("fmuc-R87")
+    public void testKickOfALocalOwnerOrAdminIsNeverCarriedOut(final String affiliation, final boolean remoteKicks) {
+        // Arrange: WEST announces Mo as a moderator and owner, which this room cannot check.
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+        h.room.entry(ada).affiliation = org.jivesoftware.openfire.muc.Affiliation.valueOf(affiliation);
+        h.serviceSettings.setServiceRemoteKicks(remoteKicks);
+        final String id = FMUCHandler.KICK_ID_PREFIX + "1";
+
+        // Act
+        h.receive(kickNotice(WEST, "Ada", localUser("Ada").toString(), actorNick("Mo")).replaceFirst("<presence ", "<presence id='" + id + "' "));
+
+        // Assert
+        final List<Presence> refusals = h.presencesTo(WEST).stream().filter(presence -> presence.getType() == Presence.Type.error && id.equals(presence.getID())).collect(Collectors.toList());
+        assertAll(
+            () -> assertTrue(h.room.kicked.isEmpty(), "a kick announced by another room never removes a local " + affiliation + ", whatever the remote-kick setting"),
+            () -> assertSame(ada, h.room.occupant("Ada"), "the local occupant is still in the room"),
+            () -> assertTrue(h.presencesTo(WEST).stream().noneMatch(presence -> isLeaveOf(presence, "Ada")), "no leave is passed on: " + FMUCTestHarness.describe(h.sentTo(WEST))),
+            () -> assertEquals(1, refusals.size(), "the kick is refused to the room that relayed it: " + FMUCTestHarness.describe(h.sentTo(WEST))),
+            () -> assertEquals(org.xmpp.packet.PacketError.Condition.not_allowed, refusals.get(0).getError().getCondition(), "with 'not-allowed'"),
+            () -> assertEquals(List.of(new FMUCFakeRoom.ToldOfKick("Ada", WEST, "Mo")), h.room.toldOfRemoteKick,
+                "the local occupant is told, by the room, that it was removed on the other room and by whom"));
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    public void testKickOfALocalMemberByAModeratorOfAnAdmittedRoomIsCarriedOut() {
+        // Arrange
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+        h.room.entry(ada).affiliation = org.jivesoftware.openfire.muc.Affiliation.member;
+
+        // Act
+        h.receive(kickNotice(WEST, "Ada", localUser("Ada").toString(), actorNick("Mo")));
+
+        // Assert
+        assertEquals(List.of(new FMUCFakeRoom.Kick("Ada", "Mo", "Out")), h.room.kicked, "only an owner or admin is protected from a remote kick; a member is kicked");
     }
 
     @Test

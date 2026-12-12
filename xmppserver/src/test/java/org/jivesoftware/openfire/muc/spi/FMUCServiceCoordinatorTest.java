@@ -200,20 +200,13 @@ public class FMUCServiceCoordinatorTest
         }
     }
 
-    private static List<JID> endNoticesSentTo(final JID... addresses) throws InterruptedException {
+    private static List<JID> endNoticesSentTo(final JID... addresses) {
         final Set<JID> wanted = Set.of(addresses);
-        final long until = System.currentTimeMillis() + 5_000;
-        List<JID> found;
-        do {
+        return FMUCTestHarness.awaitFromAnotherThread(() -> {
             synchronized (routed) {
-                found = routed.stream().filter(FMUCTestHarness::isEndNotice).map(Packet::getTo).filter(wanted::contains).distinct().collect(Collectors.toList());
+                return routed.stream().filter(FMUCTestHarness::isEndNotice).map(Packet::getTo).filter(wanted::contains).distinct().collect(Collectors.toList());
             }
-            if (found.size() == wanted.size()) {
-                return found;
-            }
-            Thread.sleep(20);
-        } while (System.currentTimeMillis() < until);
-        return found;
+        }, found -> found.size() == wanted.size());
     }
 
     @Test
@@ -297,10 +290,7 @@ public class FMUCServiceCoordinatorTest
         streamManager.onClose(XMPPServer.getInstance().getPacketRouter(), new JID(Fixtures.XMPP_DOMAIN));
 
         // Assert: the room is told away from the thread that closed the session.
-        final long until = System.currentTimeMillis() + 5_000;
-        while (outboundPhaseOf(roomA) == FMUCFederation.Phase.FEDERATED && System.currentTimeMillis() < until) {
-            Thread.sleep(20);
-        }
+        FMUCTestHarness.awaitFromAnotherThread(() -> outboundPhaseOf(roomA), phase -> phase != FMUCFederation.Phase.FEDERATED);
         assertAll(
             () -> assertEquals(FMUCFederation.Phase.WAITING, outboundPhaseOf(roomA), "a presence of a room that Stream Management dropped unacknowledged must interrupt that room's federation with the room it was sent to, so that a join repairs it"),
             () -> assertEquals(FMUCFederation.Phase.FEDERATED, outboundPhaseOf(roomB), "the federation of a room of another service, which sent nothing that was dropped, must stand"));

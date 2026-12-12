@@ -684,7 +684,9 @@ class FMUCHandler
                     return true;
                 }
                 // Any other error is not a failure of the link (R55): it is logged and changes nothing.
-                Log.debug( "(room: '{}'): An error returned by '{}' is not a failure of the link, and changes nothing: {}", room.getJID(), stanza.getFrom(), stanza.toXML() );
+                if ( Log.isDebugEnabled() ) {
+                    Log.debug( "(room: '{}'): An error returned by '{}' is not a failure of the link, and changes nothing: {}", room.getJID(), stanza.getFrom(), stanza.toXML() );
+                }
                 return true;
             }
             linkFailed( federation, FMUCCause.returnedWithError( stanza.getElement().getName(), condition.toXMPP() ) );
@@ -718,7 +720,9 @@ class FMUCHandler
                 return false;
             }
             if ( outbound.isPeerWithoutFmuc() ) {
-                Log.trace( "(room: '{}'): Dropping a stanza without FMUC from '{}', whose server does not implement FMUC: {}", room.getJID(), outbound.getPeer(), stanza.toXML() );
+                if ( Log.isTraceEnabled() ) {
+                    Log.trace( "(room: '{}'): Dropping a stanza without FMUC from '{}', whose server does not implement FMUC: {}", room.getJID(), outbound.getPeer(), stanza.toXML() );
+                }
                 return true;
             }
             final FMUCState.PendingAnswer pending = state.pending;
@@ -803,7 +807,9 @@ class FMUCHandler
             final PacketError.Condition condition = answer.getType() == IQ.Type.error ? conditionOf( answer ) : null;
             final boolean generatedHere = answer.getType() == IQ.Type.error && isGeneratedByThisServer( answer );
             if ( !federation.isProbePending( answer.getID() ) ) {
-                Log.debug( "(room: '{}'): Ignoring an answer from '{}' that matches no pending probe: {}", room.getJID(), answer.getFrom(), answer.toXML() );
+                if ( Log.isDebugEnabled() ) {
+                    Log.debug( "(room: '{}'): Ignoring an answer from '{}' that matches no pending probe: {}", room.getJID(), answer.getFrom(), answer.toXML() );
+                }
                 if ( federation.getPhase() == FMUCFederation.Phase.WAITING && !generatedHere && ( condition == null || !NOT_FROM_THE_PEER.contains( condition ) ) ) {
                     // It confirms nothing, but it came from the peer's server: a room that waits to join again into a
                     // link that it had not heard from need not wait any longer (R14). After a silent outage the
@@ -1363,7 +1369,9 @@ class FMUCHandler
                     // What the room shows of an occupant known through a node (its join, update, rename, leave, message or
                     // subject change) is passed on by this handler when it accepts it from that node (R22), with the author
                     // and identity it came with; the room's broadcast of it is not sent a second time.
-                    Log.trace( "(room: '{}'): Not propagating a stanza of an occupant known through another node; it was passed on when it was accepted: {}", room.getJID(), stanza.toXML() );
+                    if ( Log.isTraceEnabled() ) {
+                        Log.trace( "(room: '{}'): Not propagating a stanza of an occupant known through another node; it was passed on when it was accepted: {}", room.getJID(), stanza.toXML() );
+                    }
                 } else if ( stanza instanceof Message && FMUCPrivateMessages.isPrivateMessage( (Message) stanza ) ) {
                     privateMessages.sendPrivateMessage( (Message) stanza, sender );
                 } else if ( stanza instanceof Presence ) {
@@ -1380,7 +1388,9 @@ class FMUCHandler
                     && ((Message) stanza).getBody() == null && stanza.getElement().element( "subject" ) == null ) {
                     // A groupchat message with neither body nor subject (a chat state, a marker) is not one of the forms of
                     // the wire format: a peer of this profile drops it as malformed (R43), so it is not sent at all.
-                    Log.trace( "(room: '{}'): Not propagating a groupchat message without body or subject: {}", room.getJID(), stanza.toXML() );
+                    if ( Log.isTraceEnabled() ) {
+                        Log.trace( "(room: '{}'): Not propagating a groupchat message without body or subject: {}", room.getJID(), stanza.toXML() );
+                    }
                 } else if ( stanza instanceof Message && ((Message) stanza).getType() == Message.Type.groupchat ) {
                     final Message message = (Message) stanza;
                     String identity = null;
@@ -1391,7 +1401,9 @@ class FMUCHandler
                     }
                     sendToFederatedNodes( message, sender, identity );
                 } else {
-                    Log.trace( "(room: '{}'): Not propagating a stanza that is neither a presence nor a groupchat message: {}", room.getJID(), stanza.toXML() );
+                    if ( Log.isTraceEnabled() ) {
+                        Log.trace( "(room: '{}'): Not propagating a stanza that is neither a presence nor a groupchat message: {}", room.getJID(), stanza.toXML() );
+                    }
                 }
             } catch ( final RuntimeException e ) {
                 Log.warn( "(room: '{}'): An exception occurred while passing a stanza on to federated rooms. The room goes on as an ordinary room.", room.getJID(), e );
@@ -1617,10 +1629,14 @@ class FMUCHandler
                 if ( synchroniser.processWhileWaiting( outbound, stanza, parsed ) ) {
                     break;
                 }
-                Log.debug( "(room: '{}'): Ignoring a stanza from '{}', which this room awaits to join again: {}", room.getJID(), parsed.peer(), stanza.toXML() );
+                if ( Log.isDebugEnabled() ) {
+                    Log.debug( "(room: '{}'): Ignoring a stanza from '{}', which this room awaits to join again: {}", room.getJID(), parsed.peer(), stanza.toXML() );
+                }
                 break;
             default:
-                Log.debug( "(room: '{}'): Ignoring a stanza from '{}', which this room awaits to join again: {}", room.getJID(), parsed.peer(), stanza.toXML() );
+                if ( Log.isDebugEnabled() ) {
+                    Log.debug( "(room: '{}'): Ignoring a stanza from '{}', which this room awaits to join again: {}", room.getJID(), parsed.peer(), stanza.toXML() );
+                }
                 break;
         }
     }
@@ -1746,7 +1762,9 @@ class FMUCHandler
             final JID peer = parsed.peer();
             final JID outboundPeer = room.getOutboundPeer() == null ? null : room.getOutboundPeer().asBareJID();
             if ( peerPolicy.isPermittedOrOutboundPeer( peer ) ) {
-                Log.debug( "(room: '{}'): Answering a stanza from '{}', with which this room is not federated, with an end notice: {}", room.getJID(), peer, stanza.toXML() );
+                if ( Log.isDebugEnabled() ) {
+                    Log.debug( "(room: '{}'): Answering a stanza from '{}', with which this room is not federated, with an end notice: {}", room.getJID(), peer, stanza.toXML() );
+                }
                 sendStrayEndNotice( peer, !peer.equals( outboundPeer ) );
                 return;
             }
@@ -2659,7 +2677,9 @@ class FMUCHandler
         // back in another way than it first arrived.
         final String identity = parsed.originId();
         if ( messageIdentity.remembered( identity, stripped ) != null ) {
-            Log.trace( "(room: '{}'): Dropping a message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
+            if ( Log.isTraceEnabled() ) {
+                Log.trace( "(room: '{}'): Dropping a message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
+            }
             return;
         }
         // The identity is kept with the history and the conversation log as the room's own stanza-id. A message without

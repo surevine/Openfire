@@ -329,7 +329,9 @@ class FMUCMessageIdentity
             }
             final String identity = parsed.originId();
             if ( remembered( identity, message ) != null ) {
-                Log.trace( "(room: '{}'): Dropping a history message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
+                if ( Log.isTraceEnabled() ) {
+                    Log.trace( "(room: '{}'): Dropping a history message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
+                }
                 continue;
             }
             if ( parsed.delayStamp() == null ) {
@@ -342,7 +344,9 @@ class FMUCMessageIdentity
             if ( forgottenUntil != null && !parsed.delayStamp().isAfter( forgottenUntil ) ) {
                 // R28: the room may have delivered a message this old and no longer recognise it, because it has left
                 // the room's history or its memory of messages. Delivering it again would show it twice.
-                Log.debug( "(room: '{}'): Dropping a history message from '{}' dated {}, no later than {}: the room may have delivered it and no longer recognises it: {}", room.getJID(), node, parsed.delayStamp(), forgottenUntil, message.toXML() );
+                if ( Log.isDebugEnabled() ) {
+                    Log.debug( "(room: '{}'): Dropping a history message from '{}' dated {}, no later than {}: the room may have delivered it and no longer recognises it: {}", room.getJID(), node, parsed.delayStamp(), forgottenUntil, message.toXML() );
+                }
                 continue;
             }
             final String refusal = handler.peerPolicy().historyRefusal( node, parsed );

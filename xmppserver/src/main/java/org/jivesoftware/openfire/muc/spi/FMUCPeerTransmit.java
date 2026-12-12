@@ -537,7 +537,9 @@ final class FMUCPeerTransmit
                     }
                 }
                 try {
-                    Log.trace( "Sending to '{}': {}", peerDomain, stanza.toXML() );
+                    if ( Log.isTraceEnabled() ) {
+                        Log.trace( "Sending to '{}': {}", peerDomain, stanza.toXML() );
+                    }
                     outbox.send( stanza );
                 } catch ( final RuntimeException | LinkageError e ) {
                     Log.warn( "An exception occurred while sending an FMUC stanza to '{}'.", stanza.getTo(), e );

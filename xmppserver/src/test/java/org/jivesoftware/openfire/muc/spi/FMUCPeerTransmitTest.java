@@ -332,6 +332,30 @@ public class FMUCPeerTransmitTest
 
     @Test
     @Tag("fmuc-R82")
+    public void repairThatStartsAfterADiscardIsWrittenAfterRepairsThatStartedBeforeIt() {
+        // Arrange: a window of a third room is outstanding, and the repairs of two room pairs wait behind the rest of it, room A's first.
+        submitRepair(new JID("cove@" + ROOM.getDomain()), new JID("cove@" + PEER_DOMAIN), "first", WINDOW + 1, Traffic.CATCH_UP);
+        transmit.drain();
+        submitRepair(ROOM_A, PEER_A, "a", 2, Traffic.CATCH_UP);
+        submitRepair(ROOM_B, PEER_B, "b", 2, Traffic.JOIN_ANSWER);
+
+        // Act: room A's repair is discarded, and a new one of room A starts, before anything more is written.
+        transmit.discardRepairs(ROOM_A, PEER_A);
+        submitRepair(ROOM_A, PEER_A, "again", 2, Traffic.JOIN_ANSWER);
+        answerLastWindowProbe();
+        transmit.drain();
+        answerLastWindowProbe();
+        transmit.drain();
+
+        // Assert
+        final List<String> expected = new ArrayList<>(ids("first", 1, WINDOW + 1));
+        expected.addAll(ids("b", 1, 2));
+        expected.addAll(ids("again", 1, 2));
+        assertEquals(expected, writtenWithout(FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX), "repairs are written in the order in which they started: room A's new repair started after room B's, whatever room A had queued before");
+    }
+
+    @Test
+    @Tag("fmuc-R82")
     public void discardingRepairsOfARoomPairThatHasNoneChangesNothing() {
         // Arrange
         submitRepair(ROOM_B, PEER_B, "b", WINDOW + 2, Traffic.CATCH_UP);

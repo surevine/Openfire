@@ -434,47 +434,16 @@ class FMUCHandler
      * @param transmitter takes the stanzas that the handler sends to other FMUC nodes.
      */
     FMUCHandler(@Nonnull FMUCRoom room, @Nonnull FMUCOutbox outbox, @Nonnull Clock clock, @Nonnull Supplier<FMUCSettings> settings, @Nonnull FMUCTransmitter transmitter) {
-        this( room, outbox, clock, FMUCSettings.Source.same( settings ), transmitter, FMUCHighWaterMarkStore.NONE );
-    }
-
-    /**
-     * Creates a handler that operates on an abstraction of a room, sends through the given sender and keeps the room's
-     * high-water mark in the given store, which allows it to be used without a running server. It has state of its
-     * own. Its deadlines are acted on only when its caller invokes {@link #tick(Instant)}.
-     *
-     * @param room what the handler needs from the room for which it operates.
-     * @param outbox answers an IQ request while FMUC is off, which is not queued.
-     * @param clock the source of the current time.
-     * @param settings the source of the durations and limits that govern the federations with each peer server.
-     * @param transmitter takes the stanzas that the handler sends to other FMUC nodes.
-     * @param marks where the room's high-water mark is kept across a restart.
-     */
-    FMUCHandler(@Nonnull FMUCRoom room, @Nonnull FMUCOutbox outbox, @Nonnull Clock clock, @Nonnull FMUCSettings.Source settings, @Nonnull FMUCTransmitter transmitter, @Nonnull FMUCHighWaterMarkStore marks) {
-        this( room, outbox, clock, settings, transmitter, marks, peerDomain -> FMUCLinkCloseSource.SessionState.NONE );
+        this( room, outbox, clock, FMUCSettings.Source.same( settings ), transmitter, FMUCHighWaterMarkStore.NONE,
+            peerDomain -> FMUCLinkCloseSource.SessionState.NONE, ( peerDomain, probeSentAt, now ) -> false );
     }
 
     /**
      * Creates a handler that operates on an abstraction of a room, sends through the given sender, keeps the room's
-     * high-water mark in the given store and reads the state of the outgoing session to each peer server from the given
-     * source, which allows it to be used without a running server. It has state of its own. Its deadlines are acted on
-     * only when its caller invokes {@link #tick(Instant)}.
-     *
-     * @param room what the handler needs from the room for which it operates.
-     * @param outbox answers an IQ request while FMUC is off, which is not queued.
-     * @param clock the source of the current time.
-     * @param settings the source of the durations and limits that govern the federations with each peer server.
-     * @param transmitter takes the stanzas that the handler sends to other FMUC nodes.
-     * @param marks where the room's high-water mark is kept across a restart.
-     * @param outgoingSessions returns the state of the outgoing session to a peer server's domain (R90).
-     */
-    FMUCHandler(@Nonnull FMUCRoom room, @Nonnull FMUCOutbox outbox, @Nonnull Clock clock, @Nonnull FMUCSettings.Source settings, @Nonnull FMUCTransmitter transmitter, @Nonnull FMUCHighWaterMarkStore marks, @Nonnull Function<String, FMUCLinkCloseSource.SessionState> outgoingSessions) {
-        this( room, outbox, clock, settings, transmitter, marks, outgoingSessions, (peerDomain, probeSentAt, now) -> false );
-    }
-
-    /**
-     * Creates a handler as {@link #FMUCHandler(FMUCRoom, FMUCOutbox, Clock, FMUCSettings.Source, FMUCTransmitter,
-     * FMUCHighWaterMarkStore, Function)} does, that asks the given closer to close the outgoing session to a peer
-     * server over which a probe went unanswered (R91).
+     * high-water mark in the given store, reads the state of the outgoing session to each peer server from the given
+     * source and asks the given closer to close the outgoing session to a peer server over which a probe went
+     * unanswered (R91), which allows it to be used without a running server. It has state of its own. Its deadlines are
+     * acted on only when its caller invokes {@link #tick(Instant)}.
      *
      * @param room what the handler needs from the room for which it operates.
      * @param outbox answers an IQ request while FMUC is off, which is not queued.
@@ -1331,21 +1300,6 @@ class FMUCHandler
     {
         synchronized ( state ) {
             return isStoppedByClustering() ? LocaleUtils.getLocalizedString( "muc.room.federation.unavailable.clustering" ) : null;
-        }
-    }
-
-    /**
-     * Starts federation, which will cause a federation attempt with the outbound ('joined') node, if one is configured,
-     * and there currently are occupants in the room.
-     */
-    public void startOutbound()
-    {
-        synchronized ( state ) {
-            if ( !isEnabled() ) {
-                return;
-            }
-            synchroniser.attemptOutbound();
-            afterChange();
         }
     }
 
@@ -3538,9 +3492,10 @@ class FMUCHandler
 
     /**
      * Ends a join that is in progress with the room that this room joins, as an administrator's stop does: the peer is
-     * sent an end notice and the room tries again after the retry interval.
+     * sent an end notice and the room tries again after the retry interval. Nothing in the server calls it; the tests
+     * use it to have the handler queue an end notice.
      */
-    public void abortOutboundJoinProgress()
+    void abortOutboundJoinProgress()
     {
         synchronized ( state ) {
             if ( !isEnabled() ) {

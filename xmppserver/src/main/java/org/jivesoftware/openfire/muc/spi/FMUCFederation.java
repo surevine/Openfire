@@ -392,16 +392,6 @@ final class FMUCFederation implements Serializable
     }
 
     /**
-     * Returns whether nothing was heard from the peer since the link last failed or a join request went unanswered, so
-     * that the link is probed before the room asks to join again (R14).
-     *
-     * @return true when the link is silent.
-     */
-    boolean isLinkSilent() {
-        return supervisor.isSilent();
-    }
-
-    /**
      * Clears the bookkeeping of probes: no probe awaits an answer and no stanza awaits a probe.
      */
     private void clearProbes() {

@@ -334,19 +334,6 @@ public final class FMUCServiceCoordinator
         return source != null && source.closeStalledOutgoingSession(peerDomain, probeSentAt, now);
     }
 
-    /**
-     * Returns what the rooms of the service have waiting to be written to a peer server, for whatever supervises the
-     * links to that server: how many stanzas wait, how many of them are repair stanzas, whether a window of repair
-     * stanzas awaits the peer's confirmation, and whether the bound on what may wait is reached.
-     *
-     * @param peerDomain the domain of the peer's group chat service.
-     * @return the backlog, which is empty when nothing waits for that server.
-     */
-    @Nonnull
-    FMUCPeerTransmit.Backlog getBacklog(@Nonnull final String peerDomain) {
-        return transmitter.backlog(peerDomain);
-    }
-
     // ================================================================================================================
     // State
     // ================================================================================================================

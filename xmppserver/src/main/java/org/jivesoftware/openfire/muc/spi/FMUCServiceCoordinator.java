@@ -16,6 +16,7 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.jivesoftware.openfire.XMPPServer;
+import org.jivesoftware.openfire.cluster.ClusterManager;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MultiUserChatService;
@@ -643,6 +644,50 @@ public final class FMUCServiceCoordinator
             XMPPServer.getInstance().getPacketRouter().route(answerForMissingRoom);
         }
         return true;
+    }
+
+    /**
+     * Hands a presence or message without an 'fmuc' element to the FMUC handler of the room it is addressed to, when
+     * it comes from that room's outbound peer, so that the room can tell that the peer's server does not implement FMUC
+     * (R14). Returns false at once when FMUC is switched off for the server or clustering is started, for an IQ or an
+     * error, for a stanza from
+     * this service's own domain, and for a room that is not in memory or whose outbound peer is another room; only then
+     * is the room locked.
+     *
+     * @param packet a stanza without an 'fmuc' element, addressed to a room of this service.
+     * @return true when the room's FMUC handler processed the stanza, which is then not to be processed further.
+     */
+    boolean processStanzaWithoutFmuc(@Nonnull final Packet packet) {
+        if (!FMUC_ENABLED.getValue() || packet instanceof IQ || "error".equals(packet.getElement().attributeValue("type"))
+            || ClusterManager.isClusteringStarted()) {
+            // While clustering is started no room federates (R81), and a look-up in the room cache is not local.
+            return false;
+        }
+        final JID to = packet.getTo();
+        final JID from = packet.getFrom();
+        if (to == null || to.getNode() == null || from == null || from.getNode() == null || service.getServiceDomain().equals(from.getDomain())) {
+            return false;
+        }
+        final MUCRoom candidate = rooms.get(to.getNode());
+        if (candidate == null || candidate.getFmucOutboundNode() == null || !from.asBareJID().equals(candidate.getFmucOutboundNode().asBareJID())) {
+            return false;
+        }
+        final Lock lock = service.getChatRoomLock(to.getNode());
+        lock.lock();
+        try {
+            final MUCRoom room = rooms.get(to.getNode());
+            if (room == null) {
+                return false;
+            }
+            final boolean claimed = handlerFor(room).processStanzaWithoutFmuc(packet);
+            if (claimed) {
+                // Ensure that other cluster nodes see the changes applied by the method above.
+                service.syncChatRoom(room);
+            }
+            return claimed;
+        } finally {
+            lock.unlock();
+        }
     }
 
     /**

@@ -811,6 +811,55 @@ class FMUCHandler
     }
 
     /**
+     * Processes a presence or message without an 'fmuc' element from the room's outbound peer (R14). While the room is
+     * joining that peer, such a stanza that is not an error shows that the peer's server does not implement FMUC: it
+     * took the join request for an ordinary join, and answers as a group chat service answers a user (a self-presence,
+     * history, the subject). The room then leaves that room as an ordinary user leaves, logs a warning, records why for
+     * the Federation page, and does not ask to join it again until its federation settings change. Once that is known,
+     * further stanzas without an 'fmuc' element from that room are claimed and dropped.
+     *
+     * An Openfire peer is not taken for such a server: with FMUC off it claims a join request and sends nothing back,
+     * and with FMUC on every answer carries an 'fmuc' element (R78).
+     *
+     * @param stanza a stanza without an 'fmuc' element, addressed to the room.
+     * @return true when the stanza is from the outbound peer and was processed here; false when it is not FMUC's.
+     */
+    boolean processStanzaWithoutFmuc( @Nonnull final Packet stanza )
+    {
+        synchronized ( state ) {
+            if ( !isEnabled() || stanza.getFrom() == null || stanza instanceof IQ || "error".equals( stanza.getElement().attributeValue( "type" ) ) ) {
+                return false;
+            }
+            final FMUCFederation outbound = state.getOutbound();
+            if ( outbound == null || !outbound.getPeer().equals( stanza.getFrom().asBareJID() ) ) {
+                return false;
+            }
+            if ( outbound.isPeerWithoutFmuc() ) {
+                Log.trace( "(room: '{}'): Dropping a stanza without FMUC from '{}', whose server does not implement FMUC: {}", room.getJID(), outbound.getPeer(), stanza.toXML() );
+                return true;
+            }
+            final FMUCState.PendingAnswer pending = state.pending;
+            if ( outbound.getPhase() != FMUCFederation.Phase.JOINING || pending == null ) {
+                return false;
+            }
+            final JID peer = outbound.getPeer();
+            final Presence leave = new Presence( Presence.Type.unavailable );
+            leave.setFrom( new JID( room.getJID().getNode(), room.getJID().getDomain(), pending.requestNickname ) );
+            leave.setTo( new JID( peer.getNode(), peer.getDomain(), pending.requestNickname ) );
+            send( leave );
+            state.pending = null;
+            final Instant now = clock.instant();
+            outbound.peerWithoutFmuc( FMUCCause.PEER_WITHOUT_FMUC, now, settingsFor( outbound ) );
+            discardRepairs( peer );
+            if ( FMUCDropLog.PEERS_WITHOUT_FMUC.shouldWarn( peer.getDomain(), now ) ) {
+                Log.warn( "(room: '{}'): The server of '{}', the room to join, does not implement FMUC: it took the join request for an ordinary join. The room left it, and will not ask to join it again until its federation settings change.", room.getJID(), peer );
+            }
+            afterChange();
+            return true;
+        }
+    }
+
+    /**
      * Acts on a failure of the link to a peer (R55). While the request is the only thing sent (Joining), the join has
      * failed and the room is Waiting (R13). A Federated federation is interrupted (R56): nothing more is sent to the
      * peer, its occupants stay listed (R57), a joining room joins again after the retry interval and a joined room
@@ -1411,7 +1460,11 @@ class FMUCHandler
                 }
             }
 
-            // A change to the room's federation settings causes an immediate attempt (R14).
+            // A change to the room's federation settings causes an immediate attempt (R14), also to a peer that was
+            // found not to implement FMUC.
+            if ( state.getOutbound() != null ) {
+                state.getOutbound().settingsChanged();
+            }
             synchroniser.attemptOutbound();
             afterChange();
         }

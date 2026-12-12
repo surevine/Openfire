@@ -40,7 +40,8 @@ import java.util.Set;
  * This is the one class that performs the operations of federated group chat (XEP-0289) on a room: admitting, updating,
  * renaming and removing the occupants that another node announces, and applying the messages, subjects and history
  * that another node sends. Those operations are not public methods of the room, so this class is in the room's
- * package. It is public only because the FMUC handler, in another package, creates it.
+ * package. It is public only because the FMUC handler, in another package, obtains it; it is built only through
+ * {@link #of(MUCRoom, FMUCRoom.Access)}, with a key that only that package holds.
  *
  * @author Matthew Vivian
  */
@@ -48,13 +49,22 @@ public final class MUCRoomFMUCAdapter implements FMUCRoom
 {
     private final MUCRoom room;
 
+    private MUCRoomFMUCAdapter(@Nonnull final MUCRoom room) {
+        this.room = room;
+    }
+
     /**
-     * Creates an adapter for a room.
+     * Returns the view of a room through which FMUC performs the operations of federation on it.
      *
      * @param room the room.
+     * @param access the key that only the package {@code org.jivesoftware.openfire.muc.spi} holds.
+     * @return the view of the room.
+     * @throws NullPointerException when the key is null.
      */
-    public MUCRoomFMUCAdapter(@Nonnull final MUCRoom room) {
-        this.room = room;
+    @Nonnull
+    public static FMUCRoom of(@Nonnull final MUCRoom room, @Nonnull final FMUCRoom.Access access) {
+        Objects.requireNonNull(access, "Only FMUC may build the federation view of a room.");
+        return new MUCRoomFMUCAdapter(Objects.requireNonNull(room));
     }
 
     @Override

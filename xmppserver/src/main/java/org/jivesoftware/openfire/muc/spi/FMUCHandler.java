@@ -371,7 +371,7 @@ class FMUCHandler
      * @param coordinator the coordinator of the room's service, or null when the service has none.
      */
     FMUCHandler(@Nonnull MUCRoom chatroom, @Nullable FMUCServiceCoordinator coordinator) {
-        this.room = new MUCRoomFMUCAdapter(chatroom);
+        this.room = MUCRoomFMUCAdapter.of( chatroom, FMUCRoom.Access.GRANTED );
         this.outbox = ROUTER_OUTBOX;
         this.clock = Clock.systemUTC();
         this.settings = coordinator == null ? peerDomain -> FMUCSettings.fromProperties() : coordinator.getSettings();

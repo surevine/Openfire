@@ -704,6 +704,8 @@ class FMUCHandler
             send( FMUCStanzas.probe( room.getJID(), federation.getPeer(), ((FMUCFederation.SendProbe) action).id() ) );
         } else if ( action instanceof FMUCFederation.Interrupted ) {
             logInterrupted( federation, ((FMUCFederation.Interrupted) action).cause() );
+            // What is not yet sent of a repair is stale: the peer would drop it, and the next probe and join request would wait behind it.
+            discardRepairs( federation.getPeer() );
         } else if ( action instanceof FMUCFederation.CloseStalledSession close ) {
             // R91: the connection that the unanswered probe went over may be stalled; what the room sends next opens a
             // new one. The source logs the close, once for all the rooms whose probes went over that connection.
@@ -1647,6 +1649,7 @@ class FMUCHandler
         }
         state.pending = null;
         outbound.ended( FMUCCause.LAST_CONTRIBUTED_OCCUPANT_LEFT, false, false, clock.instant(), settingsFor( outbound ) );
+        discardRepairs( outbound.getPeer() );
         Log.info( "(room: '{}'): The federation with '{}' is over: the last occupant that this room contributes left.", room.getJID(), peer );
         removeOccupantsThrough( peer, null );
     }
@@ -1673,6 +1676,7 @@ class FMUCHandler
         send( FMUCStanzas.endNotice( room.getJID(), peer, false ) );
         state.pending = null;
         outbound.ended( cause, retry && !contributed.isEmpty(), false, now, settingsFor( outbound ) );
+        discardRepairs( outbound.getPeer() );
         Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), peer, cause );
         removeOccupantsThrough( peer, null );
     }
@@ -2148,6 +2152,7 @@ class FMUCHandler
                 synchroniser.sendJoinRequest( outbound, remaining.get( 0 ) );
             } else {
                 outbound.ended( FMUCCause.JOIN_OCCUPANT_REFUSED_FOR_NICKNAME, false, false, clock.instant(), settingsFor( outbound ) );
+                discardRepairs( outbound.getPeer() );
                 Log.info( "(room: '{}'): The room no longer federates with '{}': no occupant is left to federate.", room.getJID(), peer );
                 removeOccupantsThrough( peer, null );
             }
@@ -2273,6 +2278,7 @@ class FMUCHandler
         Log.info( "(room: '{}'): The last occupant of '{}' left. The federation with it is over.", room.getJID(), node );
         state.removeInbound( node );
         federation.ended( FMUCCause.LAST_JOINING_OCCUPANT_LEFT, false, false, clock.instant(), settingsFor( federation ) );
+        discardRepairs( federation.getPeer() );
         send( FMUCStanzas.endNotice( room.getJID(), node, true ) );
     }
 
@@ -2890,6 +2896,18 @@ class FMUCHandler
         transmitter.supersedeAnswer( room.getJID(), peer );
     }
 
+    /**
+     * Discards what is not yet sent of the repairs for a peer (the answer to its join request, the catch-up after a
+     * join): the federation with it was interrupted or ended, or the room is about to ask it to join. Live stanzas
+     * that wait behind them, such as an end notice, are kept in their order, and are sent without waiting any longer.
+     *
+     * @param peer the bare address of the peer room.
+     */
+    void discardRepairs( @Nonnull final JID peer )
+    {
+        transmitter.discardRepairs( room.getJID(), peer );
+    }
+
     // ================================================================================================================
     // Ending
     // ================================================================================================================
@@ -2907,6 +2925,7 @@ class FMUCHandler
         send( FMUCStanzas.endNotice( room.getJID(), peer, true ) );
         state.removeInbound( peer );
         inbound.ended( cause, false, false, clock.instant(), settingsFor( inbound ) );
+        discardRepairs( inbound.getPeer() );
         Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), peer, cause );
         removeOccupantsThrough( peer, null );
     }
@@ -2929,12 +2948,14 @@ class FMUCHandler
         if ( federation.getRole() == FMUCFederation.Role.JOINED ) {
             state.removeInbound( peer );
             federation.ended( FMUCCause.ENDED_BY_JOINING_ROOM, false, false, now, settingsFor( federation ) );
+            discardRepairs( federation.getPeer() );
             Log.info( "(room: '{}'): The room '{}' ended its federation with this room.", room.getJID(), peer );
             removeOccupantsThrough( peer, null );
             return;
         }
         final boolean retry = !contributedTo( peer ).isEmpty();
         federation.ended( FMUCCause.ENDED_BY_JOINED_ROOM, retry, retry, now, settingsFor( federation ) );
+        discardRepairs( federation.getPeer() );
         if ( retry ) {
             Log.info( "(room: '{}'): The room '{}' ended the federation with this room. Its occupants stay listed, and the room joins it again later.", room.getJID(), peer );
         } else {
@@ -2960,6 +2981,7 @@ class FMUCHandler
                 Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), inbound.getPeer(), cause );
             }
             inbound.ended( cause, false, false, now, settingsFor( inbound ) );
+            discardRepairs( inbound.getPeer() );
             state.removeInbound( inbound.getPeer() );
             peers.add( inbound.getPeer() );
         }
@@ -2977,6 +2999,7 @@ class FMUCHandler
                 Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), peer, cause );
             }
             outbound.ended( cause, false, false, now, settingsFor( outbound ) );
+            discardRepairs( outbound.getPeer() );
             state.setOutbound( null );
             peers.add( peer );
         }

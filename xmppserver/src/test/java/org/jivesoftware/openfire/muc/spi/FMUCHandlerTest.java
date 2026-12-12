@@ -162,6 +162,39 @@ public class FMUCHandlerTest
     }
 
     /**
+     * Answers, for the service of a peer server, every probe that the sender of a paced harness wrote after a window
+     * of repair stanzas, until no further window is released.
+     */
+    /**
+     * The probes that followed a window of repair stanzas, of those that were sent to a peer server so far.
+     */
+    private static List<IQ> windowProbesTo(FMUCTestHarness harness, String peerDomain) {
+        final List<IQ> result = new ArrayList<>();
+        for (final Packet stanza : harness.sent()) {
+            if (stanza instanceof IQ && stanza.getID() != null && stanza.getID().startsWith(FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX)
+                && stanza.getTo() != null && peerDomain.equals(stanza.getTo().getDomain())) {
+                result.add((IQ) stanza);
+            }
+        }
+        return result;
+    }
+
+    private static void releaseWindows(FMUCTestHarness harness, String peerDomain) {
+        final Set<String> answered = new HashSet<>();
+        boolean released = true;
+        while (released) {
+            released = false;
+            for (final Packet stanza : harness.sent()) {
+                if (stanza instanceof IQ && stanza.getID() != null && stanza.getID().startsWith(FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX)
+                    && stanza.getTo() != null && peerDomain.equals(stanza.getTo().getDomain()) && answered.add(stanza.getID())) {
+                    harness.transmitter.confirm(IQ.createResultIQ((IQ) stanza));
+                    released = true;
+                }
+            }
+        }
+    }
+
+    /**
      * The messages that carry a subject and no body that were sent to a room.
      */
     private List<Message> subjectsTo(JID node) {
@@ -4931,6 +4964,52 @@ public class FMUCHandlerTest
                 () -> assertTrue(Duration.between(h.handler.getOutboundFederation().getLastConfirmed(), probeSentAt).abs().compareTo(Duration.ofSeconds(1)) <= 0,
                     "the answer to the probe that followed the catch-up moves it to the time that probe was sent (" + probeSentAt + "), but it was " + h.handler.getOutboundFederation().getLastConfirmed()));
         }
+
+        @Test
+        @Tag("fmuc-R63")
+        @Tag("fmuc-R82")
+        public void testCatchUpThatTheQueueBoundRefusesIsSentBackByTheNextJoin() {
+            // Arrange: a sender that holds five stanzas for a peer server, two of which are taken by the repair of another room.
+            final FMUCTestHarness paced = new FMUCTestHarness(2, 5);
+            final JID otherRoom = new JID("anchor@" + ROOM.getDomain());
+            final JID otherPeer = new JID("anchor@" + NORTH.getDomain());
+            final MUCOccupant ada = paced.federateWithNorth(paced.peerPresence(NORTH, "Ben", BEN, ""));
+            paced.clock.advance(Duration.ofSeconds(10));
+            paced.localSays(ada, "m1", "while down 1");
+            paced.returnUndelivered(paced.messagesTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+            for (int i = 2; i <= 5; i++) {
+                paced.localSays(ada, "m" + i, "while down " + i);
+            }
+            for (int i = 1; i <= 4; i++) {
+                paced.transmitter.submit(message("<message type='groupchat' from='" + otherRoom + "/Zoe' to='" + otherPeer + "' id='other-" + i + "'><body>other " + i + "</body></message>"), FMUCPeerTransmit.Traffic.CATCH_UP);
+            }
+            assertEquals(2, paced.transmitter.backlog(NORTH.getDomain()).queued(), "scenario: two stanzas of the other room wait for their window to be confirmed");
+            final List<IQ> windowOfTheOtherRoom = windowProbesTo(paced, NORTH.getDomain());
+            paced.forget();
+
+            // Act: the join completes, and the fourth message of the catch-up finds the queue full.
+            paced.elapseUntilProbeIsAnswered(NORTH, paced.settings.get().retryInitial().plusSeconds(2));
+            paced.receive(paced.peerPresence(NORTH, "Ben", BEN, ""));
+            paced.receive(paced.joinSubject(NORTH, "", START.minusSeconds(3600)));
+            final FMUCFederation.Phase afterTheRefusal = paced.handler.getOutboundFederation().getPhase();
+            final long refused = paced.transmitter.backlog(NORTH.getDomain()).refused();
+            windowOfTheOtherRoom.forEach(probe -> paced.transmitter.confirm(IQ.createResultIQ(probe)));
+            releaseWindows(paced, NORTH.getDomain());
+            paced.forget();
+            paced.elapseUntilProbeIsAnswered(NORTH, paced.settings.get().retryMax().plusSeconds(2));
+            paced.receive(paced.peerPresence(NORTH, "Ben", BEN, ""));
+            paced.receive(paced.joinSubject(NORTH, "", START.minusSeconds(3600)));
+            releaseWindows(paced, NORTH.getDomain());
+
+            // Assert
+            final List<String> sentBack = paced.messagesTo(NORTH).stream().map(Message::getBody).filter(java.util.Objects::nonNull).collect(Collectors.toList());
+            assertAll(
+                () -> assertTrue(refused > 0, "scenario: a stanza of the catch-up must be refused"),
+                () -> assertEquals(Phase.WAITING, afterTheRefusal, "a catch-up stanza that is refused is a failure of the link (R55)"),
+                () -> assertEquals(List.of("while down 1", "while down 2", "while down 3", "while down 4", "while down 5"), sentBack,
+                    "the next join sends back every message that the peer missed, in order, also those that the first catch-up had queued or been refused"));
+        }
+
         @Test
         @Tag("fmuc-R63")
         public void testAfterItsFirstJoinTheJoiningNodeSendsWhatWasSaidSinceItsFirstAttempt() {
@@ -5326,6 +5405,149 @@ public class FMUCHandlerTest
             h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_timeout);
 
             assertEquals(Phase.WAITING, outboundPhase(), "a failure interrupts the federation at once");
+        }
+
+        /**
+         * A harness whose sender paces repairs eight at a time, with a federation with North that failed while Ada said
+         * thirty messages, and was joined again: the first window of the catch-up is written, and the rest waits for
+         * the window to be confirmed.
+         *
+         * @return the harness, of which what was sent before the catch-up is forgotten.
+         */
+        private FMUCTestHarness pacedWithACatchUpUnderWay() {
+            final FMUCTestHarness paced = new FMUCTestHarness(8, FMUCPeerTransmit.QUEUE_BOUND);
+            paced.room.historyLimit = 50;
+            final MUCOccupant ada = paced.federateWithNorth(paced.peerPresence(NORTH, "Ben", BEN, ""));
+            paced.clock.advance(Duration.ofSeconds(10));
+            paced.localSays(ada, "m0", "into the outage");
+            paced.returnUndelivered(paced.messagesTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+            for (int i = 1; i <= 30; i++) {
+                paced.localSays(ada, "m" + i, "while down " + i);
+            }
+            paced.forget();
+            paced.elapseUntilProbeIsAnswered(NORTH, paced.settings.get().retryInitial().plusSeconds(2));
+            paced.forget();
+            paced.receive(paced.peerPresence(NORTH, "Ben", BEN, ""));
+            paced.receive(paced.joinSubject(NORTH, "", START.minusSeconds(3600)));
+            assertEquals(23, paced.transmitter.backlog(NORTH.getDomain()).repairs(), "scenario: the catch-up must be paced, with 23 of its 31 messages left queued");
+            return paced;
+        }
+
+        @Test
+        @Tag("fmuc-R56")
+        @Tag("fmuc-R82")
+        public void testCatchUpThatIsNotYetSentIsDiscardedWhenTheFederationIsInterrupted() {
+            // Arrange
+            final FMUCTestHarness paced = pacedWithACatchUpUnderWay();
+            final Message written = paced.messagesTo(NORTH).get(0);
+            final List<IQ> windowOfTheFirstCatchUp = windowProbesTo(paced, NORTH.getDomain());
+            paced.forget();
+
+            // Act: the link fails again: a message of the catch-up that was written comes back.
+            paced.clock.advance(Duration.ofSeconds(1));
+            paced.returnUndelivered(written, PacketError.Condition.remote_server_timeout);
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.WAITING, paced.handler.getOutboundFederation().getPhase(), "scenario: the failure interrupts the federation"),
+                () -> assertEquals(0, paced.transmitter.backlog(NORTH.getDomain()).repairs(), "the catch-up of a federation that was interrupted is stale: nothing of it stays queued ahead of the probe and the join request that re-establish the federation"));
+
+            // The probe and the join request that follow are written at once, and the join sends everything back.
+            paced.elapseUntilProbeIsAnswered(NORTH, paced.settings.get().retryInitial().plusSeconds(2));
+            assertEquals(1, paced.joinRequestsTo(NORTH).size(), "the join request is written without waiting for a window of the stale catch-up to be confirmed: " + describe(paced.sentTo(NORTH)));
+            paced.forget();
+            paced.receive(paced.peerPresence(NORTH, "Ben", BEN, ""));
+            paced.receive(paced.joinSubject(NORTH, "", START.minusSeconds(3600)));
+            windowOfTheFirstCatchUp.forEach(probe -> paced.transmitter.confirm(IQ.createResultIQ(probe)));
+            releaseWindows(paced, NORTH.getDomain());
+            final List<String> expected = new ArrayList<>(List.of("into the outage"));
+            for (int i = 1; i <= 30; i++) {
+                expected.add("while down " + i);
+            }
+            assertEquals(expected, paced.messagesTo(NORTH).stream().map(Message::getBody).filter(java.util.Objects::nonNull).collect(Collectors.toList()),
+                "the next join sends back every message of the outage, in order, the discarded ones included");
+        }
+
+        @Test
+        @Tag("fmuc-R51")
+        @Tag("fmuc-R82")
+        public void testCatchUpThatIsNotYetSentIsDiscardedWhenTheFederationIsEndedAndTheEndNoticeIsSentAtOnce() {
+            // Arrange
+            final FMUCTestHarness paced = pacedWithACatchUpUnderWay();
+            paced.forget();
+
+            // Act: the outbound peer is cleared.
+            paced.room.outboundPeer = null;
+            paced.handler.applyConfigurationChanges();
+
+            // Assert
+            assertAll(
+                () -> assertEquals(0, paced.transmitter.backlog(NORTH.getDomain()).queued(), "nothing stays queued for the peer of a federation that ended"),
+                () -> assertEquals(1, paced.endNoticesTo(NORTH).size(), "the end notice is written at once, not behind the catch-up: " + describe(paced.sentTo(NORTH))),
+                () -> assertEquals(List.of(), paced.messagesTo(NORTH).stream().map(Message::getBody).filter(java.util.Objects::nonNull).collect(Collectors.toList()), "no message of the catch-up is written after the federation ended"));
+        }
+
+        @Test
+        @Tag("fmuc-R51")
+        @Tag("fmuc-R82")
+        public void testCatchUpThatIsNotYetSentIsDiscardedWhenTheRoomIsDestroyed() {
+            // Arrange
+            final FMUCTestHarness paced = pacedWithACatchUpUnderWay();
+            paced.forget();
+
+            // Act
+            paced.handler.stop();
+
+            // Assert
+            assertAll(
+                () -> assertEquals(0, paced.transmitter.backlog(NORTH.getDomain()).queued(), "nothing stays queued for the peer of a room that was destroyed"),
+                () -> assertEquals(1, paced.endNoticesTo(NORTH).size(), "the end notice is written at once: " + describe(paced.sentTo(NORTH))));
+        }
+
+        @Test
+        @Tag("fmuc-R51")
+        @Tag("fmuc-R82")
+        public void testJoinAnswerThatIsNotYetSentIsDiscardedWhenTheJoinedSideEndsTheFederation() {
+            // Arrange: a joined room whose answer of twenty occupants is paced.
+            final FMUCTestHarness paced = new FMUCTestHarness(8, FMUCPeerTransmit.QUEUE_BOUND);
+            for (int i = 1; i <= 20; i++) {
+                paced.localJoins("Local" + i);
+            }
+            paced.acceptJoinFrom(WEST, "Cy");
+            final int repairsBefore = paced.transmitter.backlog(WEST.getDomain()).repairs();
+            paced.forget();
+
+            // Act: the room is taken off the list of permitted rooms.
+            paced.room.permittedNodes.remove(WEST);
+            paced.handler.applyConfigurationChanges();
+
+            // Assert
+            assertAll(
+                () -> assertTrue(repairsBefore > 0, "scenario: the answer must be paced, with stanzas left queued"),
+                () -> assertEquals(0, paced.transmitter.backlog(WEST.getDomain()).queued(), "nothing of the answer stays queued for a joining room whose federation ended"),
+                () -> assertEquals(1, paced.endNoticesTo(WEST).size(), "the end notice is written at once: " + describe(paced.sentTo(WEST))));
+        }
+
+        @Test
+        @Tag("fmuc-R7")
+        @Tag("fmuc-R82")
+        public void testRepairsLeftForThePeerAreDiscardedBeforeANewJoinRequest() {
+            // Arrange: repair stanzas of the room to the room that it is about to join are left queued behind a window.
+            final FMUCTestHarness paced = new FMUCTestHarness(2, FMUCPeerTransmit.QUEUE_BOUND);
+            for (int i = 1; i <= 5; i++) {
+                paced.transmitter.submit(message("<message type='groupchat' from='" + ROOM + "/Zoe' to='" + NORTH + "' id='stale-" + i + "'><body>stale " + i + "</body></message>"), FMUCPeerTransmit.Traffic.CATCH_UP);
+            }
+            assertEquals(3, paced.transmitter.backlog(NORTH.getDomain()).repairs(), "scenario: three stale repair stanzas wait for their window to be confirmed");
+            paced.forget();
+
+            // Act
+            paced.room.outboundPeer = NORTH;
+            paced.localJoins("Ada");
+
+            // Assert
+            assertAll(
+                () -> assertEquals(1, paced.joinRequestsTo(NORTH).size(), "the join request is written at once, not behind what was left queued: " + describe(paced.sentTo(NORTH))),
+                () -> assertEquals(0, paced.transmitter.backlog(NORTH.getDomain()).repairs(), "what was left queued for the peer is discarded: the answer to the request replaces whatever it would have told the peer"));
         }
     }
 }

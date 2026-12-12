@@ -265,6 +265,7 @@ class FMUCSynchroniser
         if ( contributed.isEmpty() ) {
             state.pending = null;
             outbound.ended( FMUCCause.NO_OCCUPANT_LEFT, false, false, clock.instant(), settingsFor( outbound ) );
+            handler.discardRepairs( outbound.getPeer() );
             return;
         }
         if ( state.pending != null ) {
@@ -348,6 +349,8 @@ class FMUCSynchroniser
         state.pending = new FMUCState.PendingAnswer( occupant.getUserAddress(), occupant.getNickname(), request.getID() );
         outbound.joinRequested( now, settingsFor( outbound ) );
         Log.info( "(room: '{}'): Asking to join '{}' for occupant '{}'.", room.getJID(), peer, occupant.getNickname() );
+        // Whatever repair is left unsent for the peer is replaced by what follows this request, which must not wait behind it.
+        handler.discardRepairs( peer );
         handler.send( request );
     }
 

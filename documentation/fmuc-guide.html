@@ -215,6 +215,14 @@
 
         <p>The window size (eight stanzas) is fixed. Presence extensions that a narrow link need not carry can be left out (see Presence extensions left out).</p>
 
+        <h3 id="tuning-resumption-answer">Very slow links: the wait for a resumption answer</h3>
+
+        <p>When Stream Management resumes a server-to-server connection, the server that asks to resume waits for the answer for <code>xmpp.server.session.stream-management-negotiation-timeout</code> (default 5 seconds; the value is in milliseconds, 5000). The same wait applies to the request to enable Stream Management on a new connection. If the answer has not arrived by then, the attempt is given up and the server tries again later.</p>
+
+        <p>Measured over a 2.4 kbit/s link, with both servers setting up connections to each other at once: the answer took longer than 5 seconds to arrive, so every attempt to resume was given up, the detached connections were kept until the detach timeout ended them, and the rooms recovered only once new connections were set up, about 2.5 minutes after the link returned. With the wait raised, the connection resumed and recovery took about 75 seconds.</p>
+
+        <p>On links this slow, raise it together with the outgoing session set-up timeout, <code>xmpp.server.session.initialise-timeout</code> (default 10 seconds), on both servers; the measurement above used 60 seconds for both. A longer wait costs a slower retry when the peer server is unreachable or does not answer, since each attempt waits that long before the next one.</p>
+
         <h3 id="tuning-order">Live messages wait behind a repair</h3>
 
         <p>While a room is being repaired, its own live messages to that peer room wait until its repair has crossed. This is deliberate: one sender's messages always arrive in the order they were sent. A message sent during the outage, one sent after the link returns and one sent after the rejoin are never allowed to overtake one another; an instruction followed by its cancellation, shown in the other order, would mislead the readers. Live traffic is sent ahead of other rooms' repairs, but a room that is being repaired has no live traffic to send until its own repair completes. This is where the 43 seconds above is spent.</p>

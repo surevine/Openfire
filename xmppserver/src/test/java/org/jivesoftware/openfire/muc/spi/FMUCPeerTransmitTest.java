@@ -919,4 +919,51 @@ public class FMUCPeerTransmitTest
             () -> assertEquals(1, subjects, "only the second answer is completed by its subject: " + FMUCTestHarness.describe(answerStanzas)),
             () -> assertTrue(answerStanzas.get(answerStanzas.size() - 1) instanceof Message, "the subject that completes the answer is written last: " + FMUCTestHarness.describe(answerStanzas)));
     }
+
+    @Test
+    @Tag("fmuc-R86")
+    public void changedProbeTimeoutOfTheServiceAppliesToTheNextWindow() {
+        // Arrange: the scheduler reads its probe timeout from the settings of a service, which has none of its own.
+        final java.util.Map<String, String> properties = new java.util.concurrent.ConcurrentHashMap<>();
+        final FMUCServiceSettings service = new FMUCServiceSettings(new FMUCServiceSettings.Store() {
+            @Override
+            public String get(final String name) {
+                return properties.get(name);
+            }
+
+            @Override
+            public void set(final String name, final String value) {
+                properties.put(name, value);
+            }
+
+            @Override
+            public void delete(final String name) {
+                properties.remove(name);
+            }
+
+            @Override
+            public java.util.Collection<String> names() {
+                return List.copyOf(properties.keySet());
+            }
+        }, FMUCSettings::defaults);
+        final FMUCPeerTransmit scheduler = new FMUCPeerTransmit(PEER_DOMAIN, outbox, clock, service::forPeer, WINDOW, 1000);
+        for (int i = 1; i <= 3 * WINDOW; i++) {
+            assertTrue(scheduler.submit(message(ROOM_A, PEER_A, "answer-" + i), Traffic.JOIN_ANSWER), "scenario: the stanza must be taken");
+        }
+        scheduler.drain();
+        final java.time.Instant firstRepeat = scheduler.wakeAt();
+        final List<Packet> probes = windowProbes();
+        assertEquals(1, probes.size(), "scenario: the first window must be followed by a probe: " + written());
+
+        // Act: the service's probe timeout changes while the first probe is outstanding.
+        properties.put(FMUCServiceSettings.TIMING_PREFIX + FMUCServiceSettings.Timing.PROBE_TIMEOUT.getKey(), "90");
+        assertTrue(scheduler.confirm(probes.get(0).getID()), "scenario: the answer must be to the outstanding probe");
+        scheduler.drain();
+
+        // Assert
+        final java.time.Instant secondRepeat = scheduler.wakeAt();
+        assertAll(
+            () -> assertEquals(START.plus(FMUCSettings.defaults().probeTimeout().dividedBy(FMUCPeerTransmit.REPEAT_FRACTION)), firstRepeat, "scenario: the first probe is timed by the default probe timeout"),
+            () -> assertEquals(START.plus(Duration.ofSeconds(90).dividedBy(FMUCPeerTransmit.REPEAT_FRACTION)), secondRepeat, "the probe that follows the next window must be timed by the changed probe timeout"));
+    }
 }

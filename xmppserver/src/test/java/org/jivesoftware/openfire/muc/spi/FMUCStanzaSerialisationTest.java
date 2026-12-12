@@ -27,6 +27,7 @@ import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
 
 import java.util.List;
+import java.util.UUID;
 
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.NORTH;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.ROOM;
@@ -126,7 +127,7 @@ public class FMUCStanzaSerialisationTest
     public void testDuplicateLiveMessageIsNotSerialisedWithTraceOff() {
         // Arrange
         h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
-        final String xml = h.peerMessage(NORTH, "Ben", BEN, "m1", "hello", "origin-1");
+        final String xml = h.peerMessage(NORTH, "Ben", BEN, "m1", "hello", UUID.randomUUID().toString());
         h.receive(xml);
         final Packet again = spy(parse(xml));
 
@@ -147,7 +148,7 @@ public class FMUCStanzaSerialisationTest
     public void testDuplicateHistoryMessageIsNotSerialisedWithTraceOff() {
         // Arrange
         h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
-        final String xml = h.peerHistory(NORTH, "Ben", BEN, "m1", "hello", "origin-1", FMUCTestHarness.START.minusSeconds(60));
+        final String xml = h.peerHistory(NORTH, "Ben", BEN, "m1", "hello", UUID.randomUUID().toString(), FMUCTestHarness.START.minusSeconds(60));
         h.handler.messageIdentity().acceptHistory(NORTH, List.of(message(xml)));
         final Message again = spy(message(xml));
 

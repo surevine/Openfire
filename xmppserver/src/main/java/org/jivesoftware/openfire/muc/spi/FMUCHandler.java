@@ -2676,7 +2676,8 @@ class FMUCHandler
         // A room delivers a given message once (R28): a message that it already holds is dropped, also when it comes
         // back in another way than it first arrived.
         final String identity = parsed.originId();
-        if ( messageIdentity.remembered( identity, stripped ) != null ) {
+        final FMUCMessageIdentity.Keys keys = new FMUCMessageIdentity.Keys( identity, stripped );
+        if ( messageIdentity.remembered( keys ) != null ) {
             if ( Log.isTraceEnabled() ) {
                 Log.trace( "(room: '{}'): Dropping a message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
             }
@@ -2685,7 +2686,7 @@ class FMUCHandler
         // The identity is kept with the history and the conversation log as the room's own stanza-id. A message without
         // one is given none: a node never invents an identity for a message that it did not first accept.
         FMUCStanzas.setOwnStanzaId( stripped, room.getJID(), identity );
-        messageIdentity.remember( identity, stripped, node, author.getUserAddress(), clock.instant() );
+        messageIdentity.remember( keys, node, author.getUserAddress(), clock.instant() );
         final Message toPassOn = stripped.createCopy();
         room.deliverFederatedMessage( stripped, author );
         // Passed on to every other federated node with its author and identity unchanged (R22).

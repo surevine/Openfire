@@ -16,6 +16,7 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.dom4j.Element;
+import org.jivesoftware.Fixtures;
 import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.Role;
@@ -40,7 +41,9 @@ import org.xmpp.packet.Presence;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Future;
 import java.util.stream.Collectors;
@@ -65,7 +68,11 @@ import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.hasFmucChild;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.isEndNotice;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.isJoinRequest;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.isRefusal;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.iq;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.item;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.message;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.parse;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.presence;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.localUser;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.refusal;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.stamp;
@@ -3590,6 +3597,7 @@ public class FMUCHandlerTest
             h.localSays(ada, "m1", "Hello");
             final IQ probe = h.elapseUntilProbe(NORTH, Duration.ofSeconds(30));
             assertNotNull(probe, "scenario: a probe must follow the message");
+            final Instant probeSentAt = h.clock.instant();
             final IQ answer = IQ.createResultIQ(probe);
             answer.setType(IQ.Type.error);
             answer.setError(condition);
@@ -3601,7 +3609,8 @@ public class FMUCHandlerTest
             // Assert
             assertAll(
                 () -> assertEquals(Phase.FEDERATED, outboundPhase(), "an error answer such as " + condition + " shows that the peer's server received the probe: the federation stays Federated"),
-                () -> assertTrue(h.handler.getOutboundFederation().getLastConfirmed().isAfter(confirmedBefore), "an error answer such as " + condition + " confirms the link"));
+                () -> assertNull(confirmedBefore, "scenario: the join itself confirms nothing of what the room sends after it"),
+                () -> assertEquals(probeSentAt, h.handler.getOutboundFederation().getLastConfirmed(), "an error answer such as " + condition + " confirms the link as of the time at which the probe was sent"));
         }
 
         @Test
@@ -4708,6 +4717,19 @@ public class FMUCHandlerTest
             return joinRequest.getChildElement("x", MUC_NS).element("history");
         }
 
+        /**
+         * Lets the room under test, which is Waiting after its link went silent, join North again: the probe that
+         * precedes the join request is answered, and North answers the request with one occupant and its subject.
+         * What was sent before the answer is forgotten, so that what is left is the catch-up.
+         */
+        private void rejoinNorth() {
+            h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(2));
+            assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the joining node must join again: " + describe(h.sent()));
+            h.forget();
+            h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
+        }
+
         private String sinceOf(Presence joinRequest) {
             final Element history = historyOf(joinRequest);
             return history == null ? null : history.attributeValue("since");
@@ -4852,6 +4874,63 @@ public class FMUCHandlerTest
                 () -> assertEquals("m2", sentBack.get(0).getID(), "each keeps its 'id' attribute"));
         }
 
+        @Test
+        @Tag("fmuc-R63")
+        public void testMessageSentBackThatFailsAgainIsSentBackByTheNextJoin() {
+            // Arrange: a message is said into an outage, and sent back by the join that follows.
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            h.clock.advance(Duration.ofSeconds(10));
+            h.localSays(ada, "m1", "said into the first outage");
+            assertEquals(1, chatTo(NORTH).size(), "scenario: the message must be sent");
+            h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+            h.forget();
+            rejoinNorth();
+            final List<Message> firstSendBack = chatTo(NORTH);
+            assertEquals(List.of("said into the first outage"), bodies(firstSendBack), "scenario: the message is sent back after the first join");
+            h.forget();
+
+            // Act: the link fails again before anything confirmed what was sent back, and the room joins once more.
+            h.clock.advance(Duration.ofSeconds(1));
+            h.returnUndelivered(firstSendBack.get(0), PacketError.Condition.remote_server_timeout);
+            assertEquals(Phase.WAITING, outboundPhase(), "scenario: the failure interrupts the federation");
+            h.forget();
+            rejoinNorth();
+
+            // Assert
+            assertEquals(List.of("said into the first outage"), bodies(chatTo(NORTH)),
+                "the message never reached the peer, so the next join must send it back again: a join that completes confirms nothing of what is sent after it: " + describe(h.sentTo(NORTH)));
+        }
+
+        @Test
+        @Tag("fmuc-R63")
+        public void testTimeLastConfirmedMovesOnlyWhenAProbeSentAfterTheCatchUpIsAnswered() {
+            // Arrange
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            final IQ first = h.elapseUntilProbe(NORTH, h.settings.get().probeInterval().plusSeconds(5));
+            assertNotNull(first, "scenario: the link is probed");
+            h.answerProbe(first);
+            final Instant confirmedBeforeTheOutage = h.handler.getOutboundFederation().getLastConfirmed();
+            h.clock.advance(Duration.ofSeconds(10));
+            h.localSays(ada, "m1", "said into the outage");
+            h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+            h.forget();
+
+            // Act
+            rejoinNorth();
+            final Instant afterTheJoin = h.handler.getOutboundFederation().getLastConfirmed();
+            final IQ probe = h.elapseUntilProbe(NORTH, Duration.ofSeconds(30));
+            assertNotNull(probe, "scenario: a probe follows the catch-up");
+            final Instant probeSentAt = h.now();
+            h.clock.advance(Duration.ofSeconds(1));
+            h.answerProbe(probe);
+
+            // Assert
+            assertAll(
+                () -> assertNotNull(confirmedBeforeTheOutage, "scenario: the first probe was answered"),
+                () -> assertEquals(confirmedBeforeTheOutage, afterTheJoin, "the join completing does not move the time last confirmed: the catch-up is sent after it"),
+                () -> assertTrue(Duration.between(h.handler.getOutboundFederation().getLastConfirmed(), probeSentAt).abs().compareTo(Duration.ofSeconds(1)) <= 0,
+                    "the answer to the probe that followed the catch-up moves it to the time that probe was sent (" + probeSentAt + "), but it was " + h.handler.getOutboundFederation().getLastConfirmed()));
+        }
         @Test
         @Tag("fmuc-R63")
         public void testAfterItsFirstJoinTheJoiningNodeSendsWhatWasSaidSinceItsFirstAttempt() {

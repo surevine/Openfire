@@ -289,8 +289,8 @@ public class FMUCFederationTest
         assertAll(
             () -> assertNull(before, "a federation that was never confirmed must report no earlier time of confirmation"),
             () -> assertEquals(Phase.FEDERATED, federation.getPhase(), "a completed join makes the federation Federated"),
-            () -> assertEquals(Link.CONFIRMED, federation.getLink(), "a completed join confirms the link"),
-            () -> assertEquals(now, federation.getLastConfirmed(), "the time last confirmed must be the time the join completed"),
+            () -> assertEquals(Link.CONFIRMED, federation.getLink(), "a completed join leaves nothing awaiting confirmation"),
+            () -> assertNull(federation.getLastConfirmed(), "on the joining side a completed join must not set the time last confirmed: what the room sends back is sent after it, and only an answered probe shows that it arrived"),
             () -> assertNull(federation.getNextAttempt(), "a federated federation has no attempt scheduled"),
             () -> assertNull(federation.getLinkDeadline(), "a federated federation has no link deadline"));
     }
@@ -311,10 +311,11 @@ public class FMUCFederationTest
 
     @Test
     @Tag("fmuc-R63")
-    public void testCompletedJoinReturnsTheTimeLastConfirmedBeforeIt() {
+    public void testCompletedJoinOfTheJoiningSideLeavesTheTimeLastConfirmedAsItWas() {
         // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
-        final Instant firstJoin = now;
+        final Instant probeSent = probeAfterAStanza(federation);
+        federation.probeAnswered(pendingProbeId, now);
         now = now.plusSeconds(300);
         federation.failure("probe not answered", now, S);
         now = now.plusSeconds(5);
@@ -326,8 +327,41 @@ public class FMUCFederationTest
 
         // Assert
         assertAll(
-            () -> assertEquals(firstJoin, before, "a completed join must return the time last confirmed as it stood before this join: what the joining node sends back is selected by it"),
-            () -> assertEquals(now, federation.getLastConfirmed(), "the time last confirmed must then be the time this join completed"));
+            () -> assertEquals(probeSent, before, "a completed join must return the time last confirmed as it stood before this join: what the joining node sends back is selected by it"),
+            () -> assertEquals(probeSent, federation.getLastConfirmed(), "the join completing must not move the time last confirmed: a second failure before the catch-up is confirmed must send the same messages back again"));
+    }
+
+    @Test
+    @Tag("fmuc-R63")
+    public void testProbeAnsweredAfterACompletedJoinSetsTheTimeLastConfirmed() {
+        // Arrange
+        final FMUCFederation federation = new FMUCFederation(PEER, Role.JOINING);
+        federation.joinRequested(now, S);
+        now = now.plusSeconds(2);
+        federation.joinCompleted(now);
+        federation.received(now, null);
+
+        // Act: the catch-up is sent, and the probe that follows it is answered.
+        final Instant probeSent = probeAfterAStanza(federation);
+        now = now.plusSeconds(1);
+        federation.probeAnswered(pendingProbeId, now);
+
+        // Assert
+        assertEquals(probeSent, federation.getLastConfirmed(), "the first probe answered after the join sets the time last confirmed to the time it was sent, which is after the catch-up");
+    }
+
+    @Test
+    @Tag("fmuc-R54")
+    public void testCompletedJoinOfTheJoinedSideSetsTheTimeLastConfirmed() {
+        // Arrange
+        final FMUCFederation federation = new FMUCFederation(PEER, Role.JOINED);
+        now = now.plusSeconds(2);
+
+        // Act
+        federation.joinCompleted(now);
+
+        // Assert
+        assertEquals(now, federation.getLastConfirmed(), "on the joined side the join request shows that the link works, as of its arrival");
     }
 
     @Test
@@ -996,8 +1030,14 @@ public class FMUCFederationTest
         federation.stanzaToSend(stanza("one"), now, S);
         final List<Timed> probes = of(elapse(federation, S.confirmDelay().plusSeconds(2), S), FMUCFederation.SendProbe.class);
         assertEquals(1, probes.size(), "scenario: a probe must follow the stanza");
+        pendingProbeId = idOf(probes.get(0));
         return probes.get(0).at();
     }
+
+    /**
+     * The id of the probe that {@link #probeAfterAStanza(FMUCFederation)} last had sent.
+     */
+    private String pendingProbeId;
 
     @Test
     @Tag("fmuc-R91")

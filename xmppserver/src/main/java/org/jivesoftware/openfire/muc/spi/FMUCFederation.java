@@ -272,8 +272,10 @@ final class FMUCFederation implements Serializable
     }
 
     /**
-     * Returns the time at which the peer last confirmed the link: the time at which an answered probe was sent, or
-     * the time at which a join completed.
+     * Returns the time at which the peer last confirmed the link: the time at which an answered probe was sent or, on
+     * the joined side, the time at which the peer last joined. On the joining side a join that completes does not set
+     * it: the room sends its catch-up after the join, and what it sends back after a later failure is selected by this
+     * time (R63), so it moves only when a probe that was sent after the catch-up is answered.
      *
      * @return the time, or null when the peer never confirmed.
      */
@@ -429,8 +431,9 @@ final class FMUCFederation implements Serializable
     }
 
     /**
-     * Records that a join completed: the phase becomes Federated, the link Confirmed, the retry interval is reset and
-     * the link deadline is cleared. Sets the time last confirmed to now.
+     * Records that a join completed: the phase becomes Federated, nothing awaits confirmation, the retry interval is
+     * reset and the link deadline is cleared. On the joined side the time last confirmed becomes now. On the joining
+     * side it is left as it was (see {@link #getLastConfirmed()}).
      *
      * @param now the current time.
      * @return the time last confirmed as it was before this call, or null when there was none.
@@ -442,8 +445,9 @@ final class FMUCFederation implements Serializable
     }
 
     /**
-     * Makes the federation Federated with its link Confirmed as of now, and resets the retry interval and the probes.
-     * The link deadline is left as it is.
+     * Makes the federation Federated with nothing awaiting confirmation, and resets the retry interval and the probes.
+     * The link deadline is left as it is. On the joined side the time last confirmed becomes now: the peer's request
+     * arrived, and nothing that this room sent before it is sent back. On the joining side it is left as it was.
      *
      * @param now the current time.
      * @return the time last confirmed as it was before this call, or null when there was none.
@@ -454,7 +458,9 @@ final class FMUCFederation implements Serializable
         link = Link.CONFIRMED;
         retryInterval = null;
         nextAttempt = null;
-        lastConfirmed = now;
+        if (role == Role.JOINED) {
+            lastConfirmed = now;
+        }
         supervisor.joinEnded();
         clearProbes();
         return before;

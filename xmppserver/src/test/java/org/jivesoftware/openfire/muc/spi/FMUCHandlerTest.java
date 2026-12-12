@@ -5419,6 +5419,48 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R24")
+        public void testNodeCannotShareTheNicknameOfAUserOfAnotherServerWhoJoinedDirectly() {
+            // Arrange
+            final MUCOccupant bob = h.localJoinsFromAnotherServer("bob", new JID("bob@third.example/laptop"));
+            h.acceptJoinFrom(WEST, "Cy");
+            h.forget();
+
+            // Act: the node announces another session of the same bare address under the same nickname.
+            h.receive(h.peerPresence(WEST, "bob", "bob@third.example/x", ""));
+
+            // Assert
+            assertAll(
+                () -> assertTrue(h.room.admitted.stream().noneMatch(entry -> "bob".equals(entry.nickname)), "a node does not add an occupant under the nickname of a user who joined directly, whatever its bare address: " + h.room.events),
+                () -> assertEquals(1, h.sentTo(WEST).stream().filter(stanza -> stanza instanceof Presence && ((Presence) stanza).getType() == Presence.Type.error).count(), "the announcement is returned as a collision: " + describe(h.sentTo(WEST))),
+                () -> assertSame(bob, h.room.occupant("bob"), "the user who joined directly keeps the nickname"));
+        }
+
+        @Test
+        @Tag("fmuc-R24")
+        public void testNodeCannotShareANicknameHeldThroughAnotherNodeBySameBareAddress() {
+            final String eve = h.acceptJoinFrom(EAST, "Eve");
+            h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive(h.peerPresence(WEST, "Eve", new JID(eve).asBareJID() + "/other", ""));
+
+            assertAll(
+                () -> assertTrue(h.room.admitted.isEmpty(), "a node does not add an occupant under a nickname held through another node, even for the same bare address: " + h.room.events),
+                () -> assertEquals(1, h.sentTo(WEST).stream().filter(stanza -> stanza instanceof Presence && ((Presence) stanza).getType() == Presence.Type.error).count(), "the announcement is returned as a collision: " + describe(h.sentTo(WEST))));
+        }
+
+        @Test
+        @Tag("fmuc-R24")
+        public void testNodeMayAnnounceASecondSessionOfItsOwnOccupant() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            final String otherSession = new JID(cy).asBareJID() + "/second";
+
+            h.receive(h.peerPresence(WEST, "Cy", otherSession, ""));
+
+            assertEquals(1, h.room.admitted.stream().filter(entry -> "Cy".equals(entry.nickname) && otherSession.equals(entry.user.toString())).count(), "a second session of an occupant known through the same node joins under its nickname: " + h.room.events);
+        }
+
+        @Test
+        @Tag("fmuc-R24")
         public void testStanzasOfARefusedAuthorAreRefusedUntilItIsAnnouncedUnderAFreeNickname() {
             // Arrange
             h.localJoins("Ada");

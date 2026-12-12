@@ -2075,8 +2075,9 @@ class FMUCHandler
     /**
      * Admits an occupant that a node announced. An announcement is dropped when its author is a user of a domain this
      * server hosts (R44), when the node has reached its limit of occupants (R79), or when the same full address is
-     * already in the room (R45). An occupant whose nickname is held in the room by a user with another bare address, or
-     * is reserved for another member of the room, is not admitted and is returned to the node as a collision (R24).
+     * already in the room (R45). An occupant whose nickname is held in the room by an occupant that the room knows
+     * locally or through another node, or through the same node by a user with another bare address, or is reserved
+     * for another member of the room, is not admitted and is returned to the node as a collision (R24).
      *
      * @param node the bare address of the node.
      * @param presence the presence that announced the occupant.
@@ -2103,7 +2104,17 @@ class FMUCHandler
             }
         }
         for ( final MUCOccupant occupant : room.getOccupants() ) {
-            if ( sameNickname( parsed.nickname(), occupant.getNickname() ) && occupant.getUserAddress() != null && !author.asBareJID().equals( occupant.getUserAddress().asBareJID() ) ) {
+            if ( !sameNickname( parsed.nickname(), occupant.getNickname() ) || occupant.getUserAddress() == null ) {
+                continue;
+            }
+            // A node shares a nickname only with its own occupant's other sessions. An occupant that the room knows
+            // locally or through another node holds its nickname against the node, whatever its bare address, so that
+            // the node can neither speak as that occupant nor receive the private messages sent to it.
+            if ( !node.equals( occupant.getFmucNode() ) ) {
+                refuseForCollision( node, presence, parsed, "an occupant that the room knows other than through that node holds it" );
+                return;
+            }
+            if ( !author.asBareJID().equals( occupant.getUserAddress().asBareJID() ) ) {
                 refuseForCollision( node, presence, parsed, "another user holds it" );
                 return;
             }

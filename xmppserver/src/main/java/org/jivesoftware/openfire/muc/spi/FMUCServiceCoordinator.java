@@ -186,7 +186,7 @@ public final class FMUCServiceCoordinator
         // are acted on by the task engine, not by the thread that closes the connection, and only rooms in memory are
         // looked at. R90: the source also reports the state of the outgoing session to each peer server.
         if (linkCloseSource == null) {
-            linkCloseSource = new FederationServerSessionListener(service.getServiceDomain(), ticker::getRooms,
+            linkCloseSource = new FederationServerSessionListener(service.getServiceDomain(), ticker::roomsWithPeerOn,
                 service::getChatRoomLock, rooms::get, this::handlerFor, service::syncChatRoom, TaskEngine.getInstance()::submit);
             linkCloseSource.start();
             // R66: Stream Management returns no error for a presence that it gives up on. It tells this listener instead.

@@ -49,7 +49,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.locks.Lock;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
 /**
  * Tells the FMUC handlers of the rooms of one service that a server-to-server session closed, so that a Federated
@@ -89,12 +88,16 @@ import java.util.function.Supplier;
  * With FMUC switched off for the server, a close is ignored before anything is read from the session.
  *
  * The rooms are not acted on by the thread that closes the connection, which is the connection's I/O thread: the work
- * is handed to an executor, and the close listener returns at once. Only rooms that are in memory and have a deadline
- * are looked at: a room with a Federated federation always has one, as its link is probed when idle, so it is
- * registered with the ticker of the service (FMUCTicker). No room is loaded from the database. Each room is handled as
- * the other FMUC entry points of the service handle it: its lock is taken, the room is looked up in memory, its
- * handler is called, and a change is made visible to the cluster before the lock is released. The probe itself is only
- * queued while the lock is held; it is sent by the sender of the service.
+ * is handed to an executor, and the close listener returns at once. Only rooms that are in memory, have a deadline and
+ * have a federation with a room on a domain that the session served are looked at: a room with a Federated federation
+ * always has a deadline, as its link is probed when idle, so it is registered with the ticker of the service
+ * (FMUCTicker), with the domains of its peers. A session that served no domain on which a room of the service has a
+ * peer is therefore ignored by the thread that reports its close: nothing is handed to the executor, no lock is taken
+ * and no handler is built, however many rooms of the service are federated and however often sessions of other
+ * domains open and close. No room is loaded from the database. Each room is handled as the other FMUC entry points of
+ * the service handle it: its lock is taken, the room is looked up in memory, its handler is called, and a change is
+ * made visible to the cluster before the lock is released. The probe itself is only queued while the lock is held; it
+ * is sent by the sender of the service.
  *
  * The FMUC coordinator of the service (FMUCServiceCoordinator) creates this listener, starts it when the service is
  * initialised and stops it when the service shuts down.
@@ -106,7 +109,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
     private static final Logger Log = LoggerFactory.getLogger(FederationServerSessionListener.class);
 
     private final String serviceDomain;
-    private final Supplier<Collection<JID>> roomsWithDeadlines;
+    private final Function<Collection<String>, Collection<JID>> roomsWithPeerOn;
     private final Function<String, Lock> lockOfRoom;
     private final Function<String, MUCRoom> roomInMemory;
     private final Function<MUCRoom, FMUCHandler> handlerOfRoom;
@@ -162,7 +165,8 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      * Creates a listener for the rooms of one service.
      *
      * @param serviceDomain the domain of the service, for example conference.example.org.
-     * @param roomsWithDeadlines the bare addresses of the rooms of the server that have an FMUC deadline.
+     * @param roomsWithPeerOn given the domains that a session served, returns the bare addresses of the rooms that
+     *                        have an FMUC deadline and a federation with a room on one of them, without taking a lock.
      * @param lockOfRoom returns the lock of a room of the service, by name.
      * @param roomInMemory returns a room of the service that is in memory, by name, or null; never loads one.
      * @param handlerOfRoom returns an FMUC handler for a room of the service.
@@ -170,7 +174,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      * @param executor runs the work on the rooms, away from the thread that reports the close.
      */
     FederationServerSessionListener(@Nonnull final String serviceDomain,
-                                    @Nonnull final Supplier<Collection<JID>> roomsWithDeadlines,
+                                    @Nonnull final Function<Collection<String>, Collection<JID>> roomsWithPeerOn,
                                     @Nonnull final Function<String, Lock> lockOfRoom,
                                     @Nonnull final Function<String, MUCRoom> roomInMemory,
                                     @Nonnull final Function<MUCRoom, FMUCHandler> handlerOfRoom,
@@ -178,7 +182,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
                                     @Nonnull final Executor executor)
     {
         this.serviceDomain = serviceDomain;
-        this.roomsWithDeadlines = roomsWithDeadlines;
+        this.roomsWithPeerOn = roomsWithPeerOn;
         this.lockOfRoom = lockOfRoom;
         this.roomInMemory = roomInMemory;
         this.handlerOfRoom = handlerOfRoom;
@@ -351,7 +355,8 @@ final class FederationServerSessionListener implements ServerSessionEventListene
 
     /**
      * Acts on a server session that closed: returns at once with FMUC switched off, and otherwise reads the domains
-     * that the session served and hands the work on the rooms to the executor.
+     * that the session served and, when a room of the service has a peer on one of them, hands the work on those rooms
+     * to the executor.
      *
      * @param session the session.
      * @param ended whether the session ended; false when its connection closed, after which Stream Management may
@@ -362,7 +367,8 @@ final class FederationServerSessionListener implements ServerSessionEventListene
             return;
         }
         final Set<String> domains = domainsOf(session);
-        if (domains.isEmpty()) {
+        if (domains.isEmpty() || roomNamesWithPeerOn(domains).isEmpty()) {
+            // Most sessions that close serve no domain that a room of this service is federated with.
             return;
         }
         final boolean outgoing = session instanceof LocalOutgoingServerSession;
@@ -385,7 +391,8 @@ final class FederationServerSessionListener implements ServerSessionEventListene
     }
 
     /**
-     * Tells every room of the service that has a deadline that a session serving the given domains closed.
+     * Tells every room of the service that has a deadline and a peer on one of the given domains that a session serving
+     * those domains closed.
      *
      * @param domains the remote domains that the session served.
      * @param outgoing whether the session was an outgoing one, which carries what the rooms send.
@@ -394,19 +401,28 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      *                 rather than only lost its connection; empty for an incoming session.
      */
     private void serverSessionClosed(@Nonnull final Set<String> domains, final boolean outgoing, @Nullable final Instant closedForStallAt, @Nonnull final Set<String> endedFor) {
-        final Collection<String> roomNames = new ArrayList<>();
-        for (final JID room : roomsWithDeadlines.get()) {
-            if (room.getNode() != null && serviceDomain.equals(room.getDomain())) {
-                roomNames.add(room.getNode());
-            }
-        }
-        for (final String roomName : roomNames) {
+        for (final String roomName : roomNamesWithPeerOn(domains)) {
             try {
                 serverSessionClosed(roomName, domains, outgoing, closedForStallAt, endedFor);
             } catch (final RuntimeException e) {
                 Log.warn("An exception occurred while telling room '{}' of service '{}' that a server-to-server session for {} closed.", roomName, serviceDomain, domains, e);
             }
         }
+    }
+
+    /**
+     * Returns the names of the rooms of the service that have a deadline and a federation with a room on one of the
+     * given domains. Takes no lock.
+     */
+    @Nonnull
+    private Collection<String> roomNamesWithPeerOn(@Nonnull final Set<String> domains) {
+        final Collection<String> roomNames = new ArrayList<>();
+        for (final JID room : roomsWithPeerOn.apply(domains)) {
+            if (room.getNode() != null && serviceDomain.equals(room.getDomain())) {
+                roomNames.add(room.getNode());
+            }
+        }
+        return roomNames;
     }
 
     private void serverSessionClosed(@Nonnull final String roomName, @Nonnull final Set<String> domains, final boolean outgoing, @Nullable final Instant closedForStallAt, @Nonnull final Set<String> endedFor) {

@@ -49,14 +49,16 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.locks.Lock;
 import java.util.function.Function;
-import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.NORTH;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.ROOM;
@@ -93,6 +95,11 @@ public class FederationServerSessionListenerTest
     private final List<MUCRoom> synced = new ArrayList<>();
     private final List<String> looked = new ArrayList<>();
     private Collection<JID> roomsWithDeadlines;
+
+    /**
+     * The domains on which each room with a deadline has a peer, in lower case, as the ticker of the service keeps them.
+     */
+    private Function<JID, Set<String>> peerDomainsOf;
     private Executor executor;
     private FederationServerSessionListener listener;
 
@@ -113,6 +120,7 @@ public class FederationServerSessionListenerTest
         room = mock(MUCRoom.class);
         lock = mock(Lock.class);
         roomsWithDeadlines = Set.of(ROOM);
+        peerDomainsOf = address -> Set.of(NORTH.getDomain(), WEST.getDomain());
         executor = Runnable::run;
         listener = newListener(name -> ROOM.getNode().equals(name) ? room : null);
     }
@@ -128,10 +136,18 @@ public class FederationServerSessionListenerTest
     }
 
     private FederationServerSessionListener newListener(Function<String, MUCRoom> roomInMemory) {
-        return new FederationServerSessionListener(ROOM.getDomain(), () -> roomsWithDeadlines, name -> lock, name -> {
+        return new FederationServerSessionListener(ROOM.getDomain(), this::roomsWithPeerOn, name -> lock, name -> {
             looked.add(name);
             return roomInMemory.apply(name);
         }, r -> h.handler, synced::add, task -> executor.execute(task));
+    }
+
+    /**
+     * Returns the rooms with a deadline that have a peer on one of the given domains, as the ticker of the service does.
+     */
+    private Collection<JID> roomsWithPeerOn(Collection<String> domains) {
+        final Set<String> wanted = domains.stream().map(domain -> domain.toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
+        return roomsWithDeadlines.stream().filter(address -> !Collections.disjoint(peerDomainsOf.apply(address), wanted)).collect(Collectors.toList());
     }
 
     private void settle(JID node) {
@@ -228,6 +244,54 @@ public class FederationServerSessionListenerTest
 
     @Test
     @Tag("fmuc-R58")
+    public void testClosedSessionForADomainWithoutAPeerRoomIsIgnoredByTheThreadThatReportsIt() {
+        // Arrange: the room is federated, and sessions close that served only domains on which it has no peer.
+        h.federateWithNorth();
+        settle(NORTH);
+        final List<Runnable> handedOver = new ArrayList<>();
+        executor = handedOver::add;
+
+        // Act
+        listener.sessionDestroyed(incomingValidatedFor("unrelated.example", "conference.unrelated.example"));
+        listener.sessionDestroyed(outgoingTo("unrelated.example"));
+        final FakeConnection connection = new FakeConnection();
+        listener.sessionCreated(incomingOn(connection, "unrelated.example"));
+        connection.close();
+
+        // Assert
+        assertAll(
+            () -> assertTrue(handedOver.isEmpty(), "a session that served no domain on which a room has a peer hands nothing to the executor: " + handedOver.size() + " task(s)"),
+            () -> assertTrue(looked.isEmpty(), "no room is looked up: " + looked),
+            () -> assertTrue(h.sent().isEmpty(), "nothing is sent: " + describe(h.sent())));
+        verify(lock, never().description("no lock of a room is taken for a session of a domain that no room is federated with")).lock();
+    }
+
+    @Test
+    @Tag("fmuc-R58")
+    public void testOnlyRoomsWithAPeerOnADomainOfTheClosedSessionAreLocked() {
+        // Arrange: two rooms of the service have a deadline; only one has a peer on the domain of the session.
+        h.federateWithNorth();
+        settle(NORTH);
+        final JID other = new JID("elsewhere", ROOM.getDomain(), null);
+        roomsWithDeadlines = List.of(ROOM, other);
+        peerDomainsOf = address -> address.equals(ROOM) ? Set.of(NORTH.getDomain()) : Set.of(WEST.getDomain());
+        final List<String> locked = new ArrayList<>();
+        listener = new FederationServerSessionListener(ROOM.getDomain(), this::roomsWithPeerOn, name -> {
+            locked.add(name);
+            return lock;
+        }, name -> ROOM.getNode().equals(name) ? room : null, r -> h.handler, synced::add, Runnable::run);
+
+        // Act
+        listener.sessionDestroyed(incomingValidatedFor(NORTH.getDomain()));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(List.of(ROOM.getNode()), locked, "only the lock of the room with a peer on the session's domain is taken"),
+            () -> assertEquals(1, h.probesTo(NORTH).size(), "that room probes its peer: " + describe(h.sent())));
+    }
+
+    @Test
+    @Tag("fmuc-R58")
     public void testRoomThatIsNoLongerInMemoryIsSkipped() {
         // Arrange: the room was unloaded after it registered; it is not looked up anywhere else.
         listener = newListener(name -> null);
@@ -251,7 +315,7 @@ public class FederationServerSessionListenerTest
         settle(NORTH);
         FMUCTestHarness.setFmucEnabledForServer(false);
         @SuppressWarnings("unchecked")
-        final Supplier<Collection<JID>> rooms = mock(Supplier.class);
+        final Function<Collection<String>, Collection<JID>> rooms = mock(Function.class);
         @SuppressWarnings("unchecked")
         final Function<String, Lock> locks = mock(Function.class);
         listener = new FederationServerSessionListener(ROOM.getDomain(), rooms, locks, name -> room, r -> h.handler, synced::add, Runnable::run);
@@ -263,7 +327,7 @@ public class FederationServerSessionListenerTest
 
         // Assert
         assertTrue(h.sent().isEmpty(), "with FMUC switched off for the server, a closed session sends nothing: " + describe(h.sent()));
-        verify(rooms, never().description("with FMUC off no room is looked at")).get();
+        verify(rooms, never().description("with FMUC off no room is looked at")).apply(any());
         verify(locks, never().description("with FMUC off no lock is taken")).apply(anyString());
         verify(session, never().description("with FMUC off the session is not even read")).getValidatedDomains();
     }

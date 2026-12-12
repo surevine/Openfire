@@ -539,14 +539,14 @@ Every rule is proved by at least one test. Kinds: **unit** (in `xmppserver`, no 
 
 ## Implementation order
 
-The change is to be split for review, with the Stream Management change (`RequestingStreamManager#abandon`) first, because the link rules (R66, R90, R91) rely on it and it is useful without FMUC.
+The change is to be split for review, with the Stream Management change (`RequestingStreamManager#abandon`) first, because the link rules R90 and R91 build on it.
 
 ## Critical files
 
 | File | Purpose |
 |---|---|
 | `xmppserver/src/main/java/org/jivesoftware/openfire/muc/spi/FMUCServiceCoordinator.java`, `FMUCHandler.java`, `FMUCFederation.java` | The coordinator that owns the state for a service and builds a handler for each call; the handler that applies the rules for one room |
-| `xmppserver/src/main/java/org/jivesoftware/openfire/muc/spi/FMUCStanzas.java`, `FMUCStanzaSerialisation` users, `FMUCMessageIdentity.java`, `FMUCPeerPolicy.java` | Wire format, message identity and what is accepted from a peer |
+| `xmppserver/src/main/java/org/jivesoftware/openfire/muc/spi/FMUCStanzas.java`, `FMUCMessageIdentity.java`, `FMUCPeerPolicy.java` | Wire format, message identity and what is accepted from a peer |
 | `xmppserver/src/main/java/org/jivesoftware/openfire/muc/spi/FMUCSynchroniser.java`, `FMUCState.java`, `FMUCStateStore.java`, `FMUCHighWaterMarkStore.java` | Joining, resynchronisation, federation state and what is stored |
 | `xmppserver/src/main/java/org/jivesoftware/openfire/muc/spi/FMUCLinkSupervisor.java`, `FMUCTicker.java`, `FMUCOutbox.java`, `FMUCTransmitter.java` | Link states, probes, timers and sending |
 | `xmppserver/src/main/java/org/jivesoftware/openfire/muc/spi/FMUCRoom.java`, `xmppserver/src/main/java/org/jivesoftware/openfire/muc/MUCRoomFMUCAdapter.java` | The interface through which the handler reaches a room, and its adapter in the room's package |

@@ -779,6 +779,9 @@ public class RequestingStreamManager extends StreamManager
      * cannot tell whether the peer received them, and the abandoned connection can still deliver them, so that a copy
      * routed over a new connection would reach the peer twice. Stanzas that were queued and never sent are routed as
      * usual.
+     *
+     * A session that is being resumed when its stream is abandoned has no connection for its owner to close. The
+     * connection that it is resumed on is closed as soon as the resumption completes (see {@link #onResume(JID, long)}).
      */
     public void abandon()
     {
@@ -1248,6 +1251,11 @@ public class RequestingStreamManager extends StreamManager
      * When the maximum number of unacknowledged stanzas was exceeded while the session was detached, the stream is
      * closed instead, after which the session closes as one that cannot be resumed.
      *
+     * When the stream was abandoned (see {@link #abandon()}) while the session was detached or being resumed, the new
+     * connection is closed instead, under the lock that guards the abandonment, so that an abandoned stream never
+     * carries on: nothing is sent on it, and the session closes as an abandoned one, which handles the stanzas that
+     * 'h' does not acknowledge without routing any of them again.
+     *
      * The caller validated 'h' (see {@link #validateOutboundAcknowledgement(long)}).
      *
      * @param serverAddress this server's bare-domain address, used to stamp delay information on stanzas sent again.
@@ -1265,6 +1273,14 @@ public class RequestingStreamManager extends StreamManager
                 return;
             }
             final Connection connection = session.getConnection();
+            if ( abandoned ) {
+                // Whoever abandoned the stream found the session without a connection to close, as it was being resumed.
+                Log.debug( "Closing resumed session {}, as its stream was abandoned before it was resumed. Nothing is sent on it.", session );
+                if ( connection != null ) {
+                    connection.close();
+                }
+                return;
+            }
             if ( !isEnabled() || connection == null ) {
                 Log.debug( "Not sending stanzas on resumed session {}, as Stream Management is not enabled ({}) or it has no connection ({}).", session, isEnabled(), connection );
                 return;

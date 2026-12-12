@@ -152,6 +152,35 @@ public class RequestingStreamManagerTest
     }
 
     /**
+     * Verifies that a stream that was abandoned while its session was being resumed does not carry on once it is
+     * resumed: the connection that it is resumed on is closed, nothing is sent on it, and the stanzas that the peer did
+     * not acknowledge stay tracked, to be handled when the session closes.
+     */
+    @Test
+    public void resumptionOfAbandonedStreamClosesTheNewConnection() throws Exception
+    {
+        // Setup test fixture.
+        final RequestingStreamManager sm = resumableStreamManager();
+        sm.sentStanza(message("acked"));
+        sm.sentStanza(message("unacked"));
+        sm.startQueueing();
+        sm.queue(message("queued"), true);
+        sm.abandon();
+        final Connection connection = sm.session.getConnection();
+        clearInvocations(connection);
+
+        // Execute system under test.
+        sm.onResume(SERVER_ADDRESS, 1);
+
+        // Verify result.
+        verify(connection, times(1).description("The connection on which an abandoned stream is resumed must be closed.")).close();
+        assertEquals(List.of(), delivered(connection).stream().map(Packet::getID).toList(), "Nothing must be sent on a resumed stream that was abandoned.");
+        assertEquals(List.of("unacked"), UnacknowledgedStanzas.ids(sm), "The stanza that the peer acknowledged must be removed, and the other must stay tracked, to be handled when the session closes.");
+        assertEquals(List.of(), UnacknowledgedStanzas.sentAgainIds(sm), "No stanza must be marked as sent again.");
+        assertEquals(List.of("queued"), UnacknowledgedStanzas.queuedIds(sm), "The queued stanza must stay queued, to be routed when the session closes.");
+    }
+
+    /**
      * Verifies that, when the connection closes while the unacknowledged stanzas are sent again on resumption, only the
      * stanzas that were sent are marked as sent again, so that the others keep their one retry (ADR-009),
      * and that no other stanza is sent on the closed connection.

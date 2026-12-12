@@ -17,6 +17,7 @@ package org.jivesoftware.openfire.muc.spi;
 
 import org.jivesoftware.openfire.Connection;
 import org.jivesoftware.openfire.ConnectionCloseListener;
+import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.event.ServerSessionEventDispatcher;
 import org.jivesoftware.openfire.event.ServerSessionEventListener;
 import org.jivesoftware.openfire.muc.MUCRoom;
@@ -83,7 +84,10 @@ import java.util.function.Function;
  * It remembers when it last did so for each domain, so that the probes of several rooms that went over one session
  * close it once, and it tells the rooms of that close as such: a probe that went over the closed connection is sent
  * again at once. Incoming sessions are left alone: the peer's server closes its own outgoing session when its probe
- * goes unanswered.
+ * goes unanswered. The session is closed by the executor, some time after it was found to have a connection. Should
+ * that connection break in between, Stream Management can have detached the session, which then has no connection to
+ * close: it is ended instead, as when its detach timeout passes, so that it does not hold what is sent to the peer's
+ * server until then.
  *
  * With FMUC switched off for the server, a close is ignored before anything is read from the session.
  *
@@ -115,6 +119,11 @@ final class FederationServerSessionListener implements ServerSessionEventListene
     private final Function<MUCRoom, FMUCHandler> handlerOfRoom;
     private final Consumer<MUCRoom> sync;
     private final Executor executor;
+
+    /**
+     * Ends an outgoing session that Stream Management detached, as when its detach timeout passes.
+     */
+    private final Consumer<LocalOutgoingServerSession> endDetached;
 
     /**
      * The connections on which the close listener is registered, so that a session that is announced again does not
@@ -181,6 +190,36 @@ final class FederationServerSessionListener implements ServerSessionEventListene
                                     @Nonnull final Consumer<MUCRoom> sync,
                                     @Nonnull final Executor executor)
     {
+        this(serviceDomain, roomsWithPeerOn, lockOfRoom, roomInMemory, handlerOfRoom, sync, executor,
+            session -> XMPPServer.getInstance().getSessionManager().terminateDetached(session));
+    }
+
+    /**
+     * Creates a listener for the rooms of one service, as
+     * {@link #FederationServerSessionListener(String, Function, Function, Function, Function, Consumer, Executor)}
+     * does, that ends a detached session through the given function, which allows it to be used without a running
+     * server.
+     *
+     * @param serviceDomain the domain of the service, for example conference.example.org.
+     * @param roomsWithPeerOn given the domains that a session served, returns the bare addresses of the rooms that
+     *                        have an FMUC deadline and a federation with a room on one of them, without taking a lock.
+     * @param lockOfRoom returns the lock of a room of the service, by name.
+     * @param roomInMemory returns a room of the service that is in memory, by name, or null; never loads one.
+     * @param handlerOfRoom returns an FMUC handler for a room of the service.
+     * @param sync makes the changes to a room visible to other cluster nodes.
+     * @param executor runs the work on the rooms, away from the thread that reports the close.
+     * @param endDetached ends an outgoing session that Stream Management detached, as when its detach timeout passes.
+     */
+    FederationServerSessionListener(@Nonnull final String serviceDomain,
+                                    @Nonnull final Function<Collection<String>, Collection<JID>> roomsWithPeerOn,
+                                    @Nonnull final Function<String, Lock> lockOfRoom,
+                                    @Nonnull final Function<String, MUCRoom> roomInMemory,
+                                    @Nonnull final Function<MUCRoom, FMUCHandler> handlerOfRoom,
+                                    @Nonnull final Consumer<MUCRoom> sync,
+                                    @Nonnull final Executor executor,
+                                    @Nonnull final Consumer<LocalOutgoingServerSession> endDetached)
+    {
+        this.endDetached = endDetached;
         this.serviceDomain = serviceDomain;
         this.roomsWithPeerOn = roomsWithPeerOn;
         this.lockOfRoom = lockOfRoom;
@@ -315,6 +354,14 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      * abandoned first (R91, R66): the close ends the stream rather than detaching the session, and what the peer did not
      * acknowledge is not sent again over a new connection, as the stalled connection can still deliver it, and a peer
      * that does not recognise a repeat (one that follows only the published XEP) would show it twice.
+     *
+     * The session had a connection when the room asked for the close, under its lock; this runs later. A connection
+     * that broke in between can have had its close listener detach the session, before the stream was abandoned. A
+     * detached session has no connection to close, and its abandoned stream cannot be resumed, so it would hold what
+     * is sent to the peer's server until its detach timeout passes. It is ended now instead, whether it is found
+     * detached after the close or is detached by a close listener that was already running (as
+     * StreamManager#closeForExceedingMaximum and SessionManager#closeWithoutResumption do). Ending it reports it as
+     * destroyed, which tells the rooms.
      */
     private void close(@Nonnull final LocalOutgoingServerSession session) {
         try {
@@ -322,9 +369,36 @@ final class FederationServerSessionListener implements ServerSessionEventListene
             if (streamManager != null) {
                 streamManager.abandon();
             }
+            final Connection connection = session.getConnection();
             session.close();
+            if (session.isDetached()) {
+                endDetached(session);
+            } else if (connection != null) {
+                connection.getCloseFuture().thenRun(() -> {
+                    if (session.isDetached()) {
+                        try {
+                            executor.execute(() -> endDetached(session));
+                        } catch (final RuntimeException e) {
+                            Log.warn("Could not end the detached outgoing server-to-server session from '{}' (stream {}).", serviceDomain, session.getStreamID(), e);
+                        }
+                    }
+                });
+            }
         } catch (final RuntimeException e) {
             Log.warn("An exception occurred while closing the outgoing server-to-server session from '{}' (stream {}).", serviceDomain, session.getStreamID(), e);
+        }
+    }
+
+    /**
+     * Ends a session that was to be closed because a probe went unanswered, and that Stream Management detached
+     * instead.
+     */
+    private void endDetached(@Nonnull final LocalOutgoingServerSession session) {
+        Log.debug("Ending the outgoing server-to-server session from '{}' (stream {}): it was detached before it could be closed, and its stream is abandoned.", serviceDomain, session.getStreamID());
+        try {
+            endDetached.accept(session);
+        } catch (final RuntimeException e) {
+            Log.warn("An exception occurred while ending the detached outgoing server-to-server session from '{}' (stream {}).", serviceDomain, session.getStreamID(), e);
         }
     }
 

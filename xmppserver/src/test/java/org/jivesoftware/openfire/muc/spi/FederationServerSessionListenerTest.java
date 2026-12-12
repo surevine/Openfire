@@ -55,6 +55,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.locks.Lock;
 import java.util.function.Function;
@@ -343,9 +344,11 @@ public class FederationServerSessionListenerTest
     {
         final Connection connection = mock(Connection.class);
         final Map<ConnectionCloseListener, Object> listeners = new LinkedHashMap<>();
+        final CompletableFuture<Void> closeFuture = new CompletableFuture<>();
         boolean closed;
 
         FakeConnection() {
+            doReturn(closeFuture).when(connection).getCloseFuture();
             doAnswer(invocation -> {
                 final ConnectionCloseListener listener = invocation.getArgument(0);
                 if (closed) {
@@ -363,6 +366,7 @@ public class FederationServerSessionListenerTest
                 entry.getKey().onConnectionClosing(entry.getValue()).join();
             }
             listeners.clear();
+            closeFuture.complete(null);
         }
     }
 
@@ -782,6 +786,99 @@ public class FederationServerSessionListenerTest
         assertTrue(closed, "scenario: the stalled session is closed");
         assertEquals(List.of("abandon", "close"), calls, "the stream of the stalled session is abandoned, so that it is not resumed "
             + "and what it did not get acknowledged is not sent again, and only then is the session closed");
+    }
+
+    /**
+     * Returns a listener that records the sessions that it ends because they were detached, in the given list.
+     */
+    private FederationServerSessionListener listenerThatEndsDetachedSessionsInto(List<LocalOutgoingServerSession> ended) {
+        return new FederationServerSessionListener(ROOM.getDomain(), this::roomsWithPeerOn, name -> lock, name -> ROOM.getNode().equals(name) ? room : null,
+            r -> h.handler, synced::add, task -> executor.execute(task), ended::add);
+    }
+
+    private static LocalOutgoingServerSession outgoingWithStreamManagementOn(FakeConnection connection, String... remoteDomains) {
+        final LocalOutgoingServerSession session = outgoingOn(connection, remoteDomains);
+        doReturn(mock(RequestingStreamManager.class)).when(session).getStreamManager();
+        return session;
+    }
+
+    private static void detach(LocalOutgoingServerSession session) {
+        doReturn(null).when(session).getConnection();
+        doReturn(true).when(session).isDetached();
+        doReturn(Duration.ofMinutes(1)).when(session).getTimeLeftWhileDetached();
+    }
+
+    @Test
+    @Tag("fmuc-R91")
+    @Tag("fmuc-R66")
+    public void testStalledSessionThatWasDetachedBeforeItCouldBeClosedIsEnded() {
+        // Arrange: the session has a connection when the room asks for the close. The close runs later, and the
+        // connection breaks in between: Stream Management detaches the session, which then has no connection to close.
+        final List<LocalOutgoingServerSession> ended = new ArrayList<>();
+        listener = listenerThatEndsDetachedSessionsInto(ended);
+        final List<Runnable> later = new ArrayList<>();
+        executor = later::add;
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingWithStreamManagementOn(connection, NORTH.getDomain());
+        listener.sessionCreated(session);
+        final Instant probeSentAt = h.now();
+        h.elapse(Duration.ofSeconds(30));
+        assertTrue(listener.closeStalledOutgoingSession(NORTH.getDomain(), probeSentAt, h.now()), "scenario: the session, which has a connection, is to be closed");
+        detach(session);
+
+        // Act
+        later.forEach(Runnable::run);
+
+        // Assert
+        verify(session.getStreamManager(), times(1).description("the stream is abandoned, so that it is not resumed")).abandon();
+        assertEquals(List.of(session), ended, "a session that was detached before it could be closed is ended, rather than left to hold what is sent to the peer's server until its detach timeout passes");
+    }
+
+    @Test
+    @Tag("fmuc-R91")
+    @Tag("fmuc-R66")
+    public void testStalledSessionThatAClosingConnectionDetachesAfterTheCloseIsEnded() {
+        // Arrange: the connection is closing already when the session is closed, and its close listener, which found
+        // the stream resumable before it was abandoned, detaches the session only afterwards.
+        final List<LocalOutgoingServerSession> ended = new ArrayList<>();
+        listener = listenerThatEndsDetachedSessionsInto(ended);
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingWithStreamManagementOn(connection, NORTH.getDomain());
+        listener.sessionCreated(session);
+        final Instant probeSentAt = h.now();
+        h.elapse(Duration.ofSeconds(30));
+        listener.closeStalledOutgoingSession(NORTH.getDomain(), probeSentAt, h.now());
+        final List<LocalOutgoingServerSession> endedBeforeTheConnectionClosed = new ArrayList<>(ended);
+
+        // Act
+        detach(session);
+        connection.close();
+
+        // Assert
+        assertAll(
+            () -> assertEquals(List.of(), endedBeforeTheConnectionClosed, "scenario: the session is not detached when it is closed"),
+            () -> assertEquals(List.of(session), ended, "a session that the close listener of its connection detached after it was closed is ended once that connection has closed"));
+    }
+
+    @Test
+    @Tag("fmuc-R91")
+    public void testStalledSessionThatClosesIsNotEndedAsADetachedOne() {
+        // Arrange
+        final List<LocalOutgoingServerSession> ended = new ArrayList<>();
+        listener = listenerThatEndsDetachedSessionsInto(ended);
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingWithStreamManagementOn(connection, NORTH.getDomain());
+        closesItsConnectionWhenClosed(session, connection);
+        listener.sessionCreated(session);
+        final Instant probeSentAt = h.now();
+        h.elapse(Duration.ofSeconds(30));
+
+        // Act
+        listener.closeStalledOutgoingSession(NORTH.getDomain(), probeSentAt, h.now());
+
+        // Assert
+        verify(session, times(1).description("the session is closed")).close();
+        assertEquals(List.of(), ended, "a session that closed, rather than being detached, ends by that close and is not ended a second time");
     }
 
     @Test

@@ -16,7 +16,6 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.xmpp.packet.JID;
-import org.xmpp.packet.Packet;
 
 import java.io.Serializable;
 import java.time.Duration;
@@ -115,11 +114,9 @@ final class FMUCFederation implements Serializable
     sealed interface Action permits Send, SendProbe, JoinTimedOut, RetryJoin, Interrupted, Lost, CloseStalledSession {}
 
     /**
-     * Send this stanza to the peer.
-     *
-     * @param stanzaXml the stanza, as XML.
+     * Send the stanza to the peer: the stanza that the caller asked about.
      */
-    record Send(String stanzaXml) implements Action {}
+    record Send() implements Action {}
 
     /**
      * Send a probe with this identifier to the peer.
@@ -657,12 +654,10 @@ final class FMUCFederation implements Serializable
      * has passed since the first stanza that no probe covers (R54). Otherwise nothing is sent (R56), and nothing is
      * kept for sending again.
      *
-     * @param stanza the stanza.
      * @param now the current time.
-     * @param s the settings.
      * @return the actions to carry out: a Send while federated, otherwise nothing.
      */
-    List<Action> stanzaToSend(Packet stanza, Instant now, FMUCSettings s) {
+    List<Action> stanzaToSend(Instant now) {
         if (phase != Phase.FEDERATED) {
             return List.of();
         }
@@ -673,7 +668,7 @@ final class FMUCFederation implements Serializable
             unconfirmedSince = now;
         }
         link = Link.CONFIRMING;
-        return List.of(new Send(stanza.toXML()));
+        return List.of(new Send());
     }
 
     /**

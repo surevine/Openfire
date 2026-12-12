@@ -2924,7 +2924,7 @@ class FMUCHandler
      */
     void sendVia( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza, @Nonnull final FMUCPeerTransmit.Traffic traffic )
     {
-        for ( final FMUCFederation.Action action : federation.stanzaToSend( stanza, clock.instant(), settingsFor( federation ) ) ) {
+        for ( final FMUCFederation.Action action : federation.stanzaToSend( clock.instant() ) ) {
             if ( action instanceof FMUCFederation.Send ) {
                 noteAnnouncement( federation, stanza, traffic );
                 send( stanza, traffic );

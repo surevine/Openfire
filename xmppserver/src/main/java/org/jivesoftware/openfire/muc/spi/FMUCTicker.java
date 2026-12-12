@@ -46,6 +46,8 @@ import java.util.concurrent.locks.Lock;
  * its own, owned by its FMUC coordinator (FMUCServiceCoordinator), and one repeating task serves every room of that
  * service; it is scheduled when the first room registers and cancelled when none is left or the service shuts down,
  * so that a service on which no room has a deadline (FMUC switched off, or no federation in progress) runs no timer.
+ * Once the service has shut down, no task is scheduled until the service is started again: a room that registers
+ * meanwhile is kept, and is told the time from then on.
  *
  * A room registers with the domains of the rooms that it has a federation with, so that whatever acts on an event of
  * one peer server (a server-to-server session that closed) finds the rooms that the event concerns without taking
@@ -88,6 +90,11 @@ final class FMUCTicker
     private TimerTask task;
 
     /**
+     * True from when the service shut down until it is started again: no task is scheduled meanwhile. Guarded by this.
+     */
+    private boolean stopped;
+
+    /**
      * True while a run of the task is in progress. The task engine starts a run every period whether or not the
      * previous one has ended; a run that finds another in progress is skipped, so that runs never pile up behind one
      * slow room.
@@ -110,14 +117,18 @@ final class FMUCTicker
      * after it shut down.
      */
     void start() {
+        synchronized (this) {
+            stopped = false;
+        }
         schedule();
     }
 
     /**
-     * Cancels the repeating task, if one is scheduled: the service shut down. The rooms stay registered; a room that
-     * registers later, or {@link #start()}, schedules the task again.
+     * Cancels the repeating task, if one is scheduled: the service shut down. The rooms stay registered, and a room
+     * can still register, but no task is scheduled until {@link #start()} is invoked.
      */
     synchronized void stop() {
+        stopped = true;
         if (task != null) {
             TaskEngine.getInstance().cancelScheduledTask(task);
             task = null;
@@ -191,7 +202,7 @@ final class FMUCTicker
     }
 
     private synchronized void schedule() {
-        if (task == null && !rooms.isEmpty()) {
+        if (task == null && !stopped && !rooms.isEmpty()) {
             task = new TimerTask() {
                 @Override
                 public void run() {

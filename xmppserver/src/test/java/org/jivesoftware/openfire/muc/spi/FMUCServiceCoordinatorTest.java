@@ -258,6 +258,30 @@ public class FMUCServiceCoordinatorTest
     }
 
     @Test
+    public void roomThatGetsADeadlineAfterItsServiceShutDownIsToldTheTimeOnlyOnceTheServiceStartsAgain() throws Exception {
+        // Arrange: service A shut down.
+        final MUCRoom roomA = federatedRoom(serviceA);
+        final List<Thread> ticks = watchTicks(roomA);
+        serviceA.shutdown();
+
+        // Act: a room of the service gets a deadline, time passes, and the parts of the service are started again.
+        federateWithOutboundPeer(roomA);
+        Thread.sleep(2_500);
+        final int ticksWhileShutDown = ticks.size();
+        serviceA.getFmucCoordinator().start();
+        final long until = System.currentTimeMillis() + 5_000;
+        while (ticks.isEmpty() && System.currentTimeMillis() < until) {
+            Thread.sleep(20);
+        }
+
+        // Assert
+        assertAll(
+            () -> assertEquals(Set.of(roomA.getJID()), Set.copyOf(serviceA.getFmucCoordinator().getTicker().getRooms()), "scenario: the room is registered with the ticker"),
+            () -> assertEquals(0, ticksWhileShutDown, "a room that registers after its service shut down must not start the ticker again"),
+            () -> assertFalse(ticks.isEmpty(), "the room must be told the time once the service is started again"));
+    }
+
+    @Test
     public void tickerKnowsWhichRoomsHaveAPeerOnADomain() throws Exception {
         // Arrange: a room of service A is Federated with a room on the conference service of North.
         final MUCRoom roomA = federatedRoom(serviceA);

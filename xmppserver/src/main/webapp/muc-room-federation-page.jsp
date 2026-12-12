@@ -1,4 +1,3 @@
-<%@ page contentType="text/html; charset=UTF-8" %>
 <%--
   -
   - Copyright (C) 2004-2008 Jive Software, 2020-2026 Ignite Realtime Foundation. All rights reserved.
@@ -15,192 +14,32 @@
   - See the License for the specific language governing permissions and
   - limitations under the License.
 --%>
-
-<%@ page import="java.net.URLEncoder,
-                 java.nio.charset.StandardCharsets,
-                 java.util.*,
-                 java.util.concurrent.locks.Lock,
-                 java.util.stream.Collectors,
-                 org.jivesoftware.openfire.muc.MUCRoom,
-                 org.jivesoftware.openfire.muc.MultiUserChatService,
-                 org.jivesoftware.openfire.muc.spi.FMUCConfigurationCheck,
-                 org.jivesoftware.openfire.muc.spi.FMUCMode,
-                 org.jivesoftware.openfire.muc.spi.FMUCServiceCoordinator,
-                 org.jivesoftware.openfire.muc.spi.FMUCServiceSettings,
-                 org.jivesoftware.openfire.muc.spi.RoomFederationForm,
-                 org.jivesoftware.util.CookieUtils,
-                 org.jivesoftware.util.ParamUtils,
-                 org.jivesoftware.util.StringUtils,
-                 org.slf4j.LoggerFactory,
-                 org.xmpp.packet.JID"
-         errorPage="error.jsp"
-%>
+<%--@elvariable id="csrf" type="java.lang.String"--%>
+<%--@elvariable id="errors" type="java.util.Map<java.lang.String, java.lang.String>"--%>
+<%--@elvariable id="room" type="org.jivesoftware.openfire.muc.MUCRoom"--%>
+<%--@elvariable id="roomJIDBare" type="java.lang.String"--%>
+<%--@elvariable id="roomJIDEncoded" type="java.lang.String"--%>
+<%--@elvariable id="killSwitchEnabled" type="java.lang.Boolean"--%>
+<%--@elvariable id="configurationWarnings" type="java.util.List<org.jivesoftware.openfire.muc.spi.FMUCConfigurationCheck.Warning>"--%>
+<%--@elvariable id="directOccupants" type="java.lang.Long"--%>
+<%--@elvariable id="federatedOccupants" type="java.lang.Long"--%>
+<%--@elvariable id="roomRemoteKicks" type="java.lang.String"--%>
+<%--@elvariable id="fmucOutboundJID" type="java.lang.String"--%>
+<%--@elvariable id="fmucInboundJIDs" type="java.lang.String"--%>
+<%--@elvariable id="federations" type="java.util.List<org.jivesoftware.openfire.muc.spi.FederationStatus>"--%>
+<%--@elvariable id="unavailableReason" type="java.lang.String"--%>
+<%-- The view of MUCRoomFederationServlet, which is mapped to muc-room-federation.jsp and provides every value shown here. --%>
+<%@ page contentType="text/html; charset=UTF-8" %>
 <%@ taglib uri="http://java.sun.com/jsp/jstl/core" prefix="c"%>
 <%@ taglib uri="http://java.sun.com/jsp/jstl/fmt" prefix="fmt" %>
 <%@ taglib uri="http://java.sun.com/jsp/jstl/functions" prefix="fn" %>
 <%@ taglib uri="admin" prefix="admin" %>
-<jsp:useBean id="webManager" class="org.jivesoftware.util.WebManager" />
-<% webManager.init(request, response, session, application, out); %>
-
-<%  // Get parameters
-    final JID roomJID = new JID(ParamUtils.getParameter(request,"roomJID"));
-    final String roomName = roomJID.getNode();
-    final String outboundJoinPeerString = ParamUtils.getParameter(request, "roomconfig_fmuc_outbound_jid", true);
-    // Null when the form does not include the field, which leaves the list of permitted rooms unchanged.
-    final String permittedRoomsString = request.getParameter("roomconfig_fmuc_inbound_jids");
-    final boolean fmucEnabled = ParamUtils.getBooleanParameter(request, "fmuc-enabled");
-    // The room's own setting for kicks announced by federated rooms (R87): blank for the service's setting. Null when the
-    // form does not include the field, which leaves the setting unchanged.
-    final String remoteKicksString = request.getParameter("fmuc-remote-kicks");
-    String stopSessionString = ParamUtils.getParameter(request,"stopSession", true);
-    JID stopSession = null;
-    boolean stopRequested = stopSessionString != null && !stopSessionString.isEmpty();
-    if (stopRequested) {
-        try {
-            stopSession = new JID(stopSessionString).asBareJID();
-        } catch (IllegalArgumentException e) {
-            stopSession = null;
-        }
-    }
-
-    Cookie csrfCookie = CookieUtils.getCookie(request, "csrf");
-    String csrfParam = ParamUtils.getParameter(request, "csrf");
-    boolean save = ParamUtils.getBooleanParameter(request,"save");
-
-    Map<String, String> errors = new LinkedHashMap<>();
-
-    if (save || stopRequested) {
-        if (csrfCookie == null || csrfParam == null || !csrfCookie.getValue().equals(csrfParam)) {
-            save = false;
-            stopRequested = false;
-            errors.put("csrf", "CSRF Failure!");
-        }
-    }
-    // Settings are changed, and a federation is stopped, only by a form that is posted.
-    if ((save || stopRequested) && !"POST".equalsIgnoreCase(request.getMethod())) {
-        save = false;
-        stopRequested = false;
-        errors.put("csrf", "Not a POST request");
-    }
-    csrfParam = StringUtils.randomString(15);
-    CookieUtils.setCookie(request, response, "csrf", csrfParam, -1);
-    pageContext.setAttribute("csrf", csrfParam);
-
-    // Load the room object
-    final MultiUserChatService service = webManager.getMultiUserChatManager().getMultiUserChatService(roomJID);
-    MUCRoom room = service.getChatRoom(roomName);
-    if (room == null) {
-        // The requested room name does not exist so return to the list of the existing rooms
-        response.sendRedirect("muc-room-summary.jsp?roomJID="+URLEncoder.encode(roomJID.toBareJID(), StandardCharsets.UTF_8));
-        return;
-    }
-    final String roomParam = URLEncoder.encode(room.getJID().toBareJID(), StandardCharsets.UTF_8);
-    // Null for a service that has no FMUC coordinator, whose rooms do not federate.
-    final FMUCServiceCoordinator fmuc = FMUCServiceCoordinator.of(service);
-
-    if (stopRequested)
-    {
-        // An administrator's stop (R71): the federation ends now, and a joining room may re-establish it (R14). The room's
-        // lock is held, as for any other change to the room's federation.
-        boolean stoppedSomething = false;
-        if (stopSession != null) {
-            final Lock lock = service.getChatRoomLock(roomName);
-            lock.lock();
-            try {
-                stoppedSomething = fmuc != null && fmuc.stopFederation(room, stopSession);
-                if (stoppedSomething) {
-                    service.syncChatRoom(room);
-                }
-            } finally {
-                lock.unlock();
-            }
-        }
-        if (stoppedSomething) {
-            webManager.logEvent("Stopped the FMUC federation of MUC room " + roomName + " with " + stopSession, null);
-            response.sendRedirect("muc-room-federation.jsp?closeSuccess=true&roomJID=" + roomParam);
-        } else {
-            response.sendRedirect("muc-room-federation.jsp?closeError=true&roomJID=" + roomParam);
-        }
-        return;
-    }
-
-    if (save)
-    {
-        // Validate input (R70)
-        final RoomFederationForm form = RoomFederationForm.parse(room.getJID(), outboundJoinPeerString, permittedRoomsString, room.getFmucInboundNodes());
-        errors.putAll(form.getErrors());
-        final Boolean remoteKicks = remoteKicksString == null || remoteKicksString.isEmpty() ? null : Boolean.valueOf("true".equals(remoteKicksString));
-        if (remoteKicksString != null && !remoteKicksString.isEmpty() && !"true".equals(remoteKicksString) && !"false".equals(remoteKicksString)) {
-            errors.put("remote_kicks", null);
-        }
-        if (remoteKicks != null && roomName.length() > FMUCServiceSettings.MAX_ROOM_NAME_LENGTH) {
-            errors.put("remote_kicks_room_name", null);
-        }
-
-        // Apply changes (if there are no errors)
-        if ( errors.isEmpty() ) {
-            final Lock lock = service.getChatRoomLock(roomName);
-            lock.lock();
-            try {
-                room.setFmucEnabled(fmucEnabled);
-                room.setFmucOutboundNode(form.getOutboundPeer());
-                room.setFmucOutboundMode(FMUCMode.MasterMaster); // We currently do not support another mode than master-master.
-                if (form.getPermittedRooms() != null) {
-                    room.setFmucInboundNodes(form.getPermittedRooms());
-                }
-                if (remoteKicksString != null && roomName.length() <= FMUCServiceSettings.MAX_ROOM_NAME_LENGTH) {
-                    FMUCServiceSettings.of(service.getServiceName()).setRoomRemoteKicks(roomName, remoteKicks);
-                }
-                if (fmuc != null) {
-                    fmuc.applyConfigurationChanges(room);
-                }
-                room.saveToDB();
-                service.syncChatRoom(room);
-            } catch ( Exception e ) {
-                LoggerFactory.getLogger("muc-room-federation.jsp").warn("An exception occurred while trying to apply an FMUC config change to room {}", roomJID, e );
-                errors.put( "fmuchandler", e.getMessage() );
-            } finally {
-                lock.unlock();
-            }
-        }
-
-        if ( errors.isEmpty() ) {
-            // Log the event
-            final Set<JID> permitted = room.getFmucInboundNodes();
-            webManager.logEvent("Updated FMUC settings for MUC room "+roomName, "FMUC enabled = " + room.isFmucEnabled()
-                + ",\noutbound peer = "+(room.getFmucOutboundNode() == null ? "(none)" :room.getFmucOutboundNode())
-                + ",\noutbound mode = "+(room.getFmucOutboundMode() == null ? "(none)" :room.getFmucOutboundMode())
-                + ",\npermitted rooms = "+(permitted == null || permitted.isEmpty() ? "(none)" : permitted.stream().map(JID::toString).collect(Collectors.joining(", ")))
-                + ",\nkicks from federated rooms = "+(remoteKicksString == null ? "(unchanged)" : remoteKicks == null ? "(service setting)" : remoteKicks));
-            response.sendRedirect("muc-room-federation.jsp?success=true&roomJID=" + roomParam);
-            return;
-        }
-    }
-
-    final Set<JID> permittedRooms = room.getFmucInboundNodes();
-    pageContext.setAttribute( "killSwitchEnabled", !FMUCServiceCoordinator.FMUC_ENABLED.getValue() );
-    // The settings that keep the room from federating, each with what to change (R89).
-    pageContext.setAttribute( "configurationWarnings", FMUCConfigurationCheck.of(room) );
-    // The room's maximum counts only the occupants that join it on this server (R79).
-    final long directOccupants = room.getOccupants().stream().filter(occupant -> !occupant.isRemoteFmuc()).count();
-    pageContext.setAttribute( "directOccupants", directOccupants );
-    pageContext.setAttribute( "federatedOccupants", room.getOccupantsCount() - directOccupants );
-    final Boolean roomRemoteKicks = roomName.length() > FMUCServiceSettings.MAX_ROOM_NAME_LENGTH ? null : FMUCServiceSettings.of(service.getServiceName()).getRoomRemoteKicks(roomName);
-    pageContext.setAttribute( "roomRemoteKicks", roomRemoteKicks == null ? "" : roomRemoteKicks.toString() );
-    pageContext.setAttribute( "errors", errors );
-    pageContext.setAttribute( "room", room );
-    pageContext.setAttribute( "roomJIDBare", roomJID.toBareJID() );
-    pageContext.setAttribute( "fmucOutboundJID", room.getFmucOutboundNode() == null ? "" : room.getFmucOutboundNode().toString());
-    pageContext.setAttribute( "fmucInboundJIDs", permittedRooms == null ? "" : permittedRooms.stream().map(JID::toString).collect(Collectors.joining("\n")));
-    pageContext.setAttribute( "federations", fmuc == null ? List.of() : fmuc.getFederationStatus(room) );
-    pageContext.setAttribute( "unavailableReason", fmuc == null ? null : fmuc.getUnavailableReason(room) );
-%>
 
 <html>
 <head>
     <title><fmt:message key="muc.room.federation.title"/></title>
     <meta name="subPageID" content="muc-room-federation"/>
-    <meta name="extraParams" content="<%= "roomJID="+URLEncoder.encode(roomJID.toBareJID(), StandardCharsets.UTF_8) %>"/>
+    <meta name="extraParams" content="roomJID=${fn:escapeXml(roomJIDEncoded)}"/>
 </head>
 <body>
 
@@ -423,7 +262,7 @@
             </td>
             <td><c:out value="${federation.occupants}"/></td>
             <td style="width: 1%; text-align: center; border-right:1px #ccc solid;">
-                <form action="muc-room-federation.jsp" method="post" style="margin: 0">
+                <form action="muc-room-federation.jsp" method="post" style="margin: 0" onsubmit="return confirm('<fmt:message key="muc.room.federation.state.stop.confirm"/>');">
                     <input type="hidden" name="roomJID" value="${fn:escapeXml(roomJIDBare)}">
                     <input type="hidden" name="csrf" value="${fn:escapeXml(csrf)}">
                     <input type="hidden" name="stopSession" value="${fn:escapeXml(federation.peer)}">

@@ -883,6 +883,33 @@ public class FederationServerSessionListenerTest
 
     @Test
     @Tag("fmuc-R91")
+    public void testStalledSessionIsNotClosedOnceTheServiceShutDown() {
+        // Arrange: the close was handed to the executor, and the service shuts down before the executor runs it. An
+        // executor that is shutting down may run the task on the thread that handed it over, which holds a room's lock.
+        final List<LocalOutgoingServerSession> ended = new ArrayList<>();
+        listener = listenerThatEndsDetachedSessionsInto(ended);
+        final List<Runnable> later = new ArrayList<>();
+        executor = later::add;
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingWithStreamManagementOn(connection, NORTH.getDomain());
+        listener.sessionCreated(session);
+        final Instant probeSentAt = h.now();
+        h.elapse(Duration.ofSeconds(30));
+        assertTrue(listener.closeStalledOutgoingSession(NORTH.getDomain(), probeSentAt, h.now()), "scenario: the session is to be closed");
+        assertEquals(1, later.size(), "scenario: the close is handed to the executor");
+        listener.stop();
+
+        // Act
+        later.forEach(Runnable::run);
+
+        // Assert
+        verify(session, never().description("no session is closed once the service shut down")).close();
+        verify(session.getStreamManager(), never().description("its stream is left as it is")).abandon();
+        assertEquals(List.of(), ended, "no session is ended");
+    }
+
+    @Test
+    @Tag("fmuc-R91")
     public void testSessionIsClosedOnceForTheProbesOfSeveralRooms() {
         // Arrange: the probes of three rooms went over the same session, and went unanswered one after the other.
         final FakeConnection connection = new FakeConnection();

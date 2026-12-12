@@ -362,8 +362,15 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      * detached after the close or is detached by a close listener that was already running (as
      * StreamManager#closeForExceedingMaximum and SessionManager#closeWithoutResumption do). Ending it reports it as
      * destroyed, which tells the rooms.
+     *
+     * Nothing is closed once the service shut down: the executor may then run this on the thread that asked for the
+     * close, which holds the lock of a room.
      */
     private void close(@Nonnull final LocalOutgoingServerSession session) {
+        if (stopped) {
+            Log.debug("Not closing the outgoing server-to-server session from '{}' (stream {}): the service shut down.", serviceDomain, session.getStreamID());
+            return;
+        }
         try {
             final RequestingStreamManager streamManager = session.getStreamManager();
             if (streamManager != null) {
@@ -391,9 +398,12 @@ final class FederationServerSessionListener implements ServerSessionEventListene
 
     /**
      * Ends a session that was to be closed because a probe went unanswered, and that Stream Management detached
-     * instead.
+     * instead. Does nothing once the service shut down.
      */
     private void endDetached(@Nonnull final LocalOutgoingServerSession session) {
+        if (stopped) {
+            return;
+        }
         Log.debug("Ending the outgoing server-to-server session from '{}' (stream {}): it was detached before it could be closed, and its stream is abandoned.", serviceDomain, session.getStreamID());
         try {
             endDetached.accept(session);

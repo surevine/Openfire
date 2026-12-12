@@ -1530,7 +1530,7 @@ class FMUCHandler
         }
         final String domain = sender == null ? "" : sender.getDomain();
         if ( FMUCDropLog.SHARED.shouldWarn( domain, clock.instant() ) ) {
-            Log.warn( "(room: '{}'): {} Until a minute has passed, FMUC logs what it refuses or drops from '{}' at DEBUG only.", room.getJID(), what, domain );
+            Log.warn( "(room: '{}'): {} Anything else refused or dropped from '{}' in the next minute is logged at DEBUG only.", room.getJID(), what, domain );
         }
     }
 

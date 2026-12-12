@@ -606,7 +606,7 @@ public final class FMUCServiceCoordinator
             Log.debug("Unable to process FMUC stanza, as it does not address a room: {}", packet.toXML());
             final String domain = packet.getFrom() == null ? "" : packet.getFrom().getDomain();
             if (FMUCDropLog.SHARED.shouldWarn(domain, Instant.now())) {
-                Log.warn("Unable to process FMUC stanza from '{}', as it does not address a room. Until a minute has passed, stanzas like it from that domain are logged at DEBUG only.", domain);
+                Log.warn("Unable to process FMUC stanza from '{}', as it does not address a room. Any more like it from that domain in the next minute are logged at DEBUG only.", domain);
             }
             return true;
         }

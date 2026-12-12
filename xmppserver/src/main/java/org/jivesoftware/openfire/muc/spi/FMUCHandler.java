@@ -1070,8 +1070,9 @@ class FMUCHandler
     /**
      * Returns what a room that does not exist answers to an FMUC stanza addressed to it (R78): a join request is
      * refused, and a presence, message or subject change of a federation is answered with an end notice, both from the
-     * address of the room. Anything else (an end notice, a refusal, an error, an IQ, a stanza that is not one of the
-     * forms of FMUC) is not answered.
+     * address of the room. An IQ request is answered with 'item-not-found', as RFC 6120 requires an answer to every IQ
+     * request. Anything else (an end notice, a refusal, an error, an IQ answer, a stanza that is not one of the forms of
+     * FMUC) is not answered.
      *
      * To be used only while FMUC is switched on for the server.
      *
@@ -1083,6 +1084,11 @@ class FMUCHandler
     @Nullable
     static Packet answerForMissingRoom( @Nonnull final Packet stanza, @Nonnull final JID roomAddress, @Nonnull final Instant now )
     {
+        if ( stanza instanceof IQ && ((IQ) stanza).isRequest() ) {
+            final IQ notFound = IQ.createResultIQ( (IQ) stanza );
+            notFound.setError( PacketError.Condition.item_not_found );
+            return notFound;
+        }
         final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( stanza, now );
         if ( parsed.peer() == null ) {
             return null;

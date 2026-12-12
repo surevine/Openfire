@@ -599,7 +599,8 @@ public final class FMUCServiceCoordinator
      *
      * A stanza addressed to the service itself is not processed. A stanza for a room that does not exist is answered,
      * with FMUC switched on for the server, as R78 describes (a refusal for a join request, an end notice for other
-     * traffic); with it off, nothing is sent, as before.
+     * traffic, 'item-not-found' for an IQ request); with it off, only an IQ request is answered, with
+     * 'service-unavailable'.
      *
      * @param packet a stanza addressed to a room of this service.
      * @return true when the stanza carries an 'fmuc' element, and was processed here.
@@ -625,16 +626,15 @@ public final class FMUCServiceCoordinator
                 // Ensure that other cluster nodes see the changes applied by the method above.
                 service.syncChatRoom(chatRoom);
             } else {
-                // R78: with FMUC switched on, the room that does not exist tells the sender so (a refusal for a join
-                // request, an end notice for other traffic). With it off, nothing is sent, as before.
-                if (FMUCServiceCoordinator.FMUC_ENABLED.getValue()) {
+                final boolean fmucOn = FMUCServiceCoordinator.FMUC_ENABLED.getValue();
+                if (fmucOn) {
                     // Any sender can address a room that does not exist, as often as it likes: this is answered, not
                     // warned about for each stanza (R72 limits the warnings).
                     Log.debug("Unable to process FMUC stanza, as room it's addressed to does not exist: {}", roomName);
-                    answerForMissingRoom = FMUCHandler.answerForMissingRoom(packet, recipient, Instant.now());
                 } else {
                     Log.warn("Unable to process FMUC stanza, as room it's addressed to does not exist: {}", roomName);
                 }
+                answerForMissingRoom = answerForMissingRoom(packet, recipient, Instant.now(), fmucOn);
             }
         } finally {
             lock.unlock();
@@ -643,6 +643,26 @@ public final class FMUCServiceCoordinator
             XMPPServer.getInstance().getPacketRouter().route(answerForMissingRoom);
         }
         return true;
+    }
+
+    /**
+     * Returns what the service answers to an FMUC stanza addressed to a room that does not exist. With FMUC switched on
+     * for the server, the room tells the sender so, as R78 describes (a refusal for a join request, an end notice for
+     * other traffic, 'item-not-found' for an IQ request). With it off, only an IQ request is answered, with
+     * 'service-unavailable', as RFC 6120 requires an answer to every IQ request; nothing else is sent, as before.
+     *
+     * @param stanza the FMUC stanza.
+     * @param roomAddress the address of the room that the stanza is addressed to.
+     * @param now the current time.
+     * @param fmucOn whether FMUC is switched on for the server.
+     * @return the answer to send, or null when nothing is to be sent.
+     */
+    @Nullable
+    static Packet answerForMissingRoom(@Nonnull final Packet stanza, @Nonnull final JID roomAddress, @Nonnull final Instant now, final boolean fmucOn) {
+        if (fmucOn) {
+            return FMUCHandler.answerForMissingRoom(stanza, roomAddress, now);
+        }
+        return stanza instanceof IQ && ((IQ) stanza).isRequest() ? FMUCStanzas.serviceUnavailable((IQ) stanza) : null;
     }
 
     // ================================================================================================================

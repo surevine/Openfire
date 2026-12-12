@@ -1290,6 +1290,8 @@ class FMUCHandler
     public void stop()
     {
         synchronized ( state ) {
+            // The kicks that local moderators relayed can no longer be confirmed: their requests are answered now.
+            local.abandonKicks();
             endAll( FMUCCause.ROOM_DESTROYED );
             forgetHighWaterMark();
             afterChange();
@@ -2344,8 +2346,14 @@ class FMUCHandler
         }
         final boolean last = occupantsThrough( node ).stream().allMatch( remaining -> remaining == occupant );
         if ( occupantsThrough( node ).stream().noneMatch( other -> other != occupant && sameNickname( other.getNickname(), occupant.getNickname() ) ) ) {
-            // The last session of the kicked occupant is gone: a kick relayed for it is confirmed.
-            local.pendingKicks.removeIf( kick -> kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) );
+            // The last session of the kicked occupant is gone: a kick relayed for it is confirmed, and the moderators'
+            // requests that wait on it are answered with success (XEP-0045 section 8.2).
+            for ( final FMUCRoomLocalState.PendingKick kick : List.copyOf( local.pendingKicks ) ) {
+                if ( kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) ) {
+                    local.pendingKicks.remove( kick );
+                    kick.answers().forEach( FMUCKickAnswer::carriedOut );
+                }
+            }
         }
         removeRemote( occupant, isKick( presence ) ? Integer.valueOf( STATUS_KICKED ) : null );
         if ( federation.getRole() == FMUCFederation.Role.JOINED && last ) {
@@ -2549,13 +2557,18 @@ class FMUCHandler
      * through that leave (R50). The moderator is told, in a message from the room, when the node refuses the kick, or
      * when it does not report the occupant gone within the link timeout.
      *
+     * The answer to the moderator's request, when given, waits on the kick (XEP-0045 section 8.2): it is sent with
+     * success once the occupant has left, and with 'not-allowed' when the node refuses the kick, when the link timeout
+     * passes first, or when the kick can no longer be confirmed.
+     *
      * @param occupant the occupant.
      * @param moderator the local occupant who kicked it.
      * @param reason the reason that the moderator gave, or null.
+     * @param answer the answer to the moderator's request, or null.
      * @return false when the occupant is local, or the room is not federated with the node through which it is known,
      * so that nothing was done.
      */
-    boolean kickRemoteOccupant( @Nonnull final MUCOccupant occupant, @Nonnull final MUCOccupant moderator, @Nullable final String reason )
+    boolean kickRemoteOccupant( @Nonnull final MUCOccupant occupant, @Nonnull final MUCOccupant moderator, @Nullable final String reason, @Nullable final FMUCKickAnswer answer )
     {
         synchronized ( state ) {
             final JID node = occupant.getFmucNode();
@@ -2566,8 +2579,17 @@ class FMUCHandler
             final String id = sendKickVia( federation, occupant, moderator.getNickname(), reason );
             final Instant deadline = clock.instant().plus( settingsFor( federation ).linkTimeout() );
             // One kick waits for each kicked occupant, whatever its number of sessions, so that its moderator is told once.
-            if ( local.pendingKicks.stream().noneMatch( kick -> kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) ) ) {
-                local.pendingKicks.add( new FMUCRoomLocalState.PendingKick( id, node, occupant.getUserAddress(), occupant.getNickname(), moderator.getUserAddress(), deadline ) );
+            FMUCRoomLocalState.PendingKick pending = local.pendingKicks.stream()
+                .filter( kick -> kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) )
+                .findFirst().orElse( null );
+            if ( pending == null ) {
+                pending = new FMUCRoomLocalState.PendingKick( id, node, occupant.getUserAddress(), occupant.getNickname(), moderator.getUserAddress(), deadline, new ArrayList<>() );
+                local.pendingKicks.add( pending );
+            }
+            // A request that kicks several sessions of the occupant waits once on its kick.
+            if ( answer != null && !pending.answers().contains( answer ) ) {
+                answer.await();
+                pending.answers().add( answer );
             }
             Log.debug( "(room: '{}'): Relayed the kick of '{}' by '{}' to '{}'. The occupant stays until '{}' reports it gone.", room.getJID(), occupant.getUserAddress(), moderator.getNickname(), node, node );
             afterChange();
@@ -2577,8 +2599,9 @@ class FMUCHandler
 
     /**
      * Tells the moderators whose relayed kicks were neither confirmed nor refused within the link timeout that the
-     * kick was not carried out (R88). A kick whose occupant is no longer known through its node is forgotten: the
-     * occupant left, or was removed when the link was lost.
+     * kick was not carried out (R88), and answers their requests with 'not-allowed'. A kick whose occupant is no longer
+     * known through its node is forgotten, and the requests that wait on it are answered with success: the occupant
+     * left, or was removed when the link was lost.
      *
      * @param now the current time.
      */
@@ -2587,17 +2610,20 @@ class FMUCHandler
         for ( final FMUCRoomLocalState.PendingKick kick : List.copyOf( local.pendingKicks ) ) {
             if ( occupantsThrough( kick.node() ).stream().noneMatch( occupant -> sameNickname( kick.nickname(), occupant.getNickname() ) ) ) {
                 local.pendingKicks.remove( kick );
+                kick.answers().forEach( FMUCKickAnswer::carriedOut );
             } else if ( !now.isBefore( kick.deadline() ) ) {
                 local.pendingKicks.remove( kick );
                 Log.debug( "(room: '{}'): '{}' did not report '{}' gone within the link timeout of the kick that was relayed to it. The occupant stays.", room.getJID(), kick.node(), kick.user() );
                 tellModeratorOfKickNotCarriedOut( kick, false );
+                kick.answers().forEach( FMUCKickAnswer::notCarriedOut );
             }
         }
     }
 
     /**
      * Acts on an error that refuses a kick that a local moderator relayed (R88): an error presence from the node that
-     * the kick was sent to, with the kick's 'id'. The moderator is told at once, and the occupant stays.
+     * the kick was sent to, with the kick's 'id'. The moderator is told at once, its request is answered with
+     * 'not-allowed', and the occupant stays.
      *
      * @param stanza the error stanza.
      * @return true when the error refuses a relayed kick that was not yet confirmed or refused.
@@ -2613,6 +2639,7 @@ class FMUCHandler
                 local.pendingKicks.remove( kick );
                 Log.debug( "(room: '{}'): '{}' refused the kick of '{}' that was relayed to it. The occupant stays.", room.getJID(), node, kick.user() );
                 tellModeratorOfKickNotCarriedOut( kick, true );
+                kick.answers().forEach( FMUCKickAnswer::notCarriedOut );
                 return true;
             }
         }

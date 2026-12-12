@@ -601,7 +601,13 @@ public final class FMUCServiceCoordinator
         final JID recipient = packet.getTo();
         final String roomName = recipient != null ? recipient.getNode() : null;
         if (roomName == null) {
-            Log.warn("Unable to process FMUC stanza, as it does not address a room: {}", packet.toXML());
+            // Any sender can address the service itself, as often as it likes: the stanza is logged in full at DEBUG
+            // only, and at WARN at most once a minute for each sending domain (R72).
+            Log.debug("Unable to process FMUC stanza, as it does not address a room: {}", packet.toXML());
+            final String domain = packet.getFrom() == null ? "" : packet.getFrom().getDomain();
+            if (FMUCDropLog.SHARED.shouldWarn(domain, Instant.now())) {
+                Log.warn("Unable to process FMUC stanza from '{}', as it does not address a room. Until a minute has passed, stanzas like it from that domain are logged at DEBUG only.", domain);
+            }
             return true;
         }
         Packet answerForMissingRoom = null;

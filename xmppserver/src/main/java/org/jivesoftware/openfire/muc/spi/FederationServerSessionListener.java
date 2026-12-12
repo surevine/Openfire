@@ -25,6 +25,7 @@ import org.jivesoftware.openfire.session.LocalIncomingServerSession;
 import org.jivesoftware.openfire.session.LocalOutgoingServerSession;
 import org.jivesoftware.openfire.session.LocalServerSession;
 import org.jivesoftware.openfire.session.Session;
+import org.jivesoftware.openfire.streammanagement.RequestingStreamManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xmpp.packet.JID;
@@ -301,10 +302,17 @@ final class FederationServerSessionListener implements ServerSessionEventListene
     }
 
     /**
-     * Closes a session, away from the thread of the room that asked for it.
+     * Closes a session, away from the thread of the room that asked for it. With Stream Management, its stream is
+     * abandoned first (R91, R66): the close ends the stream rather than detaching the session, and what the peer did not
+     * acknowledge is not sent again over a new connection, as the stalled connection can still deliver it, and a peer
+     * that does not recognise a repeat (one that follows only the published XEP) would show it twice.
      */
     private void close(@Nonnull final LocalOutgoingServerSession session) {
         try {
+            final RequestingStreamManager streamManager = session.getStreamManager();
+            if (streamManager != null) {
+                streamManager.abandon();
+            }
             session.close();
         } catch (final RuntimeException e) {
             Log.warn("An exception occurred while closing the outgoing server-to-server session from '{}' (stream {}).", serviceDomain, session.getStreamID(), e);

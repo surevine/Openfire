@@ -32,6 +32,7 @@ import org.jivesoftware.openfire.server.RemoteServerManager;
 import org.jivesoftware.openfire.session.LocalOutgoingServerSession;
 import org.jivesoftware.openfire.spi.BasicStreamIDFactory;
 import org.jivesoftware.openfire.spi.ConnectionConfiguration;
+import org.jivesoftware.openfire.streammanagement.RequestingStreamManager;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -631,6 +632,32 @@ public class FederationServerSessionListenerTest
         // Assert
         assertFalse(closed, "a detached session has no connection to stall: nothing is closed");
         verify(session, never().description("a session that Openfire may resume keeps what it holds for the resumption, which a close would discard")).close();
+    }
+
+    @Test
+    @Tag("fmuc-R91")
+    @Tag("fmuc-R66")
+    public void testStalledSessionWithStreamManagementIsAbandonedBeforeItIsClosed() {
+        // Arrange: Stream Management is enabled on the stalled session, and its stream could be resumed.
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingOn(connection, NORTH.getDomain());
+        final RequestingStreamManager streamManager = mock(RequestingStreamManager.class);
+        doReturn(streamManager).when(session).getStreamManager();
+        final List<String> calls = new ArrayList<>();
+        doAnswer(invocation -> calls.add("abandon")).when(streamManager).abandon();
+        doAnswer(invocation -> calls.add("close")).when(session).close();
+        listener.sessionCreated(session);
+        final Instant probeSentAt = h.now();
+        h.elapse(Duration.ofSeconds(30));
+
+        // Act
+        final boolean closed = listener.closeStalledOutgoingSession(NORTH.getDomain(), probeSentAt, h.now());
+
+        // Assert: what was written to the stalled connection may still arrive, so it is not sent again over a new one,
+        // where the peer would receive it twice; and the stream that the close ends is not resumed.
+        assertTrue(closed, "scenario: the stalled session is closed");
+        assertEquals(List.of("abandon", "close"), calls, "the stream of the stalled session is abandoned, so that it is not resumed "
+            + "and what it did not get acknowledged is not sent again, and only then is the session closed");
     }
 
     @Test

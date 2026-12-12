@@ -1169,6 +1169,55 @@ public class RequestingStreamManagerTest
     }
 
     /**
+     * Verifies that the unacknowledged stanzas of a stream that was abandoned (closed while its connection may still
+     * deliver what was written to it) are not routed again when the session closes, but handled as stanzas that were
+     * sent again before: the message is returned to its sender as a 'service-unavailable' error and the presence is
+     * dropped. Routed again, they could reach the peer twice: once over the new connection, and once more when the
+     * abandoned connection delivers them after all.
+     */
+    @Test
+    public void unacknowledgedStanzasOfAnAbandonedStreamAreReturnedRatherThanRoutedAgain()
+    {
+        // Setup test fixture.
+        final RequestingStreamManager sm = resumableStreamManager();
+        final Presence presence = new Presence();
+        presence.setID("presence");
+        final List<Packet> sent = List.of(addressed(message("message")), addressed(presence));
+        sent.forEach(sm::sentStanza);
+        final DomainPair domainPair = new DomainPair(Fixtures.XMPP_DOMAIN, "remote.example.org");
+        final PacketRouter router = useServerWithRouter();
+
+        // Execute system under test.
+        sm.abandon();
+        sm.onClose(router, SERVER_ADDRESS, List.of(domainPair), pair -> {});
+
+        // Verify result.
+        final List<Packet> routed = routed(router);
+        assertEquals(List.of("message"), routed.stream().map(Packet::getID).toList(), "Only the message must be routed, as an error: the presence must be dropped.");
+        assertEquals(PacketError.Condition.service_unavailable, routed.get(0).getError() == null ? null : routed.get(0).getError().getCondition(), "The message must not be routed again, but returned as a 'service-unavailable' error.");
+        assertEquals(sent.get(0).getFrom(), routed.get(0).getTo(), "The error must be returned to the sender of the message.");
+    }
+
+    /**
+     * Verifies that a stream that was abandoned cannot be resumed: its session closes rather than being detached, and
+     * no new connection is asked to resume it.
+     */
+    @Test
+    public void abandonedStreamCannotBeResumed()
+    {
+        // Setup test fixture.
+        final RequestingStreamManager sm = resumableStreamManager();
+        final boolean resumableBefore = sm.getResume();
+
+        // Execute system under test.
+        sm.abandon();
+
+        // Verify result.
+        assertTrue(resumableBefore, "scenario: the stream can be resumed before it is abandoned");
+        assertFalse(sm.getResume(), "An abandoned stream must not be resumable: the session is closed, not detached.");
+    }
+
+    /**
      * Verifies that an acknowledgement is requested for a connection that has gone quiet when stanzas are unacknowledged,
      * so that the peer can acknowledge the last stanzas that were sent, which no request covered.
      */

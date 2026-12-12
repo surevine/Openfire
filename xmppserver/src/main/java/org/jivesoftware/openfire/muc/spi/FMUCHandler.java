@@ -2159,10 +2159,11 @@ class FMUCHandler
      * announced to it, because a different user holds that nickname there.
      *
      * The collision names the refused user in its 'fmuc' element and the nickname in its sender's address. When that
-     * is a local occupant under that nickname, the occupant is removed (see {@link #removeForCollision}). When it is an
-     * occupant known through a third node, the collision is returned to that node, whose occupant it is. Anything else
-     * (an occupant that has left or changed its nickname since, or one known through the very node that returned the
-     * collision) is ignored.
+     * is a local occupant under that nickname whose announcement to that node is still open (see
+     * {@link FMUCFederation#isAnnouncementOpen}), the occupant is removed (see {@link #removeForCollision}). When it is
+     * an occupant known through a third node, the collision is returned to that node, whose occupant it is. Anything
+     * else (an occupant that has left or changed its nickname since, one known through the very node that returned the
+     * collision, or a local occupant that the node had the time to refuse when it was announced) is ignored.
      *
      * @param federation the federation with the node that returned the collision.
      * @param stanza the collision.
@@ -2195,6 +2196,12 @@ class FMUCHandler
                 Log.debug( "(room: '{}'): Returning a collision from '{}' for '{}' to '{}', through which the occupant is known.", room.getJID(), node, parsed.author(), through );
                 sendVia( owner, FMUCStanzas.collision( (Presence) stanza, refused.getOccupantJID(), through ) );
             }
+            return;
+        }
+        if ( !federation.isAnnouncementOpen( refused.getUserAddress(), refused.getNickname(), clock.instant() ) ) {
+            // A node refuses an occupant only in answer to its announcement. Any other collision would let a node remove
+            // a local occupant at will, as it learns their real addresses from the announcements (R72).
+            dropped( stanza.getFrom(), stanza, "Ignoring a collision from '{}' for '{}' under '{}', whose announcement to that node is no longer open.", node, parsed.author(), parsed.nickname() );
             return;
         }
         removeForCollision( federation, refused );
@@ -2934,9 +2941,67 @@ class FMUCHandler
     {
         for ( final FMUCFederation.Action action : federation.stanzaToSend( stanza, clock.instant(), settingsFor( federation ) ) ) {
             if ( action instanceof FMUCFederation.Send ) {
+                noteAnnouncement( federation, stanza, traffic );
                 send( stanza, traffic );
             }
         }
+    }
+
+    /**
+     * Records, for a presence of a local occupant that is sent to the peer of a federation, what the peer may refuse
+     * with a collision (R25). An available presence announces the occupant under its nickname: the peer may refuse it
+     * within the join timeout when it is sent live, and within the link timeout when it is part of a repair, which is
+     * paced and may wait behind other repairs. An update under a nickname that was already announced opens nothing. An
+     * unavailable presence (a leave, or the first presence of a change of nickname) ends the announcement.
+     *
+     * @param federation the federation.
+     * @param stanza the stanza that is sent.
+     * @param traffic whether the stanza is live traffic or part of a repair.
+     */
+    private void noteAnnouncement( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza, @Nonnull final FMUCPeerTransmit.Traffic traffic )
+    {
+        if ( !( stanza instanceof Presence ) || stanza.getFrom() == null || stanza.getFrom().getResource() == null ) {
+            return;
+        }
+        final Presence presence = (Presence) stanza;
+        if ( presence.getType() != null && presence.getType() != Presence.Type.unavailable ) {
+            return;
+        }
+        final Element fmuc = presence.getElement().element( FMUC );
+        final String from = fmuc == null ? null : fmuc.attributeValue( "from" );
+        if ( from == null ) {
+            return;
+        }
+        final JID author;
+        try {
+            author = new JID( from );
+        } catch ( final IllegalArgumentException e ) {
+            return;
+        }
+        if ( presence.getType() == Presence.Type.unavailable ) {
+            federation.announcedLeaving( author );
+            return;
+        }
+        if ( room.getOccupants().stream().noneMatch( occupant -> occupant.getFmucNode() == null && author.equals( occupant.getUserAddress() ) ) ) {
+            return;
+        }
+        final FMUCSettings s = settingsFor( federation );
+        announced( federation, author, stanza.getFrom().getResource(), traffic.isRepair() ? s.linkTimeout() : s.joinTimeout(), false );
+    }
+
+    /**
+     * Records that a local occupant was announced to the peer of a federation under a nickname, which the peer may
+     * refuse with a collision for the given time (R25).
+     *
+     * @param federation the federation.
+     * @param occupant the real address of the local occupant.
+     * @param nickname the nickname.
+     * @param open how long a collision for it is honoured.
+     * @param reopen true to extend that time when the occupant was already announced under that nickname.
+     */
+    void announced( @Nonnull final FMUCFederation federation, @Nonnull final JID occupant, @Nonnull final String nickname, @Nonnull final Duration open, final boolean reopen )
+    {
+        federation.announced( occupant, nickname, clock.instant().plus( open ), reopen );
     }
 
     /**

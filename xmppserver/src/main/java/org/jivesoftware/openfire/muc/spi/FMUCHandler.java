@@ -403,7 +403,7 @@ class FMUCHandler
         this.synchroniser = new FMUCSynchroniser( this, room, clock, settings, state, local );
         this.peerPolicy = new FMUCPeerPolicy( room );
         this.messageIdentity = new FMUCMessageIdentity( this, room, clock, state );
-        this.privateMessages = new FMUCPrivateMessages( this, room, clock );
+        this.privateMessages = new FMUCPrivateMessages( this, room, clock, settings, local );
     }
 
     /**
@@ -502,7 +502,7 @@ class FMUCHandler
         this.synchroniser = new FMUCSynchroniser( this, room, clock, settings, state, local );
         this.peerPolicy = new FMUCPeerPolicy( room );
         this.messageIdentity = new FMUCMessageIdentity( this, room, clock, state );
-        this.privateMessages = new FMUCPrivateMessages( this, room, clock );
+        this.privateMessages = new FMUCPrivateMessages( this, room, clock, settings, local );
     }
 
     /**
@@ -778,7 +778,18 @@ class FMUCHandler
                 return false;
             }
             final PacketError.Condition condition = conditionOf( stanza );
-            if ( isGeneratedByThisServer( stanza ) ) {
+            final boolean generatedHere = isGeneratedByThisServer( stanza );
+            if ( stanza instanceof Message && privateMessages.returnedForRelayed( federation.getPeer(), (Message) stanza, null ) ) {
+                // R31: an error for a private message that the room relayed is given to its sender. It is a failure of
+                // the link only when this server, not the peer's, could not deliver it (R55): an occupant that cannot
+                // be reached there says nothing about the link.
+                if ( generatedHere || ( condition != null && LINK_FAILURES.contains( condition ) ) ) {
+                    linkFailed( federation, FMUCCause.returnedWithError( stanza.getElement().getName(), condition == null ? "undefined-condition" : condition.toXMPP() ) );
+                    afterChange();
+                }
+                return true;
+            }
+            if ( generatedHere ) {
                 // This server gave up on the stanza without knowing whether the peer received it (R55, R66).
                 linkFailed( federation, FMUCCause.returnedWithError( stanza.getElement().getName(), condition == null ? "undefined-condition" : condition.toXMPP() ) );
                 afterChange();
@@ -1534,6 +1545,12 @@ class FMUCHandler
                 // an error from a federated peer is a failure as much as one without it (R55).
                 final FMUCFederation federation = federationWith( parsed.peer() );
                 final PacketError.Condition condition = parsed.error();
+                if ( federation != null && condition != null && !LINK_FAILURES.contains( condition ) && DELIVERY_FAILURES.contains( condition )
+                    && stanza instanceof Message && parsed.author() != null && privateMessages.returnedForRelayed( federation.getPeer(), (Message) stanza, parsed.author() ) ) {
+                    // R31: a private message that the room relayed and that could not be delivered there is given back to
+                    // its sender; it says nothing about the link.
+                    return;
+                }
                 if ( federation != null && condition != null && ( LINK_FAILURES.contains( condition ) || DELIVERY_FAILURES.contains( condition ) ) ) {
                     linkFailed( federation, FMUCCause.returnedWithError( stanza.getElement().getName(), condition.toXMPP() ) );
                     afterChange();

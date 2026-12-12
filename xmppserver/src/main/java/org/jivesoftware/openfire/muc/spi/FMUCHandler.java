@@ -242,6 +242,17 @@ class FMUCHandler
         PacketError.Condition.remote_server_timeout );
 
     /**
+     * The error conditions with which an answer to a probe that is no longer pending does not show that the peer can
+     * be reached (R14, R54): those of LINK_FAILURES, and 'service-unavailable', with which Stream Management returns
+     * a probe that it held unacknowledged when the session that carried it ends without being resumed (as after the
+     * close of R91). This server, not the peer's, sends that error, from the address the probe was sent to.
+     */
+    private static final Set<PacketError.Condition> NOT_FROM_THE_PEER = EnumSet.of(
+        PacketError.Condition.remote_server_not_found,
+        PacketError.Condition.remote_server_timeout,
+        PacketError.Condition.service_unavailable );
+
+    /**
      * The further error conditions that are a failure of the link when a presence or message comes back with them
      * (R55).
      */
@@ -817,7 +828,8 @@ class FMUCHandler
      *
      * A result, or an error that shows that the peer's server received the probe, confirms the link as of the time the
      * probe was sent. An answer whose identifier matches no pending probe, or that arrives after the probe timed out,
-     * is ignored.
+     * confirms nothing; to a room that is Waiting it shows that the peer can be reached (R14), unless it is an error
+     * that this server returns in the peer's name (NOT_FROM_THE_PEER).
      *
      * @param answer the answer (a result or an error).
      * @return true when the answer came from a room with which the local room has a federation, so that it is not to be
@@ -835,7 +847,7 @@ class FMUCHandler
             final PacketError.Condition condition = answer.getType() == IQ.Type.error ? conditionOf( answer ) : null;
             if ( !federation.isProbePending( answer.getID() ) ) {
                 Log.debug( "(room: '{}'): Ignoring an answer from '{}' that matches no pending probe: {}", room.getJID(), answer.getFrom(), answer.toXML() );
-                if ( federation.getPhase() == FMUCFederation.Phase.WAITING && ( condition == null || !LINK_FAILURES.contains( condition ) ) ) {
+                if ( federation.getPhase() == FMUCFederation.Phase.WAITING && ( condition == null || !NOT_FROM_THE_PEER.contains( condition ) ) ) {
                     // It confirms nothing, but it came from the peer's server: a room that waits to join again into a
                     // link that it had not heard from need not wait any longer (R14). After a silent outage the
                     // answers to the probes sent during it arrive together, the pending one not always among them.

@@ -3657,6 +3657,59 @@ public class FMUCHandlerTest
         }
 
         @Test
+        @Tag("fmuc-R14")
+        @Tag("fmuc-R54")
+        public void testLateResultToTheProbeThatFailedLetsTheRoomAskToJoinWithoutProbingFirst() {
+            // Arrange
+            final IQ probe = northFailedOnAnUnansweredProbe();
+
+            // Act
+            h.answerProbe(probe);
+            h.elapse(h.settings.get().retryInitial().plusSeconds(2));
+
+            // Assert
+            assertAll(
+                () -> assertEquals(1, h.joinRequestsTo(NORTH).size(), "a result that arrives after the probe timed out shows that the peer can be reached: the room asks to join again at the retry: " + describe(h.sentTo(NORTH))),
+                () -> assertTrue(h.probesTo(NORTH).isEmpty(), "it does not probe the link first: " + describe(h.sentTo(NORTH))));
+        }
+
+        @Test
+        @Tag("fmuc-R14")
+        @Tag("fmuc-R54")
+        public void testProbeThatFailedAndComesBackAsServiceUnavailableMakesTheRoomProbeBeforeAskingToJoin() {
+            // Arrange
+            final IQ probe = northFailedOnAnUnansweredProbe();
+
+            // Act: Stream Management returns a request that it held unacknowledged, when the session ends without being
+            // resumed, as 'service-unavailable' from the address it was sent to (as R91's close of the session does).
+            h.returnUndelivered(probe, PacketError.Condition.service_unavailable);
+            h.elapse(h.settings.get().retryInitial().plusSeconds(2));
+
+            // Assert
+            assertAll(
+                () -> assertTrue(h.joinRequestsTo(NORTH).isEmpty(), "'service-unavailable' in answer to a probe that already timed out does not show that the peer can be reached: no join request is sent at the retry: " + describe(h.sentTo(NORTH))),
+                () -> assertEquals(1, h.probesTo(NORTH).size(), "the room probes the link first, as when nothing was heard from the peer: " + describe(h.sentTo(NORTH))));
+        }
+
+        /**
+         * The room under test joined NORTH, and a probe that followed a message went unanswered for the probe timeout:
+         * the room is Waiting, and nothing was heard from NORTH since.
+         *
+         * @return the probe that went unanswered.
+         */
+        private IQ northFailedOnAnUnansweredProbe() {
+            final MUCOccupant ada = h.federateWithNorth();
+            settle(NORTH);
+            h.localSays(ada, "m1", "Hello");
+            final IQ probe = h.elapseUntilProbe(NORTH, Duration.ofSeconds(30));
+            assertNotNull(probe, "scenario: a probe must follow the message");
+            h.elapse(h.settings.get().probeTimeout().plusSeconds(1));
+            assertEquals(Phase.WAITING, outboundPhase(), "scenario: the unanswered probe must leave the joining node Waiting");
+            h.forget();
+            return probe;
+        }
+
+        @Test
         @Tag("fmuc-R55")
         public void testProbeThatIsNotAnsweredInterruptsTheFederationOfAJoinedNode() {
             final MUCOccupant ada = h.localJoins("Ada");

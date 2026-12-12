@@ -2345,17 +2345,20 @@ class FMUCHandler
             return;
         }
         final boolean last = occupantsThrough( node ).stream().allMatch( remaining -> remaining == occupant );
+        final List<FMUCRoomLocalState.PendingKick> confirmed = new ArrayList<>();
         if ( occupantsThrough( node ).stream().noneMatch( other -> other != occupant && sameNickname( other.getNickname(), occupant.getNickname() ) ) ) {
-            // The last session of the kicked occupant is gone: a kick relayed for it is confirmed, and the moderators'
-            // requests that wait on it are answered with success (XEP-0045 section 8.2).
+            // The last session of the kicked occupant is gone: a kick relayed for it is confirmed.
             for ( final FMUCRoomLocalState.PendingKick kick : List.copyOf( local.pendingKicks ) ) {
                 if ( kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) ) {
                     local.pendingKicks.remove( kick );
-                    kick.answers().forEach( FMUCKickAnswer::carriedOut );
+                    confirmed.add( kick );
                 }
             }
         }
         removeRemote( occupant, isKick( presence ) ? Integer.valueOf( STATUS_KICKED ) : null );
+        // The moderators' requests that wait on a confirmed kick are answered with success after the leave is shown
+        // (XEP-0045 section 8.2).
+        confirmed.forEach( kick -> kick.answers().forEach( FMUCKickAnswer::carriedOut ) );
         if ( federation.getRole() == FMUCFederation.Role.JOINED && last ) {
             endAfterLastJoiningOccupantLeft( federation );
         }

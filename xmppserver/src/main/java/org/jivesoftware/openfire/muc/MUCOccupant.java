@@ -126,7 +126,8 @@ public class MUCOccupant implements Cacheable, Externalizable {
 
     /**
      * True for an occupant known through an FMUC node that did not include the occupant's real address in the
-     * 'muc#user' item it announced: the room then does not show that address (XEP-0289 R38). This value is kept in
+     * 'muc#user' item it announced: the room then does not show that address, so that a federated room never reveals
+     * more of a user than the room the user joined chose to. This value is kept in
      * memory only.
      */
     private transient boolean fmucAddressWithheld;

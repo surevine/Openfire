@@ -1699,7 +1699,7 @@ public class MUCPersistenceManager {
      * Writes the list of the rooms that may join a federated room (XEP-0289) in the form in which it is stored: one bare
      * room address on each line.
      *
-     * An unset list and an empty list both permit no room (R3), and neither is stored with a value: a version of
+     * An unset list and an empty list both permit no room, since a room federates only with rooms named for it, and neither is stored with a value: a version of
      * Openfire that reads an empty stored value as an error can then still load the room. (That version reads the
      * missing value as permitting every room.)
      *

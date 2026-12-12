@@ -126,7 +126,8 @@ public class MUCRoomFederationServlet extends HttpServlet
         // Null when the form does not include the field, which leaves the list of permitted rooms unchanged.
         final String permittedRoomsString = request.getParameter(FIELD_PERMITTED);
         final boolean fmucEnabled = ParamUtils.getBooleanParameter(request, FIELD_ENABLED);
-        // The room's own setting for kicks announced by federated rooms (R87): blank for the service's setting. Null when
+        // The room's own setting for whether it carries out kicks that federated rooms announce for its occupants: blank
+        // for the service's setting. Null when
         // the form does not include the field, which leaves the setting unchanged.
         final String remoteKicksString = request.getParameter(FIELD_REMOTE_KICKS);
         final String stopSessionString = ParamUtils.getParameter(request, PARAM_STOP, true);
@@ -177,8 +178,8 @@ public class MUCRoomFederationServlet extends HttpServlet
 
         if (stopRequested)
         {
-            // An administrator's stop (R71): the federation ends now, and a joining room may re-establish it (R14). The room's
-            // lock is held, as for any other change to the room's federation.
+            // An administrator's stop: the federation ends now, and a joining room, which retries, may establish it again.
+            // The room's lock is held, as for any other change to the room's federation.
             boolean stoppedSomething = false;
             if (stopSession != null) {
                 final Lock lock = service.getChatRoomLock(roomName);
@@ -203,7 +204,7 @@ public class MUCRoomFederationServlet extends HttpServlet
 
         if (save)
         {
-            // Validate input (R70)
+            // Validate input: the addresses must be bare room addresses, other than this room's own
             final RoomFederationForm form = RoomFederationForm.parse(room.getJID(), outboundJoinPeerString, permittedRoomsString, room.getFmucInboundNodes());
             errors.putAll(form.getErrors());
             final Boolean remoteKicks = remoteKicksString == null || remoteKicksString.isEmpty() ? null : Boolean.valueOf("true".equals(remoteKicksString));
@@ -256,9 +257,11 @@ public class MUCRoomFederationServlet extends HttpServlet
 
         final Set<JID> permittedRooms = room.getFmucInboundNodes();
         request.setAttribute("killSwitchEnabled", !FMUCServiceCoordinator.FMUC_ENABLED.getValue());
-        // The settings that keep the room from federating, each with what to change (R89).
+        // The settings that keep the room from federating, each with what to change, so that a room that does not federate
+        // says why.
         request.setAttribute("configurationWarnings", FMUCConfigurationCheck.of(room));
-        // The room's maximum counts only the occupants that join it on this server (R79).
+        // The room's maximum counts only the occupants that join it on this server: those known through a federated room
+        // are counted by the room that they joined.
         final long directOccupants = room.getOccupants().stream().filter(occupant -> !occupant.isRemoteFmuc()).count();
         request.setAttribute("directOccupants", directOccupants);
         request.setAttribute("federatedOccupants", room.getOccupantsCount() - directOccupants);

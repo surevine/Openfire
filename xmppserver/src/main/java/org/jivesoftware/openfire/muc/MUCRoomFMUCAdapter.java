@@ -175,7 +175,8 @@ public final class MUCRoomFMUCAdapter implements FMUCRoom
     @Override
     public void deliverFederatedMessage(Message message, MUCOccupant author) {
         // Broadcast locally and store in the history and conversation log, as MUCRoom.send does for any message (FMUC
-        // passes it on itself), then fire the event that MUCRoom.sendPublicMessage fires for a local message (R68).
+        // passes it on itself), then fire the event that MUCRoom.sendPublicMessage fires for a local message, so that
+        // plugins see a federated message as they see a local one.
         room.send(message, author);
         MUCEventDispatcher.messageReceived(room.getJID(), author.getUserAddress(), author.getNickname(), message);
     }
@@ -242,7 +243,8 @@ public final class MUCRoomFMUCAdapter implements FMUCRoom
     @Override
     public List<Message> getHistory(HistoryRequest requestOrNull) {
         // The whole history is returned. FMUCHandler asks for all of it and applies a request itself, because it
-        // compares 'since' and 'seconds' with the time at which the room accepted each message (R35).
+        // compares 'since' and 'seconds' with the time at which the room accepted each message, not the time the
+        // sender's server gave it, so that the clocks of other servers do not decide what a joiner is sent.
         final List<Message> result = new ArrayList<>();
         final Iterator<Message> history = room.getRoomHistory().getMessageHistory();
         while (history.hasNext()) {

@@ -1069,3 +1069,16 @@ th.jive-table-th-center {
 .fmuc-inline-form {
     display: inline;
 }
+.fmuc-actions {
+    white-space: nowrap;
+    text-align: right;
+}
+.fmuc-left {
+    text-align: left;
+}
+.fmuc-nowrap {
+    white-space: nowrap;
+}
+.fmuc-top {
+    vertical-align: top;
+}

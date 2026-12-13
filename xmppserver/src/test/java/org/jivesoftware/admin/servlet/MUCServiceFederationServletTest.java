@@ -299,4 +299,35 @@ public class MUCServiceFederationServletTest
         verify(request, times(1).description("the page is shown again, with the CSRF error")).setAttribute(eq("errors"), eq(Map.of("csrf", "global.csrf.failed")));
         verify(response, never().description("a refused post is not redirected as if it succeeded")).sendRedirect(any());
     }
+
+    @Test
+    @Tag("fmuc-R86")
+    public void summaryNamesTheOverriddenTimingsInTheOrderOfTheSettings() {
+        // Arrange: given out of order, with a value in seconds, one in whole minutes and one in whole hours.
+        final Map<Timing, Duration> overrides = new java.util.EnumMap<>(Timing.class);
+        overrides.put(Timing.RETRY_MAX, Duration.ofMinutes(5));
+        overrides.put(Timing.PROBE_TIMEOUT, Duration.ofSeconds(60));
+        overrides.put(Timing.LINK_TIMEOUT, Duration.ofHours(2));
+        overrides.put(Timing.JOIN_TIMEOUT, Duration.ofSeconds(90));
+
+        // Act
+        final String summary = MUCServiceFederationServlet.PeerRow.summarise(overrides);
+
+        // Assert
+        assertEquals("join timeout 90 s, retry max 5 min, probe timeout 60 s, link timeout 2 h", summary);
+    }
+
+    @Test
+    @Tag("fmuc-R86")
+    public void summaryOfAPeerWithoutTimingOverridesSaysDefaults() {
+        assertEquals("defaults", MUCServiceFederationServlet.PeerRow.summarise(Map.of()));
+    }
+
+    @Test
+    @Tag("fmuc-R86")
+    public void summaryKeepsValuesThatAreNotWholeUnitsInSeconds() {
+        // 119 s is below two minutes, 3,601 s is not a whole number of minutes.
+        assertEquals("probe timeout 119 s, link timeout 3601 s",
+            MUCServiceFederationServlet.PeerRow.summarise(Map.of(Timing.PROBE_TIMEOUT, Duration.ofSeconds(119), Timing.LINK_TIMEOUT, Duration.ofSeconds(3601))));
+    }
 }

@@ -83,23 +83,23 @@
         <p><fmt:message key="muc.service.federation.service.info"><fmt:param value="${minSeconds}"/><fmt:param value="${maxSeconds}"/></fmt:message></p>
         <table>
             <tr>
-                <th style="text-align: left"><fmt:message key="muc.service.federation.column.setting"/></th>
-                <th style="text-align: left"><fmt:message key="muc.service.federation.column.service"/></th>
-                <th style="text-align: left"><fmt:message key="muc.service.federation.column.server"/></th>
+                <th class="fmuc-left"><fmt:message key="muc.service.federation.column.setting"/></th>
+                <th class="fmuc-left"><fmt:message key="muc.service.federation.column.service"/></th>
+                <th class="fmuc-left"><fmt:message key="muc.service.federation.column.server"/></th>
             </tr>
             <c:forEach var="timing" items="${timings}">
                 <c:set var="field" value="service_${timing.name}"/>
                 <tr>
-                    <td style="white-space: nowrap; vertical-align: top">
+                    <td class="fmuc-nowrap fmuc-top">
                         <label for="${field}"><b><fmt:message key="muc.service.federation.timing.${timing.name}"/></b></label><br>
                         <span class="fmuc-hint"><fmt:message key="muc.service.federation.timing.${timing.name}.info"/></span>
                     </td>
-                    <td style="vertical-align: top">
+                    <td class="fmuc-top">
                         <input type="number" min="${timing.minSeconds}" max="${maxSeconds}" class="fmuc-seconds${not empty serviceForm.errors[timing.name] ? ' fmuc-field-error' : ''}"
                                name="${field}" id="${field}" value="${fn:escapeXml(serviceForm.values[timing.name])}">
                         <c:if test="${not empty serviceForm.errors[timing.name]}"><br><span class="jive-error-text"><fmt:message key="${serviceForm.errors[timing.name]}"><fmt:param value="${timing.minSeconds}"/><fmt:param value="${maxSeconds}"/></fmt:message></span></c:if>
                     </td>
-                    <td style="vertical-align: top"><fmt:message key="muc.service.federation.seconds"><fmt:param value="${timing.serverWideSeconds}"/></fmt:message></td>
+                    <td class="fmuc-top"><fmt:message key="muc.service.federation.seconds"><fmt:param value="${timing.serverWideSeconds}"/></fmt:message></td>
                 </tr>
             </c:forEach>
         </table>
@@ -140,30 +140,24 @@
                     <thead>
                     <tr>
                         <th><fmt:message key="muc.service.federation.column.peer"/></th>
-                        <c:forEach var="timing" items="${timings}">
-                            <th><fmt:message key="muc.service.federation.timing.${timing.name}"/></th>
-                        </c:forEach>
                         <th><fmt:message key="muc.service.federation.column.remote_kicks"/></th>
-                        <th></th>
+                        <th><fmt:message key="muc.service.federation.column.overrides"/></th>
+                        <th class="fmuc-actions"></th>
                     </tr>
                     </thead>
                     <tbody>
                     <c:forEach var="peer" items="${peers}">
+                        <c:url var="editUrl" value="muc-service-federation.jsp"><c:param name="mucname" value="${mucname}"/><c:param name="peer" value="${peer.domain}"/></c:url>
                         <tr>
-                            <td><c:url var="editUrl" value="muc-service-federation.jsp"><c:param name="mucname" value="${mucname}"/><c:param name="peer" value="${peer.domain}"/></c:url>
-                                <a href="${fn:escapeXml(editUrl)}"><c:out value="${peer.domain}"/></a></td>
-                            <c:forEach var="timing" items="${timings}">
-                                <td><c:choose>
-                                    <c:when test="${not empty peer.values[timing.name]}"><c:out value="${peer.values[timing.name]}"/></c:when>
-                                    <c:otherwise><span class="fmuc-hint"><fmt:message key="muc.service.federation.inherited"><fmt:param value="${timing.serviceSeconds}"/></fmt:message></span></c:otherwise>
-                                </c:choose></td>
-                            </c:forEach>
+                            <td><a href="${fn:escapeXml(editUrl)}#peer-form"><c:out value="${peer.domain}"/></a></td>
                             <td><c:choose>
                                 <c:when test="${peer.remoteKicks eq 'true'}"><fmt:message key="muc.service.federation.remote_kicks.on"/></c:when>
                                 <c:when test="${peer.remoteKicks eq 'false'}"><fmt:message key="muc.service.federation.remote_kicks.off"/></c:when>
                                 <c:otherwise><span class="fmuc-hint"><fmt:message key="muc.service.federation.remote_kicks.service"/></span></c:otherwise>
                             </c:choose></td>
-                            <td>
+                            <td><c:out value="${peer.summary}"/></td>
+                            <td class="fmuc-actions">
+                                <a href="${fn:escapeXml(editUrl)}#peer-form"><img src="images/edit-16x16.gif" alt="<fmt:message key="muc.service.federation.edit"/>" title="<fmt:message key="muc.service.federation.edit"/>"></a>
                                 <form action="muc-service-federation.jsp" method="post" class="fmuc-inline-form" onsubmit="return confirm('<fmt:message key="muc.service.federation.remove.confirm"/>');">
                                     <input type="hidden" name="csrf" value="${fn:escapeXml(csrf)}">
                                     <input type="hidden" name="mucname" value="${fn:escapeXml(mucname)}">
@@ -183,6 +177,7 @@
 
 <fmt:message key="muc.service.federation.peer.title" var="peerTitle"/>
 <admin:contentBox title="${peerTitle}">
+    <a id="peer-form"></a>
     <p><fmt:message key="muc.service.federation.peer.info"/></p>
     <form action="muc-service-federation.jsp" method="post">
         <input type="hidden" name="csrf" value="${fn:escapeXml(csrf)}">
@@ -190,7 +185,7 @@
         <input type="hidden" name="action" value="savePeer">
         <table>
             <tr>
-                <td style="white-space: nowrap"><label for="peerDomain"><b><fmt:message key="muc.service.federation.column.peer"/></b></label></td>
+                <td class="fmuc-nowrap"><label for="peerDomain"><b><fmt:message key="muc.service.federation.column.peer"/></b></label></td>
                 <td>
                     <input type="text" size="40" maxlength="${maxDomainLength}" name="peerDomain" id="peerDomain" value="${fn:escapeXml(peerForm.domain)}"
                            class="${not empty peerForm.errors['peerDomain'] ? 'fmuc-field-error' : ''}">
@@ -200,7 +195,7 @@
             <c:forEach var="timing" items="${timings}">
                 <c:set var="field" value="peer_${timing.name}"/>
                 <tr>
-                    <td style="white-space: nowrap"><label for="${field}"><fmt:message key="muc.service.federation.timing.${timing.name}"/></label></td>
+                    <td class="fmuc-nowrap"><label for="${field}"><fmt:message key="muc.service.federation.timing.${timing.name}"/></label></td>
                     <td>
                         <input type="number" min="${timing.minSeconds}" max="${maxSeconds}" class="fmuc-seconds${not empty peerForm.timings.errors[timing.name] ? ' fmuc-field-error' : ''}"
                                name="${field}" id="${field}" value="${fn:escapeXml(peerForm.timings.values[timing.name])}"
@@ -210,7 +205,7 @@
                 </tr>
             </c:forEach>
             <tr>
-                <td style="white-space: nowrap"><label for="peer_REMOTE_KICKS"><fmt:message key="muc.service.federation.column.remote_kicks"/></label></td>
+                <td class="fmuc-nowrap"><label for="peer_REMOTE_KICKS"><fmt:message key="muc.service.federation.column.remote_kicks"/></label></td>
                 <td>
                     <select name="peer_REMOTE_KICKS" id="peer_REMOTE_KICKS">
                         <option value="" ${peerForm.remoteKicksValue eq '' ? 'selected' : ''}><fmt:message key="muc.service.federation.remote_kicks.service"/></option>

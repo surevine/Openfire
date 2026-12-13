@@ -128,6 +128,8 @@
 
         <p>A peer is named by its domain. A setting for a server's domain (<code>example.org</code>) also applies to its group chat services (<code>conference.example.org</code>), unless that service has settings of its own. A service can have settings for up to 200 peers. Use overrides where one link differs from the rest, for example one slow link among fast ones.</p>
 
+        <p>Peers that have settings of their own are listed in a table with one row for each: its domain, whether kicks from its rooms are carried out, and a short line naming the timings it overrides (for example "probe timeout 60 s, retry max 5 min", or "defaults" when only the kick setting is set). Edit opens that peer's settings in the form below the table, which also adds a peer; Remove deletes the peer's settings after a confirmation.</p>
+
         <h3 id="settings-presence">Presence extensions left out</h3>
 
         <p>On the same page, a list of presence extensions (empty by default) that the service's rooms remove from every presence they send to a peer. Enter a namespace to remove every element in it, or <code>{namespace}name</code> to remove one element, separated by commas. On a narrow link this saves the bytes of, for example, entity capabilities (<code>http://jabber.org/protocol/caps</code>) and the avatar hash (<code>{vcard-temp:x:update}x</code>) that the other side's clients can do without. The room's own elements and FMUC's are never removed, and messages are not affected.</p>

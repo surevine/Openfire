@@ -22,6 +22,7 @@ import org.jivesoftware.openfire.muc.spi.FMUCServiceCoordinator;
 import org.jivesoftware.openfire.muc.spi.FMUCServiceSettings;
 import org.jivesoftware.openfire.muc.spi.FMUCServiceSettings.Timing;
 import org.jivesoftware.util.CookieUtils;
+import org.jivesoftware.util.LocaleUtils;
 import org.jivesoftware.util.StringUtils;
 import org.jivesoftware.util.WebManager;
 
@@ -81,6 +82,7 @@ public class MUCServiceFederationServlet extends HttpServlet
 
     static final String SERVICE_PREFIX = "service_";
     static final String PEER_PREFIX = "peer_";
+    private static final String SUMMARY_PREFIX = "muc.service.federation.summary.";
 
     private static final String ERROR_CSRF = "global.csrf.failed";
     static final String ERROR_DURATION = "muc.service.federation.error.duration";
@@ -313,12 +315,14 @@ public class MUCServiceFederationServlet extends HttpServlet
     {
         private final String domain;
         private final Map<String, String> values;
+        private final String summary;
         private final String remoteKicks;
 
-        private PeerRow(@Nonnull final String domain, @Nonnull final Map<String, String> values, @Nullable final Boolean remoteKicks)
+        private PeerRow(@Nonnull final String domain, @Nonnull final Map<String, String> values, @Nonnull final String summary, @Nullable final Boolean remoteKicks)
         {
             this.domain = domain;
             this.values = values;
+            this.summary = summary;
             this.remoteKicks = remoteKicks == null ? "" : remoteKicks.toString();
         }
 
@@ -329,10 +333,52 @@ public class MUCServiceFederationServlet extends HttpServlet
             overrides.forEach((domain, durations) -> {
                 final Map<String, String> values = new LinkedHashMap<>();
                 durations.forEach((timing, duration) -> values.put(timing.name(), String.valueOf(duration.toSeconds())));
-                rows.add(new PeerRow(domain, Collections.unmodifiableMap(values), remoteKicks.get(domain)));
+                rows.add(new PeerRow(domain, Collections.unmodifiableMap(values), summarise(durations), remoteKicks.get(domain)));
             });
             return List.copyOf(rows);
         }
+
+        /**
+         * Describes the timings that a peer overrides in a short line, in the order of the settings, such as
+         * "probe timeout 60 s, retry max 5 min", or says that the peer has none.
+         *
+         * @param durations the peer's overrides.
+         * @return the line, in the language of the admin console.
+         */
+        @Nonnull
+        static String summarise(@Nonnull final Map<Timing, Duration> durations)
+        {
+            final List<String> parts = new ArrayList<>();
+            for (final Timing timing : Timing.values()) {
+                final Duration duration = durations.get(timing);
+                if (duration != null) {
+                    parts.add(LocaleUtils.getLocalizedString(SUMMARY_PREFIX + timing.name(), List.of(shortDuration(duration.toSeconds()))));
+                }
+            }
+            return parts.isEmpty() ? LocaleUtils.getLocalizedString(SUMMARY_PREFIX + "defaults") : String.join(", ", parts);
+        }
+
+        /**
+         * Writes a number of seconds in the largest unit that holds it exactly, using minutes from two minutes and hours
+         * from two hours, so that a value in seconds up to a hundred and twenty stays as entered.
+         */
+        @Nonnull
+        private static String shortDuration(final long seconds)
+        {
+            if (seconds >= 7200 && seconds % 3600 == 0) {
+                return LocaleUtils.getLocalizedString(SUMMARY_PREFIX + "hours", List.of(seconds / 3600));
+            }
+            if (seconds >= 120 && seconds % 60 == 0) {
+                return LocaleUtils.getLocalizedString(SUMMARY_PREFIX + "minutes", List.of(seconds / 60));
+            }
+            return LocaleUtils.getLocalizedString(SUMMARY_PREFIX + "seconds", List.of(seconds));
+        }
+
+        /**
+         * @return a short line naming the timings that the peer overrides, or saying that it has none.
+         */
+        @Nonnull
+        public String getSummary() { return summary; }
 
         /**
          * @return whether kicks announced by the peer's rooms are carried out: "true", "false", or empty for the

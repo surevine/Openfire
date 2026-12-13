@@ -2,10 +2,9 @@
 generated_by: Claude Fable 5.2
 generation_date: 2026-11-28
 model_version: claude-fable-5-2
-purpose: implementation_plan
+purpose: protocol_profile
 status: draft
 human_reviewer: matthewvivian
-implementation_tracking: in_review
 tags: [muc, fmuc, xep-0289, federation, resynchronisation]
 jira_ticket: OF-2922
 ---
@@ -14,9 +13,22 @@ jira_ticket: OF-2922
 
 ## Summary
 
+XEP-0289 (version 0.2.1) is the standard for Federated MUC, for every XMPP server. This profile is how Openfire interprets it. It sets out what Openfire follows as written, the decision Openfire takes on each point the XEP leaves open or ambiguous, and the small set of additions that make repair after a failure possible.
+
+Each addition is marked as an addition. A server that follows only the published XEP ignores them, can still join and relay with Openfire, and cannot be repaired after a failure (the limits are stated in "Wire format"). The additions are proposed for the XEP under OF-2922. If they are adopted, this profile reduces to the choices that are Openfire's own.
+
+Two groups read it. Maintainers reviewing or changing FMUC arrive from the rule numbers in the code and tests, and the traceability table maps rules to tests. Developers of other servers that federate with Openfire need the wire format and compatibility sections.
+
+The other documents:
+
+- [`2026-12-11-fmuc-map.md`](2026-12-11-fmuc-map.md): an introduction to FMUC.
+- [`2026-12-11-fmuc-design.md`](2026-12-11-fmuc-design.md): how the code is built.
+- [ADR-015](../adr/015-design-of-federated-rooms-fmuc.md): the design decisions.
+- [Administrator guide](../../documentation/fmuc-guide.html): configuring and running FMUC.
+
 FMUC links a chat room on one server to a room on another so that occupants of both see one conversation. Openfire has had an implementation since 4.6.0, off by default (`xmpp.muc.room.fmuc.enabled`), with no unit tests. Automated tests against `main` show that it does not carry status changes, loses the presence a user joins with, tells later joiners an old subject, discards the history a joined room sends, does not announce remote messages to plugins, stops working after either server restarts, loses messages sent while the link is down, accepts a join from any room, and lets a joined room name any author.
 
-This document is the profile for a rework: a statement of the behaviour Openfire's FMUC must have between two servers, as numbered rules that can each be traced to a test. The rework restructures `FMUCHandler` first and then implements the rules. The profile is XEP-0289 version 0.2.1, a small set of additions that make resynchronisation possible, and decisions for what the XEP leaves open. A peer that implements only the published XEP is still served, with the limits stated in "Wire format".
+This document is the profile for a rework: a statement of the behaviour Openfire's FMUC must have between two servers, as numbered rules that can each be traced to a test. The rework restructures `FMUCHandler` first and then implements the rules.
 
 Readers who have little time should read "The model", then "Open questions for the maintainers", then the rules those questions point to.
 

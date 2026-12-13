@@ -1,6 +1,6 @@
 # Federated MUC (XEP-0289): design
 
-This document describes how Openfire implements Federated MUC (XEP-0289): the parts, what each owns, and how they work together. It is for a developer or reviewer who knows XMPP and Multi-User Chat but not this code. The rules the implementation follows (R1 to R91) are in the [protocol profile](2026-11-28-fmuc-federated-muc-rework.md); the decisions behind the structure, and the options set aside, are in the FMUC design ADR (proposed). This document explains how; the ADR records why. To read first, at a gentler pace, see the [FMUC map](2026-12-11-fmuc-map.md).
+This document describes how Openfire implements Federated MUC (XEP-0289): the parts, what each owns, and how they work together. It is for a developer or reviewer who knows XMPP and Multi-User Chat but not this code. The rules the implementation follows (R1 to R91) are in the [protocol profile](2026-11-28-fmuc-federated-muc-rework.md); the decisions behind the structure, and the options set aside, are in [ADR-015](../adr/015-design-of-federated-rooms-fmuc.md) (proposed). This document explains how; the ADR records why. To read first, at a gentler pace, see the [FMUC map](2026-12-11-fmuc-map.md).
 
 ## 1. Overview
 

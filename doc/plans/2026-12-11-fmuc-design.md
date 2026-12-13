@@ -138,7 +138,7 @@ flowchart TB
 
 **MUCRoomFMUCAdapter** (implementing `FMUCRoom`) performs FMUC's operations on a `MUCRoom`: admitting, updating, renaming and removing remote occupants, delivering federated messages, applying a federated subject, and reading and merging history. Those operations are not public methods of the room, so the adapter sits in the room's package. It is built only through `MUCRoomFMUCAdapter.of(MUCRoom, FMUCRoom.Access)`, whose key only the FMUC package holds, so code elsewhere cannot perform them. Tests implement `FMUCRoom` with a fake room.
 
-**FMUCStanzas** is the wire format: a builder for each stanza one node sends another (`joinRequest`, `reject`, `endNotice`, `leave`, `probe`) and a parser (`parse`) that classifies a received stanza or marks it malformed. It holds no state. **FMUCCause** gives each change of state a reason that the log and admin console share, and **FMUCDropLog** limits WARN lines for dropped stanzas to one a minute per sending domain.
+**FMUCStanzas** is the wire format: a builder for each stanza one node sends another (`joinRequest`, `reject`, `endNotice`, `leave`, `probe`) and a parser (`parse`) that classifies a received stanza or marks it malformed. It holds no state. **FMUCCause** is the reason for a change of state: one kind from an enumeration with its details, serialisable with the rest of the federation state. The admin console shows it from the key of its kind with the details as parameters, and the log states it in English, and **FMUCDropLog** limits WARN lines for dropped stanzas to one a minute per sending domain.
 
 ### In the room, the service and the admin console
 

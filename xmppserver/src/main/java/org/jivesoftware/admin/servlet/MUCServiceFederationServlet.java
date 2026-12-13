@@ -366,12 +366,12 @@ public class MUCServiceFederationServlet extends HttpServlet
         private static String shortDuration(final long seconds)
         {
             if (seconds >= 7200 && seconds % 3600 == 0) {
-                return LocaleUtils.getLocalizedString(SUMMARY_PREFIX + "hours", List.of(seconds / 3600));
+                return LocaleUtils.getLocalizedString(SUMMARY_PREFIX + "hours", List.of(String.valueOf(seconds / 3600)));
             }
             if (seconds >= 120 && seconds % 60 == 0) {
-                return LocaleUtils.getLocalizedString(SUMMARY_PREFIX + "minutes", List.of(seconds / 60));
+                return LocaleUtils.getLocalizedString(SUMMARY_PREFIX + "minutes", List.of(String.valueOf(seconds / 60)));
             }
-            return LocaleUtils.getLocalizedString(SUMMARY_PREFIX + "seconds", List.of(seconds));
+            return LocaleUtils.getLocalizedString(SUMMARY_PREFIX + "seconds", List.of(String.valueOf(seconds)));
         }
 
         /**

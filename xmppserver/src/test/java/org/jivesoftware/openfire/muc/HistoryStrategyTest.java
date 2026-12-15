@@ -141,4 +141,20 @@ public class HistoryStrategyTest
 
         return result;
     }
+
+    @Test
+    public void testStampsOfOneTimeWrittenDifferentlyAreOrderedAsTimes()
+    {
+        // Arrange
+        final Message whole = new Message();
+        whole.addChildElement("delay", "urn:xmpp:delay").addAttribute("stamp", "2026-01-01T00:00:00Z");
+        final Message withFraction = new Message();
+        withFraction.addChildElement("delay", "urn:xmpp:delay").addAttribute("stamp", "2026-01-01T00:00:00.500Z");
+
+        // Act
+        final int result = new HistoryStrategy.MessageComparator().compare(whole, withFraction);
+
+        // Assert
+        assertTrue(result < 0, "a message stamped half a second earlier is ordered first, although its stamp sorts later as text");
+    }
 }

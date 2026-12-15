@@ -22,6 +22,7 @@ import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.muc.spi.MUCPersistenceManager;
 import org.jivesoftware.util.CacheableOptional;
 import org.jivesoftware.util.JiveGlobals;
+import org.jivesoftware.util.XMPPDateTimeFormat;
 import org.jivesoftware.util.cache.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,6 +35,7 @@ import java.io.Externalizable;
 import java.io.IOException;
 import java.io.ObjectInput;
 import java.io.ObjectOutput;
+import java.text.ParseException;
 import java.util.*;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.locks.Lock;
@@ -634,12 +636,32 @@ public class HistoryStrategy implements Externalizable {
         }
     }
 
-    private static class MessageComparator implements Comparator<Message> {
+    static class MessageComparator implements Comparator<Message> {
+        private final XMPPDateTimeFormat format = new XMPPDateTimeFormat();
+
         @Override
         public int compare(Message o1, Message o2) {
             String stamp1 = o1.getChildElement("delay", "urn:xmpp:delay").attributeValue("stamp");
             String stamp2 = o2.getChildElement("delay", "urn:xmpp:delay").attributeValue("stamp");
+            // Stamps of one instant can differ as text (with or without fractions of a second), so compare them as times.
+            final Date time1 = parse(stamp1);
+            final Date time2 = parse(stamp2);
+            if (time1 != null && time2 != null) {
+                return time1.compareTo(time2);
+            }
             return stamp1.compareTo(stamp2);
+        }
+
+        @Nullable
+        private Date parse(@Nullable final String stamp) {
+            if (stamp == null) {
+                return null;
+            }
+            try {
+                return format.parseString(stamp);
+            } catch (final ParseException e) {
+                return null;
+            }
         }
     }
 

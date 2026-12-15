@@ -1612,6 +1612,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can be renamed by one: " + occupant);
         }
         final String oldNickname = occupant.getNickname();
+        // The node decides afresh whether to disclose the occupant's real address; apply that before anything is shown.
+        occupant.setFmucAddressWithheld(!announcesRealAddress(presence));
 
         // Unavailable under the old nickname, naming the new one, with status code 303.
         final Presence leaving = occupant.getPresence(); // This returns a copy. Modifications will not be applied to the original.

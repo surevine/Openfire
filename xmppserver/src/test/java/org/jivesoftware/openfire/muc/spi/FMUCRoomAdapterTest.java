@@ -59,6 +59,8 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -221,6 +223,34 @@ public class FMUCRoomAdapterTest
 
         // Assert
         assertEquals(List.of("nicknameChanged Cy Cyrus"), events, "a remote occupant that the room renames fires 'nicknameChanged' once");
+    }
+
+    @Test
+    public void testRenameThatNoLongerDisclosesTheAddressWithholdsIt() {
+        // Arrange
+        final MUCOccupant cy = admitRemote("Cy");
+
+        // Act
+        adapter.renameRemoteOccupant(cy, "Cyrus", remotePresence("Cyrus", null));
+
+        // Assert
+        assertTrue(cy.isFmucAddressWithheld(), "a node that renames its occupant without its real address withholds that address from then on");
+    }
+
+    @Test
+    public void testSubjectWithAnEmptyFirstStampHasNoTime() {
+        // Arrange
+        final Message subject = new Message();
+        subject.setType(Message.Type.groupchat);
+        subject.setSubject("Site link trials");
+        subject.addChildElement("delay", "urn:xmpp:delay").addAttribute("from", "elsewhere.example").addAttribute("stamp", "");
+        room.initializeSubject(subject);
+
+        // Act
+        final Instant time = assertDoesNotThrow(() -> adapter.getSubjectTime(), "a subject whose first stamp is empty must not fail the caller");
+
+        // Assert
+        assertNull(time, "a subject whose stamp is not a time has no time");
     }
 
     @Test

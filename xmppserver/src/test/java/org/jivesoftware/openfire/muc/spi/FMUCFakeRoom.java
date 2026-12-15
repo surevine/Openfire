@@ -170,6 +170,7 @@ final class FMUCFakeRoom implements FMUCRoom
     final List<Entry> admitted = new ArrayList<>();
     final List<Entry> updated = new ArrayList<>();
     final List<String> renamed = new ArrayList<>();
+    final java.util.Map<String, JID> reservedNicknames = new java.util.HashMap<>();
     final List<Removal> removed = new ArrayList<>();
     final List<MUCOccupant> removedForConflict = new ArrayList<>();
     final List<Kick> kicked = new ArrayList<>();
@@ -601,5 +602,10 @@ final class FMUCFakeRoom implements FMUCRoom
             store(message);
             events.add("merge " + message.getBody());
         }
+    }
+
+    @Override
+    public JID getMemberForReservedNickname(String nickname) {
+        return nickname == null ? null : reservedNicknames.get(nickname);
     }
 }

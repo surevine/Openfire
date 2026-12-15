@@ -15,6 +15,7 @@
  */
 package org.jivesoftware.openfire.muc.spi;
 
+import org.dom4j.Attribute;
 import org.dom4j.Element;
 import org.dom4j.QName;
 import org.jivesoftware.openfire.XMPPServer;
@@ -1936,7 +1937,22 @@ class FMUCHandler
             dropped( presence.getFrom(), presence, "Dropping a change of nickname from '{}' for '{}' that names no new nickname.", node, parsed.author() );
             return;
         }
-        rename( known, newNickname.trim(), known.getPresence() );
+        // The occupant keeps its presence under the new nickname, with the address disclosed as this change discloses it.
+        final Presence renamed = known.getPresence();
+        final Element renamedX = renamed.getElement().element( MUC_USER );
+        final Element renamedItem = renamedX == null ? null : renamedX.element( "item" );
+        if ( renamedItem != null ) {
+            final String jid = item.attributeValue( "jid" );
+            if ( jid == null || jid.isBlank() ) {
+                final Attribute disclosed = renamedItem.attribute( "jid" );
+                if ( disclosed != null ) {
+                    renamedItem.remove( disclosed );
+                }
+            } else {
+                renamedItem.addAttribute( "jid", jid );
+            }
+        }
+        rename( known, newNickname.trim(), renamed );
     }
 
     /**
@@ -1962,6 +1978,12 @@ class FMUCHandler
                 dropped( presence.getFrom(), presence, "Dropping a change of nickname of '{}' to '{}', which another occupant holds.", occupant.getUserAddress(), newNickname );
                 return false;
             }
+        }
+        final JID member = room.getMemberForReservedNickname( newNickname );
+        if ( member != null && !member.asBareJID().equals( occupant.getUserAddress().asBareJID() ) ) {
+            // Held for that member, as when an occupant of another node joins under it.
+            dropped( presence.getFrom(), presence, "Dropping a change of nickname of '{}' to '{}', which is reserved for a member of this room.", occupant.getUserAddress(), newNickname );
+            return false;
         }
         // The first presence of XEP-0045 7.6: unavailable under the old nickname, naming the new one, with status 303.
         final Presence leaving = leaveOf( occupant, null );
@@ -2234,7 +2256,8 @@ class FMUCHandler
     private void applyUpdate( @Nonnull final MUCOccupant occupant, @Nonnull final Presence presence, @Nonnull final FMUCStanzas.Parsed parsed )
     {
         final Presence stripped = forRoom( presence );
-        if ( parsed.role() == occupant.getRole() && parsed.affiliation() == occupant.getAffiliation() && samePayloads( occupant.getPresence(), stripped ) ) {
+        if ( parsed.role() == occupant.getRole() && parsed.affiliation() == occupant.getAffiliation() && samePayloads( occupant.getPresence(), stripped )
+            && occupant.isFmucAddressWithheld() == !disclosesRealAddress( stripped ) ) {
             Log.trace( "(room: '{}'): Presence update of '{}' from '{}' changes nothing. Ignoring it.", room.getJID(), occupant.getUserAddress(), parsed.peer() );
             return;
         }
@@ -2250,6 +2273,20 @@ class FMUCHandler
      * @param received the presence that was received.
      * @return true when both have the same type and the same other child elements, in the same order.
      */
+    /**
+     * Returns whether a presence from a node discloses the occupant's real address as 'jid' in its 'muc#user' item, as
+     * the room reads it when it admits the occupant.
+     *
+     * @param presence the presence, without FMUC payload.
+     * @return true when the item carries a non-blank 'jid' attribute.
+     */
+    private static boolean disclosesRealAddress( @Nonnull final Presence presence )
+    {
+        final Element x = presence.getElement().element( MUC_USER );
+        final Element item = x == null ? null : x.element( "item" );
+        return item != null && item.attributeValue( "jid" ) != null && !item.attributeValue( "jid" ).isBlank();
+    }
+
     private static boolean samePayloads( @Nonnull final Presence current, @Nonnull final Presence received )
     {
         return current.getType() == received.getType() && payloads( current ).equals( payloads( received ) );

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software, 2017-2019 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -185,6 +185,30 @@ public class MUCServiceProperties implements Map<String, String> {
 
         // Send update to other cluster members.
         CacheFactory.doClusterTask(MUCServicePropertyClusterEventTask.createDeleteTask(subdomain, (String) key));
+
+        return value;
+    }
+
+    /**
+     * Removes one property, without the properties whose names start with its name, which {@link #remove(Object)}
+     * also removes.
+     *
+     * @param key the exact name of the property.
+     * @return the value it had, or null.
+     */
+    public String removeExact(String key) {
+        String value;
+        synchronized (this) {
+            value = properties.remove(key);
+            deleteProperty(key);
+        }
+
+        // Generate event.
+        Map<String, Object> params = Collections.emptyMap();
+        MUCServicePropertyEventDispatcher.dispatchEvent(subdomain, key, MUCServicePropertyEventDispatcher.EventType.property_deleted, params);
+
+        // Send update to other cluster members.
+        CacheFactory.doClusterTask(MUCServicePropertyClusterEventTask.createDeleteTask(subdomain, key));
 
         return value;
     }

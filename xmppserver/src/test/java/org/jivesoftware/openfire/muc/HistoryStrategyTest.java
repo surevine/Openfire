@@ -157,4 +157,38 @@ public class HistoryStrategyTest
         // Assert
         assertTrue(result < 0, "a message stamped half a second earlier is ordered first, although its stamp sorts later as text");
     }
+
+    @Test
+    public void testOneTenthOfASecondIsLaterThanFiftyMilliseconds()
+    {
+        // Arrange
+        final Message tenth = new Message();
+        tenth.addChildElement("delay", "urn:xmpp:delay").addAttribute("stamp", "2026-01-01T00:00:00.1Z");
+        final Message fifty = new Message();
+        fifty.addChildElement("delay", "urn:xmpp:delay").addAttribute("stamp", "2026-01-01T00:00:00.050Z");
+
+        // Act
+        final int result = new HistoryStrategy.MessageComparator().compare(fifty, tenth);
+
+        // Assert
+        assertTrue(result < 0, "a fraction of one digit is a tenth of a second, so .050 comes before .1");
+    }
+
+    @Test
+    public void testAStampThatIsNotATimeSortsConsistently()
+    {
+        // Arrange
+        final Message time = new Message();
+        time.addChildElement("delay", "urn:xmpp:delay").addAttribute("stamp", "2026-01-01T00:00:00Z");
+        final Message notATime = new Message();
+        notATime.addChildElement("delay", "urn:xmpp:delay").addAttribute("stamp", "1");
+        final HistoryStrategy.MessageComparator comparator = new HistoryStrategy.MessageComparator();
+
+        // Act
+        final int forward = comparator.compare(time, notATime);
+        final int backward = comparator.compare(notATime, time);
+
+        // Assert
+        assertEquals(-Integer.signum(forward), Integer.signum(backward), "comparing two messages either way gives opposite answers");
+    }
 }

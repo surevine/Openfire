@@ -238,6 +238,23 @@ public class FMUCRoomAdapterTest
     }
 
     @Test
+    public void testSubjectTimeIsTheRoomsOwnStampWhateverComesBeforeIt() {
+        // Arrange
+        final Message subject = new Message();
+        subject.setType(Message.Type.groupchat);
+        subject.setSubject("Site link trials");
+        subject.addChildElement("delay", "urn:xmpp:delay").addAttribute("from", "elsewhere.example").addAttribute("stamp", "2000-01-01T00:00:00Z");
+        subject.addChildElement("delay", "urn:xmpp:delay").addAttribute("from", room.getJID().toBareJID()).addAttribute("stamp", "2026-12-01T10:00:00Z");
+        room.initializeSubject(subject);
+
+        // Act
+        final Instant time = adapter.getSubjectTime();
+
+        // Assert
+        assertEquals(Instant.parse("2026-12-01T10:00:00Z"), time, "the time a subject was set is the stamp the room added, not one from elsewhere that comes first");
+    }
+
+    @Test
     public void testSubjectWithAnEmptyFirstStampHasNoTime() {
         // Arrange
         final Message subject = new Message();

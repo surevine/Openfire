@@ -1649,6 +1649,22 @@ public class MUCPersistenceManager {
         propertyMaps.put(subdomain, properties);
     }
 
+    /**
+     * Deletes one property of a group chat service, leaving the properties whose names start with its name, which
+     * {@link #deleteProperty(String, String)} also deletes.
+     *
+     * @param subdomain the subdomain of the service.
+     * @param name the exact name of the property.
+     */
+    public static void deleteExactProperty(String subdomain, String name) {
+        MUCServiceProperties properties = propertyMaps.get(subdomain);
+        if (properties == null) {
+            properties = new MUCServiceProperties(subdomain);
+        }
+        properties.removeExact(name);
+        propertyMaps.put(subdomain, properties);
+    }
+
     public static void deleteLocalProperty(String subdomain, String name) {
         MUCServiceProperties properties = propertyMaps.get(subdomain);
         if (properties == null) {

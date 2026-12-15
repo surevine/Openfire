@@ -22,7 +22,6 @@ import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.muc.spi.MUCPersistenceManager;
 import org.jivesoftware.util.CacheableOptional;
 import org.jivesoftware.util.JiveGlobals;
-import org.jivesoftware.util.XMPPDateTimeFormat;
 import org.jivesoftware.util.cache.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,7 +34,9 @@ import java.io.Externalizable;
 import java.io.IOException;
 import java.io.ObjectInput;
 import java.io.ObjectOutput;
-import java.text.ParseException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.*;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.locks.Lock;
@@ -637,29 +638,31 @@ public class HistoryStrategy implements Externalizable {
     }
 
     static class MessageComparator implements Comparator<Message> {
-        private final XMPPDateTimeFormat format = new XMPPDateTimeFormat();
-
         @Override
         public int compare(Message o1, Message o2) {
             String stamp1 = o1.getChildElement("delay", "urn:xmpp:delay").attributeValue("stamp");
             String stamp2 = o2.getChildElement("delay", "urn:xmpp:delay").attributeValue("stamp");
-            // Stamps of one instant can differ as text (with or without fractions of a second), so compare them as times.
-            final Date time1 = parse(stamp1);
-            final Date time2 = parse(stamp2);
+            // Stamps of one instant can differ as text (with or without fractions of a second), so compare them as
+            // times. A stamp that is not a time sorts after every one that is, so that the order stays consistent.
+            final Instant time1 = parse(stamp1);
+            final Instant time2 = parse(stamp2);
             if (time1 != null && time2 != null) {
                 return time1.compareTo(time2);
             }
-            return stamp1.compareTo(stamp2);
+            if (time1 != null || time2 != null) {
+                return time1 != null ? -1 : 1;
+            }
+            return String.valueOf(stamp1).compareTo(String.valueOf(stamp2));
         }
 
         @Nullable
-        private Date parse(@Nullable final String stamp) {
+        private static Instant parse(@Nullable final String stamp) {
             if (stamp == null) {
                 return null;
             }
             try {
-                return format.parseString(stamp);
-            } catch (final ParseException e) {
+                return OffsetDateTime.parse(stamp).toInstant();
+            } catch (final DateTimeParseException e) {
                 return null;
             }
         }

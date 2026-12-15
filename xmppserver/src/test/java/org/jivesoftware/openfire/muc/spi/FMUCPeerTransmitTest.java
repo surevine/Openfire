@@ -370,6 +370,24 @@ public class FMUCPeerTransmitTest
     }
 
     @Test
+    public void senderTakesAWindowProbeAnswerOnlyFromThePeerServer() {
+        // Arrange: a sender with a catch-up whose first window waits for its probe to be answered.
+        final FMUCTransmitter sender = new FMUCTransmitter(outbox, clock, FMUCSettings::defaults, Runnable::run, WINDOW, 1000);
+        for (int i = 1; i <= WINDOW + 3; i++) {
+            sender.submit(message(ROOM_A, PEER_A, "a-" + i), Traffic.CATCH_UP);
+        }
+        final List<Packet> probes = windowProbes();
+        final IQ fromAUser = IQ.createResultIQ((IQ) probes.get(probes.size() - 1));
+        fromAUser.setFrom(new JID("mallory", PEER_DOMAIN, "res"));
+
+        // Act
+        final boolean taken = sender.confirm(fromAUser);
+
+        // Assert
+        assertFalse(taken, "an answer to a window probe from a user of the peer server, not the server, is not taken as one");
+    }
+
+    @Test
     @Tag("fmuc-R82")
     public void senderDiscardsTheRepairsOfARoomPairAtItsPeerServerOnly() {
         // Arrange: a sender with a window of four, with a catch-up to a room of the peer server that waits for its window.

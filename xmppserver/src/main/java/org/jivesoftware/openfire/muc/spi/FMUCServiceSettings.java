@@ -296,7 +296,8 @@ public final class FMUCServiceSettings
 
             @Override
             public void delete(@Nonnull final String name) {
-                MUCPersistenceManager.deleteProperty(serviceName, name);
+                // Only this key: another peer or room can have a name that starts with this one.
+                MUCPersistenceManager.deleteExactProperty(serviceName, name);
             }
 
             @Nonnull

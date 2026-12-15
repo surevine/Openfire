@@ -2562,13 +2562,14 @@ class FMUCHandler
             if ( federation == null || federation.getPhase() != FMUCFederation.Phase.FEDERATED ) {
                 return false;
             }
-            final String id = sendKickVia( federation, occupant, moderator.getNickname(), reason );
-            final Instant deadline = clock.instant().plus( settingsFor( federation ).linkTimeout() );
-            // One kick waits for each kicked occupant, whatever its number of sessions, so that its moderator is told once.
+            // One kick waits for each kicked occupant, whatever its number of sessions or of moderators who kick it, so
+            // that one kick is relayed and each request is answered by its outcome.
             FMUCRoomLocalState.PendingKick pending = local.pendingKicks.stream()
                 .filter( kick -> kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) )
                 .findFirst().orElse( null );
             if ( pending == null ) {
+                final String id = sendKickVia( federation, occupant, moderator.getNickname(), reason );
+                final Instant deadline = clock.instant().plus( settingsFor( federation ).linkTimeout() );
                 pending = new FMUCRoomLocalState.PendingKick( id, node, occupant.getUserAddress(), occupant.getNickname(), moderator.getUserAddress(), deadline, new ArrayList<>() );
                 local.pendingKicks.add( pending );
             }
@@ -2594,7 +2595,8 @@ class FMUCHandler
     private void expireRelayedKicks( @Nonnull final Instant now )
     {
         for ( final FMUCRoomLocalState.PendingKick kick : List.copyOf( local.pendingKicks ) ) {
-            if ( occupantsThrough( kick.node() ).stream().noneMatch( occupant -> sameNickname( kick.nickname(), occupant.getNickname() ) ) ) {
+            // Matched by user too, so that an occupant renamed while its kick waits is not taken for gone.
+            if ( occupantsThrough( kick.node() ).stream().noneMatch( occupant -> sameNickname( kick.nickname(), occupant.getNickname() ) || occupant.getUserAddress().equals( kick.user() ) ) ) {
                 local.pendingKicks.remove( kick );
                 kick.answers().forEach( FMUCKickAnswer::carriedOut );
             } else if ( !now.isBefore( kick.deadline() ) ) {

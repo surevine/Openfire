@@ -29,6 +29,7 @@ import java.text.ParseException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Date;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
@@ -234,7 +235,8 @@ public final class MUCRoomFMUCAdapter implements FMUCRoom
             return null;
         }
         try {
-            return new XMPPDateTimeFormat().parseString(delay.attributeValue("stamp")).toInstant();
+            final Date time = new XMPPDateTimeFormat().parseString(delay.attributeValue("stamp"));
+            return time == null ? null : time.toInstant();
         } catch (ParseException e) {
             return null;
         }

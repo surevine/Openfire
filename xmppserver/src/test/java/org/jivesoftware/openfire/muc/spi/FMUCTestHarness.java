@@ -360,6 +360,17 @@ final class FMUCTestHarness
         this(() -> Integer.MAX_VALUE, queueBound, FMUCHighWaterMarkStore.NONE);
     }
 
+    /**
+     * Creates a harness whose sender paces repairs and holds as many stanzas as the given bound says each time a
+     * stanza is queued.
+     *
+     * @param windowSize how many repair stanzas are written to a peer server before a probe must be answered.
+     * @param queueBound how many stanzas may wait for a peer server at most.
+     */
+    FMUCTestHarness(int windowSize, java.util.function.IntSupplier queueBound) {
+        this(() -> windowSize, queueBound, FMUCHighWaterMarkStore.NONE);
+    }
+
     private FMUCTestHarness(int windowSize, int queueBound, FMUCHighWaterMarkStore marks) {
         this(() -> windowSize, () -> queueBound, marks);
     }

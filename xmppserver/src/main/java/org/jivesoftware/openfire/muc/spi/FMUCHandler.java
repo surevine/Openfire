@@ -1798,13 +1798,14 @@ class FMUCHandler
         if ( othersRemain ) {
             return;
         }
+        // What is not yet sent of a repair is stale, and must not keep the sender from taking the end notice.
+        discardRepairs( peer );
         // A Federated peer was sent the leave; one that is not Federated is sent an end notice (R50, R51).
         if ( outbound.getPhase() != FMUCFederation.Phase.FEDERATED ) {
             send( FMUCStanzas.endNotice( room.getJID(), peer, false ) );
         }
         state.pending = null;
         outbound.ended( FMUCCause.LAST_CONTRIBUTED_OCCUPANT_LEFT, false, false, clock.instant(), settingsFor( outbound ) );
-        discardRepairs( outbound.getPeer() );
         Log.info( "(room: '{}'): The federation with '{}' is over: the last occupant that this room contributes left.", room.getJID(), peer );
         removeOccupantsThrough( peer, null );
     }
@@ -1823,6 +1824,9 @@ class FMUCHandler
         final JID peer = outbound.getPeer();
         final Instant now = clock.instant();
         final List<MUCOccupant> contributed = contributedTo( peer );
+        // What is not yet sent of a repair is stale, and must not keep the sender from taking the leaves and the end
+        // notice: a sender that holds as much as it may refuses them, and the peer is then not told of the end.
+        discardRepairs( peer );
         if ( outbound.getPhase() == FMUCFederation.Phase.FEDERATED ) {
             for ( final MUCOccupant occupant : contributed ) {
                 send( FMUCStanzas.leave( occupant.getOccupantJID(), new JID( peer.getNode(), peer.getDomain(), occupant.getNickname() ), occupant.getUserAddress(), now ) );
@@ -1831,7 +1835,6 @@ class FMUCHandler
         send( FMUCStanzas.endNotice( room.getJID(), peer, false ) );
         state.pending = null;
         outbound.ended( cause, retry && !contributed.isEmpty(), false, now, settingsFor( outbound ) );
-        discardRepairs( outbound.getPeer() );
         Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), peer, cause );
         removeOccupantsThrough( peer, null );
     }
@@ -3413,10 +3416,11 @@ class FMUCHandler
     private void endInbound( @Nonnull final FMUCFederation inbound, @Nonnull final FMUCCause cause )
     {
         final JID peer = inbound.getPeer();
+        // What is not yet sent of the answer is stale, and must not keep the sender from taking the end notice.
+        discardRepairs( peer );
         send( FMUCStanzas.endNotice( room.getJID(), peer, true ) );
         state.removeInbound( peer );
         inbound.ended( cause, false, false, clock.instant(), settingsFor( inbound ) );
-        discardRepairs( inbound.getPeer() );
         Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), peer, cause );
         removeOccupantsThrough( peer, null );
     }
@@ -3467,12 +3471,13 @@ class FMUCHandler
         final Instant now = clock.instant();
         final Set<JID> peers = new HashSet<>();
         for ( final FMUCFederation inbound : new ArrayList<>( state.getInbound() ) ) {
+            // What is not yet sent of a repair is stale, and must not keep the sender from taking the end notice.
+            discardRepairs( inbound.getPeer() );
             if ( inbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
                 send( FMUCStanzas.endNotice( room.getJID(), inbound.getPeer(), true ) );
                 Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), inbound.getPeer(), cause );
             }
             inbound.ended( cause, false, false, now, settingsFor( inbound ) );
-            discardRepairs( inbound.getPeer() );
             state.removeInbound( inbound.getPeer() );
             peers.add( inbound.getPeer() );
         }
@@ -3480,6 +3485,7 @@ class FMUCHandler
         if ( outbound != null ) {
             final JID peer = outbound.getPeer();
             final FMUCFederation.Phase phase = outbound.getPhase();
+            discardRepairs( peer );
             if ( phase == FMUCFederation.Phase.FEDERATED ) {
                 for ( final MUCOccupant occupant : contributedTo( peer ) ) {
                     send( FMUCStanzas.leave( occupant.getOccupantJID(), new JID( peer.getNode(), peer.getDomain(), occupant.getNickname() ), occupant.getUserAddress(), now ) );
@@ -3490,7 +3496,6 @@ class FMUCHandler
                 Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), peer, cause );
             }
             outbound.ended( cause, false, false, now, settingsFor( outbound ) );
-            discardRepairs( outbound.getPeer() );
             state.setOutbound( null );
             peers.add( peer );
         }

@@ -6159,7 +6159,16 @@ public class FMUCHandlerTest
          * @return the harness, of which what was sent before the catch-up is forgotten.
          */
         private FMUCTestHarness pacedWithACatchUpUnderWay() {
-            final FMUCTestHarness paced = new FMUCTestHarness(8, FMUCLimits.QUEUE_BOUND.property().getDefaultValue());
+            final int bound = FMUCLimits.QUEUE_BOUND.property().getDefaultValue();
+            return pacedWithACatchUpUnderWay(() -> bound);
+        }
+
+        /**
+         * As {@link #pacedWithACatchUpUnderWay()}, with a sender that holds as many stanzas as the given bound says
+         * each time a stanza is queued.
+         */
+        private FMUCTestHarness pacedWithACatchUpUnderWay(java.util.function.IntSupplier queueBound) {
+            final FMUCTestHarness paced = new FMUCTestHarness(8, queueBound);
             paced.room.historyLimit = 50;
             final MUCOccupant ada = paced.federateWithNorth(paced.peerPresence(NORTH, "Ben", BEN, ""));
             paced.clock.advance(Duration.ofSeconds(10));
@@ -6246,6 +6255,80 @@ public class FMUCHandlerTest
             assertAll(
                 () -> assertEquals(0, paced.transmitter.backlog(NORTH.getDomain()).queued(), "nothing stays queued for the peer of a room that was destroyed"),
                 () -> assertEquals(1, paced.endNoticesTo(NORTH).size(), "the end notice is written at once: " + describe(paced.sentTo(NORTH))));
+        }
+
+        /**
+         * A joined room whose answer to WEST fills what the sender holds for WEST's server, without a stanza of it
+         * being refused.
+         */
+        private FMUCTestHarness joinedWithAnAnswerThatFillsTheSender() {
+            final FMUCTestHarness full = new FMUCTestHarness(2, 2);
+            for (int i = 0; i < 3; i++) {
+                full.addLocalOccupant("Local" + i, "");
+            }
+            full.room.permittedNodes.add(WEST);
+            full.receive(full.joinRequest(WEST, "Wes", "wes@west.example/phone"));
+            assertTrue(full.transmitter.backlog(WEST.getDomain()).isFull() && full.transmitter.backlog(WEST.getDomain()).refused() == 0,
+                "scenario: the sender must hold as many stanzas for WEST's server as it may, and have refused none: " + full.transmitter.backlog(WEST.getDomain()));
+            full.forget();
+            return full;
+        }
+
+        @Test
+        @Tag("fmuc-R51")
+        @Tag("fmuc-R82")
+        public void testEndNoticeIsSentWhenTheAnswerThatTheFederationEndsFillsTheSender() {
+            // Arrange
+            final FMUCTestHarness full = joinedWithAnAnswerThatFillsTheSender();
+
+            // Act: the room is taken off the list of permitted rooms.
+            full.room.permittedNodes.remove(WEST);
+            full.handler.applyConfigurationChanges();
+
+            // Assert
+            assertAll(
+                () -> assertEquals(1, full.endNoticesTo(WEST).size(), "the stale answer makes way for the end notice, which is sent: " + describe(full.sentTo(WEST))),
+                () -> assertEquals(0, full.transmitter.backlog(WEST.getDomain()).refused(), "the sender refuses nothing"));
+        }
+
+        @Test
+        @Tag("fmuc-R51")
+        @Tag("fmuc-R82")
+        public void testEndNoticeIsSentWhenARoomIsDestroyedWhileItsAnswerFillsTheSender() {
+            // Arrange
+            final FMUCTestHarness full = joinedWithAnAnswerThatFillsTheSender();
+
+            // Act
+            full.handler.stop();
+
+            // Assert
+            assertAll(
+                () -> assertEquals(1, full.endNoticesTo(WEST).size(), "the stale answer makes way for the end notice, which is sent: " + describe(full.sentTo(WEST))),
+                () -> assertEquals(0, full.transmitter.backlog(WEST.getDomain()).refused(), "the sender refuses nothing"));
+        }
+
+        @Test
+        @Tag("fmuc-R51")
+        @Tag("fmuc-R82")
+        public void testLeavesAndEndNoticeAreSentWhenTheCatchUpThatTheFederationEndsFillsTheSender() {
+            // Arrange: a joining room whose catch-up is paced; the sender holds no more than what is left of it.
+            final int[] bound = { FMUCLimits.QUEUE_BOUND.property().getDefaultValue() };
+            final FMUCTestHarness full = pacedWithACatchUpUnderWay(() -> bound[0]);
+            bound[0] = full.transmitter.backlog(NORTH.getDomain()).queued();
+            assertTrue(full.transmitter.backlog(NORTH.getDomain()).isFull(), "scenario: the sender must hold as many stanzas for NORTH's server as it may: " + full.transmitter.backlog(NORTH.getDomain()));
+            final long refusedBefore = full.transmitter.backlog(NORTH.getDomain()).refused();
+            full.forget();
+
+            // Act: the outbound peer is cleared.
+            full.room.outboundPeer = null;
+            full.handler.applyConfigurationChanges();
+
+            // Assert
+            final List<Presence> toNorth = full.presencesTo(NORTH);
+            assertAll(
+                () -> assertEquals(1, full.endNoticesTo(NORTH).size(), "the stale catch-up makes way for the end notice, which is sent: " + describe(full.sentTo(NORTH))),
+                () -> assertTrue(toNorth.size() >= 2 && toNorth.get(0).getType() == Presence.Type.unavailable, "the leave of the contributed occupant is sent ahead of the end notice: " + describe(toNorth)),
+                () -> assertEquals(refusedBefore, full.transmitter.backlog(NORTH.getDomain()).refused(), "the sender refuses nothing more"));
         }
 
         @Test

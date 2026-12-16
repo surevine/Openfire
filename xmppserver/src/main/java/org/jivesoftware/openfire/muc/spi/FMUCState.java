@@ -324,8 +324,9 @@ final class FMUCState implements Serializable
 
     /**
      * Remembers a message, forgetting the oldest once more than the given number are remembered. The
-     * original time of a forgotten message is no later than the time at which the room accepted it, so that time
-     * bounds what the room no longer recognises.
+     * original time of a forgotten message, as any node states it, is no later than the time at which the room
+     * accepted it plus the clock difference that R49 allows (FMUCLimits.MAX_CLOCK_AHEAD), so that time bounds what the
+     * room no longer recognises. A message dated further ahead is kept with the time it arrived, and is not covered.
      *
      * @param message what is remembered of the message.
      * @param limit the number of messages that the room remembers (see {@link FMUCLimits#rememberedMessages(int)}).
@@ -350,7 +351,9 @@ final class FMUCState implements Serializable
                 byFallbackKey.remove(oldest.fallbackKey(), oldest);
             }
             if (oldest.acceptedAt() != null) {
-                forgetUntil(oldest.acceptedAt());
+                // A node dates a message by its own clock, which may run ahead of this server's by as much as R49
+                // allows; dated by that node, a forgotten message can be that much later than the time it was accepted.
+                forgetUntil(oldest.acceptedAt().plus(FMUCLimits.MAX_CLOCK_AHEAD.get()));
             }
         }
     }

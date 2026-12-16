@@ -2978,6 +2978,27 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R28")
+        public void testMessageThatLeftTheMemoryIsNotDeliveredAgainWhenTheSendersClockIsAhead() {
+            // Arrange: WEST's clock runs thirty seconds ahead of this server's, within what R49 allows. Its first
+            // message is accepted here at 'first', and WEST dates it 'first' plus thirty seconds in its own history.
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            final Instant first = h.now();
+            final String firstOrigin = UUID.randomUUID().toString();
+            for (int i = 0; i <= 1000; i++) {
+                h.receive(h.peerMessage(WEST, "Cy", cy, "m-" + i, "message " + i, i == 0 ? firstOrigin : UUID.randomUUID().toString()));
+                h.clock.advance(Duration.ofSeconds(1));
+            }
+            h.forget();
+
+            // Act: the first message, which has left the memory of the last 1000, comes back as history.
+            h.receive(h.peerHistory(WEST, "Cy", cy, "m-0", "message 0", firstOrigin, first.plusSeconds(30)));
+
+            // Assert
+            assertEquals(List.of(), bodiesGivenToRoom(), "a message that the room has forgotten, dated by a sender whose clock is ahead within what the room allows, may be one it delivered, so it is not delivered again: " + h.room.events);
+        }
+
+        @Test
+        @Tag("fmuc-R28")
         @Tag("fmuc-needs-R35")
         public void testHistoryIsSentWithTheIdentityThatTheRoomHoldsAndNeverAnInventedOne() {
             // Arrange

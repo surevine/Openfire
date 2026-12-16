@@ -59,8 +59,10 @@ interface FMUCHighWaterMarkStore
      *
      * @param room the address of the room.
      * @param stored the mark and the room it was received from.
+     * @return false when the mark could not be written this time, so that it is written again at the next opportunity;
+     *         true when it was written, or can never be written for this room.
      */
-    void save(@Nonnull JID room, @Nonnull Stored stored);
+    boolean save(@Nonnull JID room, @Nonnull Stored stored);
 
     /**
      * Removes the mark stored for a room, if any.
@@ -80,7 +82,8 @@ interface FMUCHighWaterMarkStore
         }
 
         @Override
-        public void save(@Nonnull final JID room, @Nonnull final Stored stored) {
+        public boolean save(@Nonnull final JID room, @Nonnull final Stored stored) {
+            return true;
         }
 
         @Override
@@ -133,16 +136,18 @@ interface FMUCHighWaterMarkStore
         }
 
         @Override
-        public void save(@Nonnull final JID room, @Nonnull final Stored stored) {
+        public boolean save(@Nonnull final JID room, @Nonnull final Stored stored) {
             final String name = propertyName(room);
             if (name == null) {
                 Log.debug("(room: '{}'): Not storing the high-water mark: the name of the room is too long for a service property.", room);
-                return;
+                return true;
             }
             try {
                 MUCPersistenceManager.setProperty(serviceName, name, format(stored));
+                return true;
             } catch (final RuntimeException e) {
                 Log.warn("(room: '{}'): Unable to store the high-water mark. After a restart, the room asks for all history again.", room, e);
+                return false;
             }
         }
 

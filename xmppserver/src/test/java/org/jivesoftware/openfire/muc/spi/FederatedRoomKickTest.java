@@ -568,4 +568,67 @@ public class FederatedRoomKickTest
             "the admin console catches this refusal and shows that the occupant was not kicked");
         assertTrue(isOccupant("Cy"), "the occupant stays");
     }
+
+    /** Ada, the owner, sends a muc#admin request with one item, as a client does. */
+    private IQ adaAsks(final IQ.Type type, final java.util.function.Consumer<Element> item) throws Exception {
+        final IQ request = new IQ(type, "admin-" + UUID.randomUUID());
+        request.setFrom(ADA);
+        request.setTo(room.getJID());
+        item.accept(request.setChildElement("query", MUC_ADMIN_NS).addElement("item"));
+        room.getIQAdminHandler().handleIQ(request, room.getOccupantsByNickname("Ada").get(0));
+        return request;
+    }
+
+    private String affiliationList(final String affiliation) throws Exception {
+        final List<IQ> answers = answersTo(adaAsks(IQ.Type.get, item -> item.addAttribute("affiliation", affiliation)));
+        assertEquals(1, answers.size(), "scenario: the list of " + affiliation + "s must be answered");
+        return answers.get(0).toXML();
+    }
+
+    @Test
+    @Tag("fmuc-R38")
+    public void banByNicknameOfAnOccupantWhoseAddressIsWithheldIsRefused() throws Exception {
+        // Arrange
+        assertTrue(room.getOccupantsByNickname("Cy").get(0).isFmucAddressWithheld(), "scenario: WEST withheld the address of Cy");
+
+        // Act
+        org.junit.jupiter.api.Assertions.assertThrows(org.jivesoftware.openfire.muc.NotAllowedException.class,
+            () -> adaAsks(IQ.Type.set, item -> item.addAttribute("nick", "Cy").addAttribute("affiliation", "outcast")),
+            "a ban by the nickname of an occupant whose address is withheld is refused with not-allowed");
+
+        // Assert
+        final String outcasts = affiliationList("outcast");
+        assertAll(
+            () -> assertFalse(outcasts.contains("cy@west.example"), "the outcast list must not reveal the withheld address: " + outcasts),
+            () -> assertTrue(isOccupant("Cy"), "Cy stays (R40)"));
+    }
+
+    @Test
+    @Tag("fmuc-R38")
+    public void memberGrantByNicknameOfAnOccupantWhoseAddressIsWithheldIsRefused() throws Exception {
+        // Act
+        org.junit.jupiter.api.Assertions.assertThrows(org.jivesoftware.openfire.muc.NotAllowedException.class,
+            () -> adaAsks(IQ.Type.set, item -> item.addAttribute("nick", "Cy").addAttribute("affiliation", "member")),
+            "a member grant by the nickname of an occupant whose address is withheld is refused with not-allowed");
+
+        // Assert
+        final String members = affiliationList("member");
+        assertFalse(members.contains("cy@west.example"), "the member list must not reveal the withheld address: " + members);
+    }
+
+    @Test
+    @Tag("fmuc-R38")
+    public void affiliationListDoesNotTieAnAddressToAnOccupantWhoseAddressIsWithheld() throws Exception {
+        // Arrange: an admin who guesses the address adds it to the outcast list.
+        adaAsks(IQ.Type.set, item -> item.addAttribute("jid", "cy@west.example").addAttribute("affiliation", "outcast"));
+
+        // Act
+        final String outcasts = affiliationList("outcast");
+
+        // Assert
+        assertAll(
+            () -> assertTrue(outcasts.contains("cy@west.example"), "scenario: the address that the admin gave is listed: " + outcasts),
+            () -> assertFalse(outcasts.contains("nick=\"Cy\""), "the list must not tie the address to the nickname of an occupant whose address is withheld: " + outcasts));
+    }
+
 }

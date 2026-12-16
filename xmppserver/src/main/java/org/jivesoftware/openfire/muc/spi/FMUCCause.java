@@ -56,6 +56,7 @@ record FMUCCause(@Nonnull Kind kind, @Nonnull List<String> parameters) implement
         OUTBOUND_PEER_CLEARED("the outbound peer was cleared"),
         OUTBOUND_PEER_CHANGED("the outbound peer was changed to %s"),
         NO_LONGER_PERMITTED("the room was taken off the list of permitted rooms"),
+        BECAME_OUTBOUND_PEER("this room was configured to join that room"),
         NO_OCCUPANT_LEFT("no occupant is left to federate"),
         ANSWER_NOT_APPLIED("the answer could not be applied"),
         LAST_CONTRIBUTED_OCCUPANT_LEFT("the last occupant that this room contributes left"),
@@ -100,6 +101,7 @@ record FMUCCause(@Nonnull Kind kind, @Nonnull List<String> parameters) implement
     static final FMUCCause STOPPED_BY_ADMINISTRATOR = of(Kind.STOPPED_BY_ADMINISTRATOR);
     static final FMUCCause OUTBOUND_PEER_CLEARED = of(Kind.OUTBOUND_PEER_CLEARED);
     static final FMUCCause NO_LONGER_PERMITTED = of(Kind.NO_LONGER_PERMITTED);
+    static final FMUCCause BECAME_OUTBOUND_PEER = of(Kind.BECAME_OUTBOUND_PEER);
     static final FMUCCause NO_OCCUPANT_LEFT = of(Kind.NO_OCCUPANT_LEFT);
     static final FMUCCause ANSWER_NOT_APPLIED = of(Kind.ANSWER_NOT_APPLIED);
     static final FMUCCause LAST_CONTRIBUTED_OCCUPANT_LEFT = of(Kind.LAST_CONTRIBUTED_OCCUPANT_LEFT);

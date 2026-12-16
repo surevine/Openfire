@@ -90,7 +90,7 @@
             <tr><td>Direction</td><td>This room joins it, or it joins this room.</td></tr>
             <tr><td>State</td><td>Joining (waiting for the answer to a join request), Federated, Waiting (this room joins the peer, the federation is not working and a retry is scheduled) or Interrupted (the peer joins this room, the federation is not working and the room waits to be joined again).</td></tr>
             <tr><td>Last heard from</td><td>How long ago anything arrived from the peer.</td></tr>
-            <tr><td>Reason for the last change</td><td>Why the federation changed state: for example that a probe was not answered, that the link timeout passed, that the join request was refused, that the peer room was taken off a permitted list, or that the peer server does not implement FMUC.</td></tr>
+            <tr><td>Reason for the last change</td><td>Why the federation changed state: for example that a probe was not answered, that the link timeout passed, that the join request was refused or answered with an error (such as 'forbidden' from a room the occupant may not enter), that the peer room was taken off a permitted list, that this room was configured to join a room that had joined it, or that the peer server does not implement FMUC.</td></tr>
             <tr><td>Next attempt</td><td>When a waiting room next tries.</td></tr>
             <tr><td>Occupants through it</td><td>How many occupants of this room are known through that peer.</td></tr>
         </table>

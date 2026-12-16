@@ -1310,10 +1310,14 @@ class FMUCHandler
                 forgetHighWaterMark();
             }
 
-            // A joining room that is taken off the permitted list is no longer federated (R51).
+            // A joining room that is taken off the permitted list is no longer federated (R51). Nor is one that this room
+            // is now configured to join: a room does not accept a join from its outbound peer (R2, R4), and while it
+            // joins that room it would take the peer's traffic as part of the answer to its own join request.
             for ( final FMUCFederation inbound : new ArrayList<>( state.getInbound() ) ) {
                 if ( !peerPolicy.isPermitted( inbound.getPeer() ) ) {
                     endInbound( inbound, FMUCCause.NO_LONGER_PERMITTED );
+                } else if ( inbound.getPeer().equals( desired ) ) {
+                    endInbound( inbound, FMUCCause.BECAME_OUTBOUND_PEER );
                 }
             }
 
@@ -1679,6 +1683,13 @@ class FMUCHandler
             // the link carries stanzas, but is no progress of the answer to this room's own join request.
             outbound.receivedOutsideTheAnswer( clock.instant() );
             refuse( parsed.peer(), "This room is configured to join " + parsed.peer() + ", so it does not accept a join from that room." );
+            return;
+        }
+        if ( parsed.kind() == FMUCStanzas.Kind.ERROR && outbound.getPhase() == FMUCFederation.Phase.JOINING ) {
+            // While Joining only the join request was sent: an error from the peer room answers it, and ends the
+            // attempt as a refusal does (R13). It is no progress of the answer.
+            outbound.receivedOutsideTheAnswer( clock.instant() );
+            synchroniser.joinAnsweredWithError( outbound, stanza, parsed );
             return;
         }
         outbound.received( clock.instant(), null );
@@ -2917,6 +2928,10 @@ class FMUCHandler
      */
     private void applySubjectChange( @Nonnull final JID node, @Nonnull final Message message, @Nonnull final FMUCStanzas.Parsed parsed )
     {
+        if ( parsed.nickname() == null ) {
+            applyRoomSubjectChange( node, message, parsed );
+            return;
+        }
         final MUCOccupant author = parsed.author() == null || parsed.nickname() == null ? null : occupantThrough( node, parsed.author() );
         if ( author == null ) {
             dropped( message.getFrom(), message, "Ignoring a subject change from '{}' for an author that the room does not know through that node.", node );
@@ -2987,6 +3002,67 @@ class FMUCHandler
     }
 
     /**
+     * Applies a subject change that a node sent from its room's bare address (R34): the subject that the node adopted
+     * from another node when it joined it, which no occupant set. It is ordered by the time it was made as any live
+     * change is (R33, R49), stored and shown from the room's own address, and passed on to every other federated node.
+     *
+     * @param node the bare address of the node.
+     * @param message the subject change.
+     * @param parsed the subject change as parsed.
+     */
+    private void applyRoomSubjectChange( @Nonnull final JID node, @Nonnull final Message message, @Nonnull final FMUCStanzas.Parsed parsed )
+    {
+        final Instant now = clock.instant();
+        final Instant madeAt = parsed.stamp() == null ? now : parsed.stamp();
+        if ( FMUCPeerPolicy.isTooFarAhead( madeAt, now ) ) {
+            dropped( message.getFrom(), message, "Refusing a subject change of the room '{}' dated {}, which is more than {} ahead of this server's clock. The clocks of the two servers differ.", node, madeAt, FMUCLimits.MAX_CLOCK_AHEAD.get() );
+            return;
+        }
+        if ( !isLaterThanTheSubjectHeld( madeAt, message.getSubject() ) ) {
+            Log.trace( "(room: '{}'): Not applying a subject change of the room '{}' made at {}: the subject held is as late or later.", room.getJID(), node, madeAt );
+            return;
+        }
+        // Only the text is taken, as from the answer to a join request: nothing else that the node put on the stanza.
+        final Message adopted = new Message();
+        adopted.setType( Message.Type.groupchat );
+        adopted.setSubject( textOf( message ) );
+        adopted.setFrom( node );
+        adopted.setTo( room.getJID() );
+        room.applyFederatedSubject( adopted, madeAt );
+        passOnRoomSubject( adopted.getSubject(), madeAt, node );
+    }
+
+    /**
+     * Sends a subject that no occupant set (one that the room adopted from another node, R34) to every federated node
+     * but one, from the room's bare address and with the time at which it was set (R33). It carries no delay, so that a
+     * node that is joining this room takes it as a live change, not as the end of the answer to its join request
+     * (R10).
+     *
+     * @param text the subject.
+     * @param setAt the time at which the subject was set.
+     * @param exceptNode the bare address of the node that the subject came from, which is not sent it.
+     */
+    void passOnRoomSubject( @Nullable final String text, @Nonnull final Instant setAt, @Nonnull final JID exceptNode )
+    {
+        final List<FMUCFederation> federations = new ArrayList<>( state.getInbound() );
+        if ( state.getOutbound() != null ) {
+            federations.add( state.getOutbound() );
+        }
+        for ( final FMUCFederation federation : federations ) {
+            if ( federation.getPhase() != FMUCFederation.Phase.FEDERATED || federation.getPeer().equals( exceptNode ) ) {
+                continue;
+            }
+            final Message subject = new Message();
+            subject.setType( Message.Type.groupchat );
+            subject.setSubject( text == null ? "" : text );
+            final Message enriched = FMUCStanzas.enrich( subject, room.getJID(), setAt, null );
+            enriched.setFrom( room.getJID() );
+            enriched.setTo( federation.getPeer() );
+            sendVia( federation, enriched );
+        }
+    }
+
+    /**
      * Compares two texts in code-point order (which differs from the order of {@link String#compareTo(String)} for
      * characters outside the Basic Multilingual Plane).
      *
@@ -3051,7 +3127,7 @@ class FMUCHandler
 
         final FMUCFederation outbound = state.getOutbound();
         if ( outbound != null && outbound.getPhase() == FMUCFederation.Phase.FEDERATED && !outbound.getPeer().equals( sender.getFmucNode() ) && !outbound.getPeer().equals( exceptNode ) ) {
-            final Packet enriched = withoutWithheldAddress( FMUCStanzas.enrich( stanza, sender.getUserAddress(), now, identityOrNull ) );
+            final Packet enriched = live( withoutWithheldAddress( FMUCStanzas.enrich( stanza, sender.getUserAddress(), now, identityOrNull ) ) );
             enriched.setFrom( from );
             // A groupchat message goes to the room's bare address in both directions, as the XEP's example shows (R26);
             // a presence goes to the occupant's nickname in the joined room.
@@ -3060,7 +3136,7 @@ class FMUCHandler
         }
         for ( final FMUCFederation inbound : state.getInbound() ) {
             if ( inbound.getPhase() == FMUCFederation.Phase.FEDERATED && !inbound.getPeer().equals( sender.getFmucNode() ) && !inbound.getPeer().equals( exceptNode ) ) {
-                final Packet enriched = withoutWithheldAddress( FMUCStanzas.enrich( stanza, sender.getUserAddress(), now, identityOrNull ) );
+                final Packet enriched = live( withoutWithheldAddress( FMUCStanzas.enrich( stanza, sender.getUserAddress(), now, identityOrNull ) ) );
                 enriched.setFrom( from );
                 enriched.setTo( inbound.getPeer() );
                 sendVia( inbound, enriched );
@@ -3090,6 +3166,23 @@ class FMUCHandler
                     }
                 }
             }
+        }
+        return stanza;
+    }
+
+    /**
+     * Removes from a message that is sent live to another node every delayed-delivery element that it carries, as a
+     * client may have put one on it. A delay on a stanza between nodes is FMUC's own: it marks history and the subject
+     * that ends the answer to a join request (R10). Any other stanza is returned as it is.
+     *
+     * @param stanza a copy of the stanza, which is changed.
+     * @return the same stanza.
+     */
+    @Nonnull
+    private static Packet live( @Nonnull final Packet stanza )
+    {
+        if ( stanza instanceof Message ) {
+            FMUCStanzas.withoutDelay( (Message) stanza );
         }
         return stanza;
     }

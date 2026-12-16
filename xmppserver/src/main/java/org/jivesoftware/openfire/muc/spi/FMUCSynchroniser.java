@@ -352,6 +352,7 @@ class FMUCSynchroniser
             own, occupant.getUserAddress(), now, since, historyInAnswer(), !room.isSemiAnonymous() );
 
         state.pending = new FMUCState.PendingAnswer( occupant.getUserAddress(), occupant.getNickname(), request.getID() );
+        state.pending.requestPresence = own.toXML();
         outbound.joinRequested( now, settingsFor( outbound ) );
         // The request announces its occupant, which the peer may refuse with a collision in place of an answer or right
         // after it (R80). The answer may take long with progress, so the time counts again when the join completes.
@@ -570,9 +571,41 @@ class FMUCSynchroniser
     {
         // The text is the peer's: keep it free of line breaks before it is logged or kept.
         final String text = FMUCStanzas.printable( peerText );
-        state.pending = null;
-        outbound.joinFailed( FMUCCause.refused( text ), clock.instant(), settingsFor( outbound ) );
         Log.info( "(room: '{}'): The room '{}' refused the join request: {}", room.getJID(), outbound.getPeer(), text );
+        joinRefused( outbound, FMUCCause.refused( text ) );
+    }
+
+    /**
+     * Records that the peer room answered the join request with an error (R13), such as 'forbidden' from a room that
+     * the request's occupant may not enter, or 'registration-required' from a members-only room: the attempt has
+     * ended as with a refusal, and the reason shown names the error's condition.
+     *
+     * @param outbound the federation with the outbound peer, Joining.
+     * @param stanza the error stanza.
+     * @param parsed the error as parsed.
+     */
+    void joinAnsweredWithError( @Nonnull final FMUCFederation outbound, @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
+    {
+        if ( state.pending == null ) {
+            Log.debug( "(room: '{}'): Ignoring an error from '{}': no answer is expected.", room.getJID(), parsed.peer() );
+            return;
+        }
+        final String condition = parsed.error() == null ? "undefined-condition" : parsed.error().toXMPP();
+        Log.info( "(room: '{}'): The room '{}' answered the join request with the error '{}'.", room.getJID(), outbound.getPeer(), condition );
+        joinRefused( outbound, FMUCCause.returnedWithError( stanza.getElement().getName(), condition ) );
+    }
+
+    /**
+     * Ends a join attempt that the peer room refused or answered with an error (R13): the room is Waiting, and any
+     * occupant of the peer that is still listed is removed. The room's own users are told nothing.
+     *
+     * @param outbound the federation with the outbound peer.
+     * @param cause the reason to show.
+     */
+    private void joinRefused( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCCause cause )
+    {
+        state.pending = null;
+        outbound.joinFailed( cause, clock.instant(), settingsFor( outbound ) );
         // Occupants kept listed after a failure or an end notice (R57) are removed now, so the link timeout has
         // nothing left to remove.
         outbound.clearLinkDeadline();
@@ -714,6 +747,9 @@ class FMUCSynchroniser
         adopted.setFrom( peer );
         adopted.setTo( room.getJID() );
         room.applyFederatedSubject( adopted, setAt );
+        // The rooms federated with this one other than the peer learn the subject too, with the time it came with
+        // (R22, R33): otherwise each keeps the subject this room held until it next joins.
+        handler.passOnRoomSubject( adopted.getSubject(), setAt, peer );
     }
 
     /**
@@ -736,7 +772,7 @@ class FMUCSynchroniser
                 new JID( peer.getNode(), peer.getDomain(), pending.requestNickname ), pending.requestAuthor, now ), FMUCPeerTransmit.Traffic.CATCH_UP );
         }
         for ( final MUCOccupant occupant : contributed ) {
-            if ( isRequestOccupant( occupant, pending ) ) {
+            if ( isRequestOccupant( occupant, pending ) && !presenceChangedSinceTheRequest( occupant, pending ) ) {
                 continue;
             }
             final Presence presence = handler.withoutWithheldAddress( FMUCStanzas.enrich( occupant.getPresence(), occupant.getUserAddress(), now, null ) );
@@ -783,6 +819,19 @@ class FMUCSynchroniser
             result.add( held );
         }
         return result;
+    }
+
+    /**
+     * Returns whether the occupant of a join request changed its presence while the join was in progress: the peer
+     * knows it as the request announced it, and live presences are not sent while Joining.
+     *
+     * @param occupant the occupant of the join request.
+     * @param pending what was kept for the join.
+     * @return true when its presence differs from the one that the request carried, or that one is not known.
+     */
+    private boolean presenceChangedSinceTheRequest( @Nonnull final MUCOccupant occupant, @Nonnull final FMUCState.PendingAnswer pending )
+    {
+        return pending.requestPresence == null || !pending.requestPresence.equals( withRoleAndAffiliation( occupant.getPresence(), occupant ).toXML() );
     }
 
     static boolean isRequestOccupant( @Nonnull final MUCOccupant occupant, @Nonnull final FMUCState.PendingAnswer pending )

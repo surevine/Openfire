@@ -78,6 +78,11 @@ final class FMUCStanzas
     private static final String DELAY_NAMESPACE = "urn:xmpp:delay";
 
     /**
+     * The namespace of the legacy delayed-delivery element of XEP-0091.
+     */
+    private static final String LEGACY_DELAY_NAMESPACE = "jabber:x:delay";
+
+    /**
      * The element in which a room gives a message its unique and stable identifier (XEP-0359).
      */
     private static final QName STANZA_ID = QName.get("stanza-id", "urn:xmpp:sid:0");
@@ -596,6 +601,22 @@ final class FMUCStanzas
     }
 
     /**
+     * Removes every delayed-delivery element from a message: that of XEP-0203, the 'x' form in its namespace that the
+     * examples of XEP-0289 use, and the legacy XEP-0091 form.
+     *
+     * A client may put such an element on a message or subject change that it sends to its room. A live stanza that is
+     * passed on to another node must not carry it: a node takes a delayed message as history and a delayed subject as
+     * the end of the answer to its join request (R10), dated by whatever the client stated.
+     *
+     * @param message the message, which is changed.
+     */
+    static void withoutDelay(@Nonnull final Message message) {
+        message.getElement().elements(QName.get("delay", DELAY_NAMESPACE)).forEach(message.getElement()::remove);
+        message.getElement().elements(QName.get("x", DELAY_NAMESPACE)).forEach(message.getElement()::remove);
+        message.getElement().elements(QName.get("x", LEGACY_DELAY_NAMESPACE)).forEach(message.getElement()::remove);
+    }
+
+    /**
      * Gives a message one delayed-delivery element (XEP-0203), from a room, in place of every such element that it
      * carries (the legacy form included).
      *
@@ -604,8 +625,7 @@ final class FMUCStanzas
      * @param room the address of the room that the element is from.
      */
     static void withDelay(@Nonnull final Message message, @Nonnull final Instant stamp, @Nonnull final JID room) {
-        message.getElement().elements(QName.get("delay", DELAY_NAMESPACE)).forEach(message.getElement()::remove);
-        message.getElement().elements(QName.get("x", DELAY_NAMESPACE)).forEach(message.getElement()::remove);
+        withoutDelay(message);
         message.getElement().addElement(QName.get("delay", DELAY_NAMESPACE))
             .addAttribute("from", room.toBareJID())
             .addAttribute("stamp", XMPPDateTimeFormat.format(Date.from(stamp)));

@@ -78,6 +78,7 @@ public class FederatedRoomKickTest
     private static final JID BEA = new JID("bea@" + Fixtures.XMPP_DOMAIN + "/laptop");
     private static final String CY = "cy@west.example/phone";
     private static final String MO = "mo@west.example/desk";
+    private static final JID DEE = new JID("dee@third.example/tab");
     private static final String FMUC_NS = FMUCTestHarness.FMUC_NS;
     private static final String MUC_NS = FMUCTestHarness.MUC_NS;
     private static final String MUC_USER_NS = FMUCTestHarness.MUC_USER_NS;
@@ -311,6 +312,53 @@ public class FederatedRoomKickTest
                 "naming the occupant and the room that did not carry out the kick: " + toAda.get(0).getBody()),
             () -> assertTrue(isOccupant("Cy"), "the occupant stays in the room, as in its own"),
             () -> assertEquals(List.of("federated"), federationStates(), "the federation goes on"));
+    }
+
+    @Test
+    @Tag("fmuc-R24")
+    public void userCannotJoinUnderANicknameThatTheJoiningRoomAnnouncedForTheSameBareAddress() throws Exception {
+        // Arrange: WEST announces a user of a third domain under the nickname Dee.
+        westAnnounces("Dee", "dee@third.example/phone", "participant", "none");
+        assertTrue(isOccupant("Dee"), "scenario: the occupant that WEST announced must be admitted");
+
+        // Act: the same user joins this room directly, from another client, under that nickname.
+        Exception refusal = null;
+        try {
+            joins(DEE, "Dee");
+        } catch (final Exception e) {
+            refusal = e;
+        }
+
+        // Assert
+        final Exception thrown = refusal;
+        final List<MUCOccupant> holders = room.getOccupants().stream().filter(occupant -> "Dee".equals(occupant.getNickname())).collect(Collectors.toList());
+        assertAll(
+            () -> assertTrue(thrown instanceof org.jivesoftware.openfire.user.UserAlreadyExistsException, "the join is refused as a nickname in use: " + thrown),
+            () -> assertEquals(1, holders.size(), "a nickname is not shared by a user who joined directly and an occupant known through another room: " + holders),
+            () -> assertTrue(holders.get(0).isRemoteFmuc(), "the occupant that WEST announced keeps the nickname"));
+    }
+
+    @Test
+    @Tag("fmuc-R24")
+    public void userCannotChangeToANicknameThatTheJoiningRoomAnnouncedForTheSameBareAddress() throws Exception {
+        // Arrange: WEST announces a user of a third domain as DeeW; the same user joins this room directly as Dee.
+        westAnnounces("DeeW", "dee@third.example/phone", "participant", "none");
+        joins(DEE, "Dee");
+        routed.clear();
+
+        // Act: the user asks, from the client that joined directly, for the nickname that WEST announced.
+        final Presence change = new Presence();
+        change.setFrom(DEE);
+        change.setTo(new JID(room.getJID().getNode(), room.getJID().getDomain(), "DeeW"));
+        service.processPacket(change);
+
+        // Assert
+        final List<Packet> errors = routedTo(DEE, false).stream().filter(packet -> packet.getError() != null).collect(Collectors.toList());
+        assertAll(
+            () -> assertEquals(1, room.getOccupants().stream().filter(occupant -> "DeeW".equals(occupant.getNickname())).count(), "the nickname is still held by one occupant: " + room.getOccupants()),
+            () -> assertTrue(room.getOccupants().stream().anyMatch(occupant -> !occupant.isRemoteFmuc() && "Dee".equals(occupant.getNickname())), "the user keeps the nickname it joined with"),
+            () -> assertEquals(1, errors.size(), "the user is told that the change was refused: " + FMUCTestHarness.describe(routedTo(DEE, false))),
+            () -> assertEquals(org.xmpp.packet.PacketError.Condition.conflict, errors.get(0).getError().getCondition(), "as a nickname that is taken"));
     }
 
     @Test

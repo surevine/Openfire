@@ -1527,7 +1527,10 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
             existingOccupants = Collections.emptyList();
         }
 
-        if ( !existingOccupants.isEmpty() && !existingOccupants.stream().allMatch(r->r.getUserAddress().asBareJID().equals(preExistingOccupantData.getUserAddress().asBareJID())) )
+        // A nickname is shared only by the sessions with which one user joined the room directly. An occupant known
+        // through another node of a federated room (XEP-0289) holds its nickname against a user of this room, whatever
+        // its address, as it does when that user joins (see MUCRoom's join precondition on the nickname).
+        if ( !existingOccupants.isEmpty() && !existingOccupants.stream().allMatch(r->!r.isRemoteFmuc() && r.getUserAddress().asBareJID().equals(preExistingOccupantData.getUserAddress().asBareJID())) )
         {
             Log.trace("Nickname change request denied: the requested nickname '{}' is used by another occupant of the room.", nickname);
             sendErrorPacket(packet, PacketError.Condition.conflict, "This nickname is taken.");

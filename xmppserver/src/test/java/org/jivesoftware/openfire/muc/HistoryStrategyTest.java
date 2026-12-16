@@ -191,4 +191,21 @@ public class HistoryStrategyTest
         // Assert
         assertEquals(-Integer.signum(forward), Integer.signum(backward), "comparing two messages either way gives opposite answers");
     }
+
+    @Test
+    public void testAMessageIsOrderedByItsFirstStampThatIsATime()
+    {
+        // Arrange: a message whose sender gave a delay that is not a time, followed by the one that the room added.
+        final Message senderGaveNoTime = new Message();
+        senderGaveNoTime.addChildElement("delay", "urn:xmpp:delay").addAttribute("stamp", "1");
+        senderGaveNoTime.addChildElement("delay", "urn:xmpp:delay").addAttribute("stamp", "2026-01-01T00:00:00Z");
+        final Message later = new Message();
+        later.addChildElement("delay", "urn:xmpp:delay").addAttribute("stamp", "2026-01-01T00:01:00Z");
+
+        // Act
+        final int result = new HistoryStrategy.MessageComparator().compare(senderGaveNoTime, later);
+
+        // Assert
+        assertTrue(result < 0, "a message is ordered by the room's stamp when an earlier delay is not a time, so that it does not displace a later message");
+    }
 }

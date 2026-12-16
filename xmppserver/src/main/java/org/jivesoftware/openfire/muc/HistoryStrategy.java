@@ -17,6 +17,7 @@
 package org.jivesoftware.openfire.muc;
 
 import org.dom4j.Element;
+import org.dom4j.QName;
 import org.dom4j.tree.DefaultElement;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.muc.spi.MUCPersistenceManager;
@@ -640,8 +641,8 @@ public class HistoryStrategy implements Externalizable {
     static class MessageComparator implements Comparator<Message> {
         @Override
         public int compare(Message o1, Message o2) {
-            String stamp1 = o1.getChildElement("delay", "urn:xmpp:delay").attributeValue("stamp");
-            String stamp2 = o2.getChildElement("delay", "urn:xmpp:delay").attributeValue("stamp");
+            String stamp1 = stampOf(o1);
+            String stamp2 = stampOf(o2);
             // Stamps of one instant can differ as text (with or without fractions of a second), so compare them as
             // times. A stamp that is not a time sorts after every one that is, so that the order stays consistent.
             final Instant time1 = parse(stamp1);
@@ -653,6 +654,23 @@ public class HistoryStrategy implements Externalizable {
                 return time1 != null ? -1 : 1;
             }
             return String.valueOf(stamp1).compareTo(String.valueOf(stamp2));
+        }
+
+        /**
+         * Returns the stamp by which a message is ordered: that of its first delay element whose stamp is a time, so that a
+         * delay that a sender gave, which the room keeps ahead of its own, does not order the message when it is not a
+         * time; otherwise the stamp of its first delay element.
+         */
+        @Nullable
+        private static String stampOf(@Nonnull final Message message) {
+            for (final Element delay : message.getElement().elements(QName.get("delay", "urn:xmpp:delay"))) {
+                final String stamp = delay.attributeValue("stamp");
+                if (parse(stamp) != null) {
+                    return stamp;
+                }
+            }
+            final Element first = message.getChildElement("delay", "urn:xmpp:delay");
+            return first == null ? null : first.attributeValue("stamp");
         }
 
         @Nullable

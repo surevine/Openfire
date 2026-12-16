@@ -316,8 +316,25 @@ public class IQAdminHandler {
                         // could be a group JID
                         jids.add(GroupJID.fromString(item.attributeValue("jid")));
                     } else {
+                        // A nickname is held by one user on one route into the room: by the sessions with which a user
+                        // joined directly, or by those that one node of a federated room (XEP-0289) announced. The
+                        // nickname therefore says which occupants are meant, where the user's address would not: the
+                        // same user can be in the room both directly and through a node, under two nicknames.
+                        final List<MUCOccupant> named = room.getOccupantsByNickname(nick);
+                        if (!hasAffiliation && named.stream().anyMatch(MUCOccupant::isRemoteFmuc)) {
+                            // The role of an occupant known through a node is governed by that node: a request to
+                            // change it is refused, and a kick is sent to that node for the occupants named.
+                            if (!"none".equals(target)) {
+                                throw new NotAllowedException();
+                            }
+                            if (Role.moderator != senderRole) {
+                                throw new ForbiddenException();
+                            }
+                            presences.addAll(room.kickRemoteOccupants(named, senderAffiliation, senderRole, reply.getTo(), item.elementTextTrim("reason"), answer));
+                            continue;
+                        }
                         // Get the JID based on the requested nick
-                        for (MUCOccupant role : room.getOccupantsByNickname(nick)) {
+                        for (MUCOccupant role : named) {
                             if (!jids.contains(role.getUserAddress())) {
                                 jids.add(role.getUserAddress());
                             }

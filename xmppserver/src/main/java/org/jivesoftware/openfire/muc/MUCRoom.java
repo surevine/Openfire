@@ -664,7 +664,10 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     /**
      * Returns whether a kick of a user is for another node of a federated room (XEP-0289) to carry out: when the full
      * address selects an occupant, whether that occupant is known through another node; otherwise whether every
-     * occupant of the user is.
+     * occupant of the user is. A full address that both a user who joined directly and a node's occupant have selects
+     * the one that joined directly ({@link #getOccupantByFullJID(JID)}): a kick by address removes the user's direct
+     * sessions when there are any. The occupant known through a node is kicked by its nickname
+     * ({@link #kickRemoteOccupants}).
      *
      * @param userAddress the (real) address of the user, full or bare.
      * @return true when the kick is relayed rather than carried out here.
@@ -672,9 +675,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     private boolean isKickedThroughFmuc(@Nonnull final JID userAddress)
     {
         if (userAddress.getResource() != null) {
-            final MUCOccupant selected = occupants.stream()
-                .filter(occupant -> occupant.getUserAddress().equals(userAddress))
-                .findAny().orElse(null);
+            final MUCOccupant selected = getOccupantByFullJID(userAddress);
             if (selected != null) {
                 return selected.isRemoteFmuc();
             }
@@ -2991,7 +2992,13 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         // address selects one occupant, as a kick by nickname does: when that occupant is known through another node,
         // a local occupant of the same account is not kicked in its place.
         if (isKickedThroughFmuc(userAddress)) {
-            return relayKickThroughFmuc(userAddress, actorAffiliation, actorJID, actorNickname, reason, status, relayedKickAnswer);
+            final List<MUCOccupant> targets = getOccupants().stream()
+                .filter(MUCOccupant::isRemoteFmuc)
+                .filter(occupant -> userAddress.getResource() == null
+                    ? occupant.getUserAddress().asBareJID().equals(userAddress.asBareJID())
+                    : occupant.getUserAddress().equals(userAddress))
+                .collect(Collectors.toList());
+            return relayKickThroughFmuc(targets, actorAffiliation, actorJID, reason, status, relayedKickAnswer);
         }
 
         // A moderator SHOULD NOT be allowed to revoke moderation privileges from someone with a higher affiliation than
@@ -3045,24 +3052,22 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * occupant of this server, when the occupant's affiliation is higher than the actor's, or when the node cannot be
      * reached because the room is not federated with it.
      *
+     * The actor is the occupant with which the moderator joined this room directly, whatever a node announced under
+     * the moderator's address ({@link #getOccupantByFullJID(JID)}).
+     *
+     * @param targets the occupants to kick, each known through another node.
      * @param relayedKickAnswer the answer to the moderator's request, or null when there is none to send.
      * @return an empty list: the occupant's leave is shown when its node reports it.
      * @throws NotAllowedException when the kick is refused.
      */
     @Nonnull
-    private List<Presence> relayKickThroughFmuc(@Nonnull final JID userAddress, @Nonnull final Affiliation actorAffiliation, @Nullable final JID actorJID, @Nullable final String actorNickname, @Nullable final String reason, final int status, @Nullable final FMUCKickAnswer relayedKickAnswer) throws NotAllowedException
+    private List<Presence> relayKickThroughFmuc(@Nonnull final List<MUCOccupant> targets, @Nonnull final Affiliation actorAffiliation, @Nullable final JID actorJID, @Nullable final String reason, final int status, @Nullable final FMUCKickAnswer relayedKickAnswer) throws NotAllowedException
     {
         final FMUCServiceCoordinator fmuc = fmuc();
         final MUCOccupant actor = actorJID == null ? null : getOccupantByFullJID(actorJID);
         if (fmuc == null || status != 307 || actor == null || actor.isRemoteFmuc()) {
             throw new NotAllowedException();
         }
-        final List<MUCOccupant> targets = getOccupants().stream()
-            .filter(MUCOccupant::isRemoteFmuc)
-            .filter(occupant -> userAddress.getResource() == null
-                ? occupant.getUserAddress().asBareJID().equals(userAddress.asBareJID())
-                : occupant.getUserAddress().equals(userAddress))
-            .collect(Collectors.toList());
         for (final MUCOccupant target : targets) {
             // As for a local occupant: a moderator does not kick an occupant with a higher affiliation than its own.
             if (target.getAffiliation().getValue() < actorAffiliation.getValue()) {
@@ -3076,8 +3081,38 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         if (!relayed) {
             throw new NotAllowedException();
         }
-        Log.debug("Relayed the kick of '{}' from '{}' by '{}' to the federated room through which it is known.", userAddress, getJID(), actor);
+        Log.debug("Relayed the kick of '{}' from '{}' by '{}' to the federated room through which it is known.", targets, getJID(), actor);
         return List.of();
+    }
+
+    /**
+     * Kicks the occupants that a moderator named by their nickname, when they are known through another node of a
+     * federated room (XEP-0289): the kick is relayed to that node for exactly these occupants, as
+     * {@link #kickOccupant(JID, Affiliation, Role, JID, String, String, int, FMUCKickAnswer)} relays one.
+     *
+     * A nickname is held by one user on one route into the room, so the occupants under a nickname say which of a
+     * user's occupants the moderator means. The user's real address does not: the same user, even the same full
+     * address, can also have joined this room directly under another nickname, and that occupant is not kicked in
+     * their place.
+     *
+     * @param targets the occupants under the nickname; those that joined directly are ignored.
+     * @param actorAffiliation the affiliation of the moderator.
+     * @param actorRole the role of the moderator.
+     * @param actorJID the real address of the moderator.
+     * @param reason an optional reason why the occupants are kicked (can be {@code null}).
+     * @param relayedKickAnswer the answer to the moderator's request, which waits on the relayed kick, or null.
+     * @return an empty list: the occupants' leave is shown when their node reports it.
+     * @throws ForbiddenException when the actor is not a moderator, an admin or an owner.
+     * @throws NotAllowedException when the kick is refused.
+     */
+    @Nonnull
+    public List<Presence> kickRemoteOccupants(@Nonnull final List<MUCOccupant> targets, @Nonnull final Affiliation actorAffiliation, @Nullable final Role actorRole, @Nullable final JID actorJID, @Nullable final String reason, @Nullable final FMUCKickAnswer relayedKickAnswer) throws ForbiddenException, NotAllowedException
+    {
+        if (Affiliation.admin != actorAffiliation && Affiliation.owner != actorAffiliation && Role.moderator != actorRole) {
+            throw new ForbiddenException();
+        }
+        final List<MUCOccupant> remote = targets.stream().filter(MUCOccupant::isRemoteFmuc).collect(Collectors.toList());
+        return relayKickThroughFmuc(remote, actorAffiliation, actorJID, reason, 307, relayedKickAnswer);
     }
 
     /**

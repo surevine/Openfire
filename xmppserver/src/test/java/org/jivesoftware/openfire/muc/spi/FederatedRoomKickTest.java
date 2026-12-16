@@ -325,6 +325,33 @@ public class FederatedRoomKickTest
         return request;
     }
 
+    private List<Presence> kicksSentToWest() {
+        return routedTo(WEST, true).stream().filter(Presence.class::isInstance).map(Presence.class::cast)
+            .filter(presence -> presence.getType() == Presence.Type.unavailable && statusCodes(presence).contains("307")).collect(Collectors.toList());
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void kickOfTheNicknameOfAUserWhoJoinedDirectlyRemovesThatOccupantAndNotTheOneKnownThroughTheJoiningRoom() throws Exception {
+        // Arrange: a user of a third domain is in WEST's room as DeeW, and joins this room directly, from the same client, as Dee.
+        westAnnounces("DeeW", DEE.toString(), "participant", "none");
+        joins(DEE, "Dee");
+        assertTrue(isOccupant("DeeW") && isOccupant("Dee"), "scenario: the user must be in the room both ways: " + room.getOccupants());
+        routed.clear();
+
+        // Act
+        final IQ request = asksForRole(ADA, "Ada", "Dee", "none");
+
+        // Assert
+        Thread.sleep(300); // Long enough for a kick, were one relayed, to be sent to WEST.
+        assertAll(
+            () -> assertFalse(isOccupant("Dee"), "the occupant that the moderator named, which joined directly, is removed"),
+            () -> assertTrue(isOccupant("DeeW"), "the occupant known through WEST, which the moderator did not name, stays"),
+            () -> assertTrue(kicksSentToWest().stream().noneMatch(kick -> "DeeW".equals(kick.getFrom().getResource())), "no kick of the other nickname is sent to WEST: " + FMUCTestHarness.describe(routedTo(WEST, true))),
+            () -> assertEquals(1, answersTo(request).size(), "the moderator's request is answered at once: " + FMUCTestHarness.describe(routedTo(ADA, false))),
+            () -> assertEquals(IQ.Type.result, answersTo(request).get(0).getType(), "with success"));
+    }
+
     @Test
     @Tag("fmuc-R18")
     public void kickOfAUserWhoJoinedDirectlyIsAnnouncedToTheJoiningRoomAsThatUsersLeave() throws Exception {
@@ -353,6 +380,61 @@ public class FederatedRoomKickTest
         final Presence announced = awaitPresenceToWest(presence -> presence.getType() == Presence.Type.unavailable && "Bea".equals(presence.getFrom().getResource()));
         assertNotNull(announced, "the leave of the banned user is sent to WEST, so that it does not go on listing the user: " + FMUCTestHarness.describe(routedTo(WEST, true)));
         assertEquals(BEA.toString(), FMUCTestHarness.fmucAttribute(announced, "from"), "naming the banned user as the occupant that left");
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void kickOfTheNicknameKnownThroughTheJoiningRoomIsRelayedAndLeavesTheSameUsersDirectOccupant() throws Exception {
+        // Arrange
+        westAnnounces("DeeW", DEE.toString(), "participant", "none");
+        joins(DEE, "Dee");
+        routed.clear();
+
+        // Act
+        final IQ request = asksForRole(ADA, "Ada", "DeeW", "none");
+
+        // Assert
+        final Presence relayed = awaitPresenceToWest(presence -> presence.getType() == Presence.Type.unavailable && statusCodes(presence).contains("307"));
+        assertNotNull(relayed, "the kick is sent to WEST: " + FMUCTestHarness.describe(routedTo(WEST, true)));
+        assertAll(
+            () -> assertEquals("DeeW", relayed.getFrom().getResource(), "for the nickname that the moderator named"),
+            () -> assertTrue(isOccupant("Dee"), "the occupant with which the same user joined directly, which the moderator did not name, stays"),
+            () -> assertTrue(isOccupant("DeeW"), "the occupant known through WEST stays until WEST reports it gone"),
+            () -> assertTrue(answersTo(request).isEmpty(), "the moderator's request waits for WEST: " + FMUCTestHarness.describe(routedTo(ADA, false))));
+    }
+
+    @Test
+    @Tag("fmuc-R40")
+    public void roleChangeOfTheNicknameKnownThroughTheJoiningRoomIsRefusedAndLeavesTheSameUsersDirectOccupant() throws Exception {
+        // Arrange
+        westAnnounces("DeeW", DEE.toString(), "participant", "none");
+        joins(DEE, "Dee");
+        final MUCOccupant direct = room.getOccupantByFullJID(DEE);
+
+        // Act & Assert
+        org.junit.jupiter.api.Assertions.assertThrows(org.jivesoftware.openfire.muc.NotAllowedException.class, () -> asksForRole(ADA, "Ada", "DeeW", "moderator"),
+            "a change of the role of an occupant known through another room is refused, also when its user is in the room directly as well");
+        assertEquals(Role.participant, direct.getRole(), "the role of the occupant that the moderator did not name is not changed in its place");
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void moderatorWhomTheJoiningRoomAlsoAnnouncedCanKickAnOccupantOfThatRoom() throws Exception {
+        // Arrange: WEST announces the address of an admin of this room, who then joins directly and is a moderator here.
+        westAnnounces("DeeW", DEE.toString(), "participant", "none");
+        room.addAdmin(DEE.asBareJID(), Affiliation.owner);
+        joins(DEE, "Dee");
+        assertEquals(Role.moderator, room.getOccupantByFullJID(DEE).getRole(), "scenario: the user who joined directly must be a moderator");
+        routed.clear();
+
+        // Act
+        asksForRole(DEE, "Dee", "Cy", "none");
+
+        // Assert
+        final Presence relayed = awaitPresenceToWest(presence -> presence.getType() == Presence.Type.unavailable && statusCodes(presence).contains("307"));
+        assertNotNull(relayed, "the kick of a moderator who joined directly is relayed, whatever another room announced under the moderator's address: " + FMUCTestHarness.describe(routedTo(WEST, true)));
+        final Element actor = FMUCTestHarness.item(relayed).element("actor");
+        assertEquals("Dee", actor == null ? null : actor.attributeValue("nick"), "naming the moderator by the nickname it joined with");
     }
 
     @Test

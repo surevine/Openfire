@@ -1187,4 +1187,32 @@ public class FederationServerSessionListenerTest
             () -> assertTrue(closed, "such a session is closed when a probe sent over it goes unanswered (R91)"),
             () -> assertEquals(1, h.probesTo(NORTH).size(), "and the close of its connection is seen, so that the room probes at once (R58): " + describe(h.sent())));
     }
+
+    @Test
+    @Tag("fmuc-R91")
+    public void testStallCloseWhoseReportComesLateIsDatedWhenTheSessionWasClosed() {
+        // Arrange: the stalled session is closed, and its connection reports the close only later (the end of the
+        // stream waits to be written to a connection that has stopped moving). The room under test relays a message
+        // in between, which goes over a new connection.
+        final List<Runnable> later = new ArrayList<>();
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingOn(connection, NORTH.getDomain());
+        final MUCOccupant ada = federateOverASession(later, session);
+        final Instant otherRoomsProbe = h.now();
+        h.clock.advance(Duration.ofSeconds(5));
+        assertTrue(listener.closeStalledOutgoingSession(NORTH.getDomain(), otherRoomsProbe, h.now()), "scenario: the stalled session is to be closed");
+        runAll(later);
+        verify(session, times(1).description("scenario: the session is closed")).close();
+        h.clock.advance(Duration.ofSeconds(1));
+        h.localSays(ada, "m1", "Hello");
+        h.forget();
+        h.clock.advance(Duration.ofSeconds(1));
+
+        // Act: the close is reported.
+        connection.close();
+        runAll(later);
+
+        // Assert
+        assertEquals(FMUCFederation.Phase.FEDERATED, h.handler.getOutboundFederation().getPhase(), "what the room sent after the session was closed did not go over it: the federation stands");
+    }
 }

@@ -451,6 +451,9 @@ final class FederationServerSessionListener implements ServerSessionEventListene
             }
             final Connection connection = session.getConnection();
             session.close();
+            // The connection takes nothing more from here on, whenever its close is reported: on a connection that
+            // has stopped moving, the end of the stream can wait to be written, and the report with it.
+            closedForStallAt(session);
             if (session.isDetached()) {
                 endDetached(session);
             } else if (connection != null) {
@@ -471,8 +474,9 @@ final class FederationServerSessionListener implements ServerSessionEventListene
 
     /**
      * Returns when a session that this listener closes because a probe went unanswered was seen to have closed, or
-     * null for a session that closes for any other reason. The first notice of its close dates it, for every later
-     * notice of it: by then its connection takes nothing more (a connection is marked as closed before its close
+     * null for a session that closes for any other reason. Its close is dated once, for every notice of it, when this
+     * listener has closed it or at the first notice of its close, whichever comes first: by then its connection takes
+     * nothing more (a connection is marked as closed before its close
      * listeners are told, and a session that ended has lost its routes), so that whatever a room handed over for
      * sending later did not go over it, and whatever it handed over earlier may have. The time at which the close was
      * asked for does not say that: the executor closes the session later, and what the rooms hand over in between is

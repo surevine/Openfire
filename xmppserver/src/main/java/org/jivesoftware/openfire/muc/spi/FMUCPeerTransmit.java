@@ -139,8 +139,8 @@ final class FMUCPeerTransmit
      * @param repairs how many of them are repair stanzas.
      * @param bound how many stanzas may wait at most.
      * @param awaitingConfirmation whether a window of repair stanzas was written that the peer has not yet confirmed.
-     * @param refused how many stanzas were refused because the bound was reached, since the scheduler last had nothing
-     * to write.
+     * @param refused how many stanzas were refused because the bound was reached, since the scheduler was created. A
+     * scheduler is kept for a peer server only while something waits for that server.
      */
     record Backlog(int queued, int repairs, int bound, boolean awaitingConfirmation, long refused)
     {
@@ -501,12 +501,17 @@ final class FMUCPeerTransmit
      * outstanding probe is to be repeated, and then when it times out, after which the next window is written or the
      * scheduler is idle.
      *
+     * The probe is repeated only while a repair waits for its answer. When the time of the repeat has passed with
+     * nothing waiting (what was left of the repair was discarded), the repeat stays due, for a repair that starts
+     * before the probe times out, and the time returned is the timeout: a time that has passed would be taken for the
+     * run that was already arranged, and the scheduler would not be run, nor forgotten, when the probe times out.
+     *
      * @return the time, or null when nothing waits for time to pass.
      */
     @Nullable
     synchronized Instant wakeAt()
     {
-        return repeatAt != null ? repeatAt : probeDeadline;
+        return repeatAt != null && clock.instant().isBefore( repeatAt ) ? repeatAt : probeDeadline;
     }
 
     /**

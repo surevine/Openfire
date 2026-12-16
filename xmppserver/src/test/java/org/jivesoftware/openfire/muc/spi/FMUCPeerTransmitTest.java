@@ -1019,6 +1019,32 @@ public class FMUCPeerTransmitTest
             () -> assertEquals(START.plus(Duration.ofSeconds(90).dividedBy(FMUCPeerTransmit.REPEAT_FRACTION)), secondRepeat, "the probe that follows the next window must be timed by the changed probe timeout"));
     }
 
+    @Test
+    @Tag("fmuc-R82")
+    public void schedulerWithAnUnansweredWindowProbeAndNothingToWriteAsksToBeRunWhenTheProbeTimesOut() {
+        // Arrange: a window was written and its probe awaits its answer, and the rest of the repair is discarded.
+        submitRepair(ROOM_A, PEER_A, "repair", WINDOW * 2, Traffic.JOIN_ANSWER);
+        transmit.drain();
+        final Duration timeout = FMUCSettings.defaults().probeTimeout();
+        final Duration repeatAfter = timeout.dividedBy(FMUCPeerTransmit.REPEAT_FRACTION);
+        assertEquals(WINDOW, transmit.discardRepairs(ROOM_A, PEER_A), "scenario: the rest of the repair is discarded");
+
+        // Act: the time at which the probe would be repeated passes, with no repair left that waits for its answer.
+        clock.advance(repeatAfter.plusSeconds(1));
+        transmit.drain();
+        final java.time.Instant wakeAfterTheRepeatTime = transmit.wakeAt();
+        final boolean idleBeforeTheTimeout = transmit.isIdle();
+        clock.advance(timeout);
+        transmit.drain();
+
+        // Assert
+        assertAll(
+            () -> assertEquals(1, windowProbes().size(), "scenario: the probe is not repeated, as nothing waits for its answer"),
+            () -> assertFalse(idleBeforeTheTimeout, "scenario: the scheduler is kept until the probe times out"),
+            () -> assertEquals(START.plus(timeout), wakeAfterTheRepeatTime, "the scheduler asks to be run when the probe times out, not at a time that has passed, so that it is forgotten then"),
+            () -> assertTrue(transmit.isIdle(), "once the probe has timed out the scheduler can be forgotten"));
+    }
+
     /**
      * A clock that a test moves while the thread of a sender reads it.
      */

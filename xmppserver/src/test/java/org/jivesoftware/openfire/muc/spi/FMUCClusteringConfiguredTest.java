@@ -21,9 +21,12 @@ import org.jivesoftware.openfire.PacketRouter;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.cluster.ClusterManager;
 import org.jivesoftware.openfire.muc.Affiliation;
+import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MultiUserChatManager;
 import org.jivesoftware.util.JiveGlobals;
+import org.jivesoftware.util.cache.Cache;
+import org.jivesoftware.util.cache.CacheWrapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -53,8 +56,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.withSettings;
 
 /**
@@ -218,5 +224,66 @@ public class FMUCClusteringConfiguredTest
             () -> assertNull(service.getFmucCoordinator().getUnavailableReason(room), "once clustering is switched off, the room's Federation page is given no reason"),
             () -> assertEquals(List.of(NORTH), service.getFmucCoordinator().getFederationStatus(room).stream().map(FederationStatus::getPeer).collect(Collectors.toList()),
                 "once clustering is switched off, the federation with the outbound peer is under way"));
+    }
+
+    /**
+     * When this node joins a cluster in which the room already exists, the service merges this node's occupants into
+     * the room that the cluster holds, and the room must then still hold the occupants of the other nodes. The test
+     * runs the service's own handling of the join ({@link MultiUserChatServiceImpl#joinedCluster()}) on a cache that
+     * holds the cluster's copy of the room, as the cache does once it has been swapped for the clustered one; the
+     * node-local map keeps this node's copy, which has only this node's occupant.
+     *
+     * Not covered without a real cluster: the swap of the cache itself, the cluster tasks that tell the other nodes of
+     * this node's occupants, and the events and locks of other nodes in the meantime.
+     */
+    @Test
+    @Tag("fmuc-R81")
+    public void testJoiningAClusterKeepsTheOccupantsOfTheOtherNodes() throws Exception {
+        // Arrange: this node's copy of the room has Ada; the cluster's copy has Bob, of another node.
+        localJoins("Ada");
+        // The service is not initialised here, so its occupant manager is not told of joins: tell it of Ada, the
+        // occupant of this node, as it would be.
+        service.getOccupantManager().registerOccupantJoinedLocally(room.getJID(), room.getOccupantsByNickname("Ada").get(0).getUserAddress(), "Ada");
+        final Field managerField = MultiUserChatServiceImpl.class.getDeclaredField("localMUCRoomManager");
+        managerField.setAccessible(true);
+        final LocalMUCRoomManager manager = (LocalMUCRoomManager) managerField.get(service);
+
+        final MUCRoom inCluster = new MUCRoom(service, room.getName());
+        inCluster.unlock(Affiliation.owner);
+        inCluster.setFmucEnabled(true);
+        inCluster.setFmucOutboundNode(NORTH);
+        inCluster.setFmucOutboundMode(FMUCMode.MasterMaster);
+        inCluster.setFmucInboundNodes(Set.of(WEST));
+        final MUCRoom local = room;
+        room = inCluster;
+        localJoins("Bob");
+        room = local;
+        joinTheCluster(manager, inCluster);
+
+        // Act
+        service.joinedCluster();
+
+        // Assert
+        final MUCRoom held = service.getChatRoom(room.getName());
+        assertEquals(Set.of("Ada", "Bob"), held.getOccupants().stream().map(MUCOccupant::getNickname).collect(Collectors.toSet()),
+            "after this node joined the cluster, the room that the cluster holds has this node's occupant and the other node's");
+    }
+
+    /**
+     * Puts the service's room cache into the state in which a cluster join leaves it before the service is told: the
+     * cache now holds what the cluster holds (here, only the cluster's copy of the room), while the node-local map of
+     * rooms keeps this node's copy. A local cache cannot register listeners for the events of other cluster nodes, so
+     * that registration does nothing here.
+     */
+    @SuppressWarnings("unchecked")
+    private static void joinTheCluster(final LocalMUCRoomManager manager, final MUCRoom roomInCluster) throws Exception {
+        final CacheWrapper<String, MUCRoom> wrapper = (CacheWrapper<String, MUCRoom>) manager.getROOM_CACHE();
+        final Cache<String, MUCRoom> clustered = spy(wrapper.getWrappedCache());
+        doReturn("no-listener").when(clustered).addClusteredCacheEntryListener(any(), anyBoolean(), anyBoolean());
+        final Method swap = CacheWrapper.class.getDeclaredMethod("setWrappedCache", Cache.class);
+        swap.setAccessible(true);
+        swap.invoke(wrapper, clustered);
+        clustered.clear();
+        clustered.put(roomInCluster.getName(), roomInCluster);
     }
 }

@@ -934,15 +934,36 @@ public final class FMUCServiceCoordinator
 
     /**
      * Tells the FMUC handler of each room of this node that has federation switched on to apply its settings again,
-     * because this node joined or left a cluster (R81). While clustering is enabled or started a room does not
-     * federate, so its federations are ended. A node that leaves a cluster while clustering stays enabled keeps its
-     * rooms from federating; once clustering is switched off, which makes this node leave the cluster, a room joins its
-     * outbound peer again. Only the rooms in the memory of this node are told: the coordinator of this node holds state
-     * only for those.
+     * because this node is joining a cluster (R81): its federations end, since a room does not federate while
+     * clustering is enabled or started.
+     *
+     * This is called after the caches were swapped for their clustered equivalents and before this node's rooms and
+     * occupants are merged into the cluster's copies, so that nothing that the federations brought (occupants of peer
+     * rooms) is merged into a room that other nodes read, or announced to them. Each room of this node's memory is
+     * changed where it is, and is not put into the clustered cache: the cluster may already hold a copy of the room
+     * with the occupants of other nodes, which this node's copy would replace.
+     *
+     * Returns at once when FMUC is switched off for the server: no room then holds federation state.
+     */
+    void joiningCluster() {
+        applyToRoomsOfThisNode(false);
+    }
+
+    /**
+     * Tells the FMUC handler of each room of this node that has federation switched on to apply its settings again,
+     * because this node left a cluster or clustering was switched on or off without this node joining or leaving one
+     * (R81). A node that leaves a cluster while clustering stays enabled keeps its rooms from federating; once
+     * clustering is switched off, a room joins its outbound peer again. Only the rooms in the memory of this node are
+     * told: the coordinator of this node holds state only for those. Each room is put into the room cache afterwards,
+     * which after leaving a cluster is a cache of this node only.
      *
      * Returns at once when FMUC is switched off for the server: no room then holds federation state.
      */
     void clusteringChanged() {
+        applyToRoomsOfThisNode(true);
+    }
+
+    private void applyToRoomsOfThisNode(final boolean syncToCache) {
         if (!FMUCServiceCoordinator.FMUC_ENABLED.getValue()) {
             return;
         }
@@ -955,10 +976,12 @@ public final class FMUCServiceCoordinator
                     continue;
                 }
                 handlerFor(room).applyConfigurationChanges();
-                // Ensure that other cluster nodes see the changes applied by the method above.
-                service.syncChatRoom(room);
+                if (syncToCache) {
+                    // Ensure that other cluster nodes see the changes applied by the method above.
+                    service.syncChatRoom(room);
+                }
             } catch (final RuntimeException e) {
-                Log.warn("Unable to apply the federation settings of room '{}' after this node joined or left a cluster.", roomName, e);
+                Log.warn("Unable to apply the federation settings of room '{}' after clustering changed on this node.", roomName, e);
             } finally {
                 lock.unlock();
             }

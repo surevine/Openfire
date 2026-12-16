@@ -262,7 +262,8 @@
             </td>
             <td><c:out value="${federation.occupants}"/></td>
             <td style="width: 1%; text-align: center; border-right:1px #ccc solid;">
-                <form action="muc-room-federation.jsp" method="post" style="margin: 0" onsubmit="return confirm('<fmt:message key="muc.room.federation.state.stop.confirm"/>');">
+                <fmt:message key="muc.room.federation.state.stop.confirm" var="stopConfirm"/>
+                <form action="muc-room-federation.jsp" method="post" style="margin: 0" data-confirm="${fn:escapeXml(stopConfirm)}" onsubmit="return confirm(this.dataset.confirm);">
                     <input type="hidden" name="roomJID" value="${fn:escapeXml(roomJIDBare)}">
                     <input type="hidden" name="csrf" value="${fn:escapeXml(csrf)}">
                     <input type="hidden" name="stopSession" value="${fn:escapeXml(federation.peer)}">

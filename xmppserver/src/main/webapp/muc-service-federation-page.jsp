@@ -161,7 +161,8 @@
                             <td><c:out value="${peer.summary}"/></td>
                             <td class="fmuc-actions">
                                 <a href="${fn:escapeXml(editUrl)}#peer-form"><img src="images/edit-16x16.gif" alt="<fmt:message key="muc.service.federation.edit"/>" title="<fmt:message key="muc.service.federation.edit"/>"></a>
-                                <form action="muc-service-federation.jsp" method="post" class="fmuc-inline-form" onsubmit="return confirm('<fmt:message key="muc.service.federation.remove.confirm"/>');">
+                                <fmt:message key="muc.service.federation.remove.confirm" var="removeConfirm"/>
+                                <form action="muc-service-federation.jsp" method="post" class="fmuc-inline-form" data-confirm="${fn:escapeXml(removeConfirm)}" onsubmit="return confirm(this.dataset.confirm);">
                                     <input type="hidden" name="csrf" value="${fn:escapeXml(csrf)}">
                                     <input type="hidden" name="mucname" value="${fn:escapeXml(mucname)}">
                                     <input type="hidden" name="action" value="removePeer">

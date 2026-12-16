@@ -169,7 +169,8 @@
     <tbody>
         <% for (MUCOccupant occupant : room.getOccupants()) { %>
         <tr>
-            <td><%= StringUtils.escapeHTMLTags(occupant.getUserAddress().toString()) %></td>
+            <%-- A federated room that withheld its occupant's address (XEP-0289) is obeyed here too. --%>
+            <td><% if (occupant.isFmucAddressWithheld()) { %><fmt:message key="muc.room.occupants.withheld" /><% } else { %><%= StringUtils.escapeHTMLTags(occupant.getUserAddress().toString()) %><% } %></td>
             <td><%= StringUtils.escapeHTMLTags(occupant.getNickname()) %></td>
             <td><%= StringUtils.escapeHTMLTags(occupant.getRole().toString()) %></td>
             <td><%= StringUtils.escapeHTMLTags(occupant.getAffiliation().toString()) %></td>

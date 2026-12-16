@@ -236,7 +236,7 @@ public class HistoryStrategy implements Externalizable {
 
     /**
      * Merges messages that each carry a delayed-delivery element (XEP-0203) into the current chat history, in order of
-     * the time that element states. When the strategy keeps a limited number of messages, the oldest by that time are
+     * the time that element states. A message none of whose delayed-delivery elements states a time is not merged. When the strategy keeps a limited number of messages, the oldest by that time are
      * dropped to keep within the limit; when it keeps none, nothing is added. Subject changes are not accepted here.
      *
      * Used by FMUC (XEP-0289) for the history that another node sends. Unlike {@link #addMessage(Message...)}, which
@@ -248,7 +248,8 @@ public class HistoryStrategy implements Externalizable {
     void mergeMessages(@Nonnull final List<Message> messages)
     {
         final List<Message> toMerge = messages.stream()
-            .filter(message -> !isSubjectChangeRequest(message) && message.getChildElement("delay", "urn:xmpp:delay") != null)
+            // A message without a stamp that is a time cannot be placed, and would sort after every message that has one.
+            .filter(message -> !isSubjectChangeRequest(message) && MessageComparator.parse(MessageComparator.stampOf(message)) != null)
             .collect(Collectors.toList());
         if (toMerge.isEmpty()) {
             return;
@@ -262,8 +263,13 @@ public class HistoryStrategy implements Externalizable {
         final int strategyMaxNumber = effective.getMaxNumber();
 
         // Load the history that the database holds first, so that what is merged is merged with it rather than put in
-        // its place. Done outside of the lock below, as getHistoryFromCache does for the same reason.
-        getHistoryFromCache();
+        // its place. Done outside of the lock below, as getHistoryFromCache does for the same reason. When it cannot be
+        // loaded, nothing is cached in its place, so that a later read or merge loads it again; the merged messages are
+        // not lost from it if the caller also logs them to the database, as FMUC does.
+        if (!loadIntoCache()) {
+            Log.warn("Not merging {} message(s) into the history of room {}, whose stored history could not be loaded.", toMerge.size(), roomJID);
+            return;
+        }
 
         final Lock lock = MUC_HISTORY_CACHE.getLock(roomJID);
         lock.lock();
@@ -294,6 +300,25 @@ public class HistoryStrategy implements Externalizable {
     }
 
     /**
+     * Loads the history that the database holds for this room into the cache, when the cache holds none for it.
+     *
+     * @return false when the history had to be loaded and could not be; true otherwise.
+     */
+    private boolean loadIntoCache() {
+        if (MUC_HISTORY_CACHE.containsKey(roomJID)) {
+            return true;
+        }
+        try {
+            final MUCRoom room = XMPPServer.getInstance().getMultiUserChatManager().getMultiUserChatService(roomJID).getChatRoom(roomJID.getNode());
+            MUCPersistenceManager.loadHistory(room);
+            return true;
+        } catch (Exception e) {
+            Log.error("Unable to load history for room {} from database.", roomJID, e);
+            return false;
+        }
+    }
+
+    /**
      * Obtains the historic messages cached for this particular room from the cache.
      *
      * This method ensures that a room-based lock is acquired, before interacting with the cache.
@@ -305,14 +330,7 @@ public class HistoryStrategy implements Externalizable {
      */
     protected Queue<Message> getHistoryFromCache() {
         // Ensure room history is in cache. Doing this outside of the lock below, to reduce the likelihood of deadlocks occurring.
-        if (!MUC_HISTORY_CACHE.containsKey(roomJID)) {
-            try {
-                final MUCRoom room = XMPPServer.getInstance().getMultiUserChatManager().getMultiUserChatService(roomJID).getChatRoom(roomJID.getNode());
-                MUCPersistenceManager.loadHistory(room);
-            } catch (Exception e) {
-                Log.error("Unable to load history for room {} from database.", roomJID, e);
-            }
-        }
+        loadIntoCache();
 
         // Obtain history from cache.
         final Lock lock = MUC_HISTORY_CACHE.getLock(roomJID);

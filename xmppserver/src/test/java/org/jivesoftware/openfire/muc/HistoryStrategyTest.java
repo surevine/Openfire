@@ -27,6 +27,7 @@ import java.io.ObjectOutputStream;
 import java.lang.reflect.Field;
 import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.ListIterator;
 import java.util.Random;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -189,7 +190,9 @@ public class HistoryStrategyTest
         final int backward = comparator.compare(notATime, time);
 
         // Assert
-        assertEquals(-Integer.signum(forward), Integer.signum(backward), "comparing two messages either way gives opposite answers");
+        assertAll(
+            () -> assertTrue(forward < 0, "a message whose stamp is a time sorts before one whose stamp is not"),
+            () -> assertEquals(-Integer.signum(forward), Integer.signum(backward), "comparing two messages either way gives opposite answers"));
     }
 
     @Test
@@ -207,5 +210,73 @@ public class HistoryStrategyTest
 
         // Assert
         assertTrue(result < 0, "a message is ordered by the room's stamp when an earlier delay is not a time, so that it does not displace a later message");
+    }
+
+    private static HistoryStrategy strategyKeeping(final int number)
+    {
+        final HistoryStrategy result = new HistoryStrategy(new JID("room" + StringUtils.randomString(8).toLowerCase() + "@conference.example.org"), null);
+        result.setType(HistoryStrategy.Type.number);
+        result.setMaxNumber(number);
+        return result;
+    }
+
+    private static Message stamped(final String body, final String... stamps)
+    {
+        final Message message = new Message();
+        message.setType(Message.Type.groupchat);
+        message.setFrom(new JID("room@conference.example.org/Ada"));
+        message.setBody(body);
+        for (final String stamp : stamps) {
+            message.addChildElement("delay", "urn:xmpp:delay").addAttribute("stamp", stamp);
+        }
+        return message;
+    }
+
+    private static List<String> bodies(final HistoryStrategy strategy)
+    {
+        final List<String> result = new ArrayList<>();
+        strategy.getMessageHistory().forEachRemaining(message -> result.add(message.getBody()));
+        return result;
+    }
+
+    @Test
+    public void testMergedMessageWithoutATimeDoesNotDisplaceOneWithATime()
+    {
+        // Arrange: a history that keeps one message, and holds one stamped with a time.
+        final HistoryStrategy strategy = strategyKeeping(1);
+        strategy.addMessage(stamped("held", "2026-01-01T00:00:00Z"));
+
+        // Act
+        strategy.mergeMessages(List.of(stamped("no time", "1")));
+
+        // Assert
+        assertEquals(List.of("held"), bodies(strategy), "a merged message with no stamp that is a time cannot be placed in the history, so it is not merged");
+    }
+
+    @Test
+    public void testMergedMessageWhoseFirstStampIsNotATimeIsPlacedByTheNext()
+    {
+        // Arrange
+        final HistoryStrategy strategy = strategyKeeping(1);
+        strategy.addMessage(stamped("held", "2026-01-01T00:00:00Z"));
+
+        // Act
+        strategy.mergeMessages(List.of(stamped("later", "1", "2026-01-01T00:01:00Z")));
+
+        // Assert
+        assertEquals(List.of("later"), bodies(strategy), "a merged message is placed by its first stamp that is a time");
+    }
+
+    @Test
+    public void testMergeIsNotCachedWhenTheStoredHistoryCannotBeLoaded()
+    {
+        // Arrange: nothing is cached for the room, and without a running server its stored history cannot be loaded.
+        final HistoryStrategy strategy = strategyKeeping(5);
+
+        // Act
+        strategy.mergeMessages(List.of(stamped("merged", "2026-01-01T00:00:00Z")));
+
+        // Assert
+        assertEquals(List.of(), bodies(strategy), "when the stored history cannot be loaded, merged messages must not be cached in its place, so that a later read loads it again");
     }
 }

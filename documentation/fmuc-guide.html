@@ -72,7 +72,7 @@
 
         <h2 id="both-servers">Both servers must run FMUC</h2>
 
-        <p>A server that does not implement FMUC takes a join request for an ordinary join to a room. If the room to join is on such a server, the joining room recognises the first answer that carries no FMUC information, leaves that room, logs one warning, shows the cause on its Federation page and does not ask again until its federation settings are saved. Switch FMUC on at the other server, or clear the room to federate with.</p>
+        <p>A server that does not implement FMUC takes a join request for an ordinary join to a room. If the room to join is on such a server, the joining room recognises the first answer that carries no FMUC information, leaves that room, removes any of its occupants still listed from an earlier federation, logs one warning, shows the cause on its Federation page and does not ask again until its federation settings are saved. Switch FMUC on at the other server, or clear the room to federate with.</p>
 
         <p>A server that implements only the published XEP can be a peer, but it cannot be repaired after a failure, because the XEP defines no way to rejoin. The tests record this.</p>
 

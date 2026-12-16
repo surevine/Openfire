@@ -350,7 +350,21 @@ final class FMUCTestHarness
         this(Integer.MAX_VALUE, FMUCLimits.QUEUE_BOUND.property().getDefaultValue(), marks);
     }
 
+    /**
+     * Creates a harness whose sender does not pace repairs and holds as many stanzas as the given bound says each time
+     * a stanza is queued, so that a test can make the sender refuse stanzas for a while.
+     *
+     * @param queueBound how many stanzas may wait for a peer server at most.
+     */
+    FMUCTestHarness(java.util.function.IntSupplier queueBound) {
+        this(() -> Integer.MAX_VALUE, queueBound, FMUCHighWaterMarkStore.NONE);
+    }
+
     private FMUCTestHarness(int windowSize, int queueBound, FMUCHighWaterMarkStore marks) {
+        this(() -> windowSize, () -> queueBound, marks);
+    }
+
+    private FMUCTestHarness(java.util.function.IntSupplier windowSize, java.util.function.IntSupplier queueBound, FMUCHighWaterMarkStore marks) {
         transmitter = new FMUCTransmitter(outbox, clock, source, Runnable::run, windowSize, queueBound);
         handler = new FMUCHandler(room, outbox, clock, source, transmitter, marks, domain -> outgoingSessionSource.apply(domain),
             (peerDomain, probeSentAt, now) -> stalledSessions.closeStalledOutgoingSession(peerDomain, probeSentAt, now));

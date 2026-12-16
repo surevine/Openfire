@@ -192,6 +192,12 @@ final class FMUCFederation implements Serializable
     private boolean peerWithoutFmuc;
 
     /**
+     * The nickname under which the room's ordinary occupant is still to leave a peer that does not implement FMUC,
+     * because the sender refused the leave; null when no leave is owed.
+     */
+    private String owedOrdinaryLeave;
+
+    /**
      * The interval that was used for the last retry, or null when the next failure is the first since the federation
      * was last established.
      */
@@ -610,6 +616,26 @@ final class FMUCFederation implements Serializable
     }
 
     /**
+     * Records that the room's ordinary occupant in a peer that does not implement FMUC is still to leave it, or, with
+     * null, that it left.
+     *
+     * @param nicknameOrNull the nickname of that occupant, or null.
+     */
+    void owesOrdinaryLeave(String nicknameOrNull) {
+        owedOrdinaryLeave = nicknameOrNull;
+    }
+
+    /**
+     * Returns the nickname under which the room's ordinary occupant is still to leave a peer that does not implement
+     * FMUC.
+     *
+     * @return the nickname, or null when no leave is owed.
+     */
+    String getOwedOrdinaryLeave() {
+        return owedOrdinaryLeave;
+    }
+
+    /**
      * Records that the room's federation settings changed: a peer that was found not to implement FMUC may be asked to
      * join again.
      */
@@ -696,7 +722,11 @@ final class FMUCFederation implements Serializable
     private void received(Instant now, Instant stampOrNull, boolean partOfTheAnswer) {
         lastReceived = now;
         final boolean wasSilent = supervisor.isSilent();
-        supervisor.heard(now);
+        if (partOfTheAnswer) {
+            supervisor.heard(now);
+        } else {
+            supervisor.heardOutsideTheAnswer(now);
+        }
         if (partOfTheAnswer && role == Role.JOINING && phase == Phase.JOINING) {
             supervisor.answerProgressed(now);
         }

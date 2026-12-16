@@ -453,6 +453,10 @@ class FMUCHandler
             boolean changed = false;
 
             final FMUCFederation outbound = state.getOutbound();
+            if ( outbound != null && outbound.isPeerWithoutFmuc() && outbound.getOwedOrdinaryLeave() != null ) {
+                sendOwedOrdinaryLeave( outbound );
+                changed |= outbound.getOwedOrdinaryLeave() == null;
+            }
             if ( outbound != null ) {
                 final FMUCSettings s = settingsFor( outbound );
                 final boolean outboundWasHeld = outbound.isHeldForResumption();
@@ -698,6 +702,7 @@ class FMUCHandler
                 return false;
             }
             if ( outbound.isPeerWithoutFmuc() ) {
+                sendOwedOrdinaryLeave( outbound );
                 if ( Log.isTraceEnabled() ) {
                     Log.trace( "(room: '{}'): Dropping a stanza without FMUC from '{}', whose server does not implement FMUC: {}", room.getJID(), outbound.getPeer(), stanza.toXML() );
                 }
@@ -711,16 +716,45 @@ class FMUCHandler
             final Presence leave = new Presence( Presence.Type.unavailable );
             leave.setFrom( new JID( room.getJID().getNode(), room.getJID().getDomain(), pending.requestNickname ) );
             leave.setTo( new JID( peer.getNode(), peer.getDomain(), pending.requestNickname ) );
-            send( leave );
+            final boolean leaveSent = send( leave );
             state.pending = null;
             final Instant now = clock.instant();
             outbound.peerWithoutFmuc( FMUCCause.PEER_WITHOUT_FMUC, now, settingsFor( outbound ) );
+            if ( !leaveSent ) {
+                // The sender refused the leave: it is sent again later, so that the room's ordinary occupant does not
+                // stay in the peer room.
+                outbound.owesOrdinaryLeave( pending.requestNickname );
+            }
             discardRepairs( peer );
+            // Occupants that a federation before this join left listed (R57) are removed now: no join will complete to
+            // replace them, and the link deadline no longer stands.
+            removeOccupantsThrough( peer, null );
             if ( FMUCDropLog.PEERS_WITHOUT_FMUC.shouldWarn( peer.getDomain(), now ) ) {
                 Log.warn( "(room: '{}'): The server of '{}', the room to join, does not implement FMUC: it took the join request for an ordinary join. The room left it, and will not ask to join it again until its federation settings change.", room.getJID(), peer );
             }
             afterChange();
             return true;
+        }
+    }
+
+    /**
+     * Sends the leave of the room's ordinary occupant in an outbound peer that does not implement FMUC, when the sender
+     * refused it before.
+     *
+     * @param outbound the federation with the outbound peer, found not to implement FMUC.
+     */
+    private void sendOwedOrdinaryLeave( @Nonnull final FMUCFederation outbound )
+    {
+        final String nickname = outbound.getOwedOrdinaryLeave();
+        if ( nickname == null ) {
+            return;
+        }
+        final JID peer = outbound.getPeer();
+        final Presence leave = new Presence( Presence.Type.unavailable );
+        leave.setFrom( new JID( room.getJID().getNode(), room.getJID().getDomain(), nickname ) );
+        leave.setTo( new JID( peer.getNode(), peer.getDomain(), nickname ) );
+        if ( send( leave ) ) {
+            outbound.owesOrdinaryLeave( null );
         }
     }
 
@@ -2966,42 +3000,6 @@ class FMUCHandler
     }
 
     /**
-     * Decides whether a live subject change replaces the subject that the room holds (R33): when it was made later, or,
-     * for equal times, when its text is greater in code-point order. A subject received twice is therefore applied
-     * once, and two nodes whose occupants change the subject at the same moment end with the same subject.
-     *
-     * @param madeAt the time the change was made.
-     * @param text the text of the change.
-     * @return true when the change is to be applied.
-     */
-    private boolean isLaterThanTheSubjectHeld( @Nonnull final Instant madeAt, @Nullable final String text )
-    {
-        final Instant heldAt = room.getSubjectTime();
-        if ( heldAt == null ) {
-            return true;
-        }
-        final int byTime = madeAt.compareTo( heldAt );
-        if ( byTime != 0 ) {
-            return byTime > 0;
-        }
-        final Message held = room.getSubjectStanza();
-        final String heldText = held == null || held.getSubject() == null ? "" : held.getSubject();
-        return compareCodePoints( text == null ? "" : text, heldText ) > 0;
-    }
-
-    /**
-     * Returns the text of a subject message, an empty subject (or none) being the empty text.
-     *
-     * @param subject a message that carries a subject.
-     * @return the text of the subject.
-     */
-    @Nonnull
-    static String textOf( @Nonnull final Message subject )
-    {
-        return subject.getSubject() == null ? "" : subject.getSubject();
-    }
-
-    /**
      * Applies a subject change that a node sent from its room's bare address (R34): the subject that the node adopted
      * from another node when it joined it, which no occupant set. It is ordered by the time it was made as any live
      * change is (R33, R49), stored and shown from the room's own address, and passed on to every other federated node.
@@ -3060,6 +3058,42 @@ class FMUCHandler
             enriched.setTo( federation.getPeer() );
             sendVia( federation, enriched );
         }
+    }
+
+    /**
+     * Decides whether a live subject change replaces the subject that the room holds (R33): when it was made later, or,
+     * for equal times, when its text is greater in code-point order. A subject received twice is therefore applied
+     * once, and two nodes whose occupants change the subject at the same moment end with the same subject.
+     *
+     * @param madeAt the time the change was made.
+     * @param text the text of the change.
+     * @return true when the change is to be applied.
+     */
+    private boolean isLaterThanTheSubjectHeld( @Nonnull final Instant madeAt, @Nullable final String text )
+    {
+        final Instant heldAt = room.getSubjectTime();
+        if ( heldAt == null ) {
+            return true;
+        }
+        final int byTime = madeAt.compareTo( heldAt );
+        if ( byTime != 0 ) {
+            return byTime > 0;
+        }
+        final Message held = room.getSubjectStanza();
+        final String heldText = held == null || held.getSubject() == null ? "" : held.getSubject();
+        return compareCodePoints( text == null ? "" : text, heldText ) > 0;
+    }
+
+    /**
+     * Returns the text of a subject message, an empty subject (or none) being the empty text.
+     *
+     * @param subject a message that carries a subject.
+     * @return the text of the subject.
+     */
+    @Nonnull
+    static String textOf( @Nonnull final Message subject )
+    {
+        return subject.getSubject() == null ? "" : subject.getSubject();
     }
 
     /**
@@ -3145,6 +3179,23 @@ class FMUCHandler
     }
 
     /**
+     * Removes from a message that is sent live to another node every delayed-delivery element that it carries, as a
+     * client may have put one on it. A delay on a stanza between nodes is FMUC's own: it marks history and the subject
+     * that ends the answer to a join request (R10). Any other stanza is returned as it is.
+     *
+     * @param stanza a copy of the stanza, which is changed.
+     * @return the same stanza.
+     */
+    @Nonnull
+    private static Packet live( @Nonnull final Packet stanza )
+    {
+        if ( stanza instanceof Message ) {
+            FMUCStanzas.withoutDelay( (Message) stanza );
+        }
+        return stanza;
+    }
+
+    /**
      * Removes the real address from the 'muc#user' item of a presence that is sent to another node, when the room is
      * semi-anonymous: a room that withholds its occupants' addresses from its own users must not have another node show
      * them (the wire format, R38, and XEP-0289 section 5.1: "the XEP-0045 rules apply for whether to include the jid").
@@ -3166,23 +3217,6 @@ class FMUCHandler
                     }
                 }
             }
-        }
-        return stanza;
-    }
-
-    /**
-     * Removes from a message that is sent live to another node every delayed-delivery element that it carries, as a
-     * client may have put one on it. A delay on a stanza between nodes is FMUC's own: it marks history and the subject
-     * that ends the answer to a join request (R10). Any other stanza is returned as it is.
-     *
-     * @param stanza a copy of the stanza, which is changed.
-     * @return the same stanza.
-     */
-    @Nonnull
-    private static Packet live( @Nonnull final Packet stanza )
-    {
-        if ( stanza instanceof Message ) {
-            FMUCStanzas.withoutDelay( (Message) stanza );
         }
         return stanza;
     }

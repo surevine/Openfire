@@ -506,6 +506,33 @@ public class FMUCServiceCoordinatorTest
         }
     }
 
+    @Test
+    public void idleChecksTellTheOccupantThatJoinedDirectlyFromOneKnownThroughANodeUnderTheSameAddress() throws Exception {
+        // Arrange: WEST announced a user of a third domain as DeeW; the same client then joined the room directly as Dee.
+        final MUCRoom room = federatedRoom(serviceA, WEST);
+        final JID dee = new JID("dee@third.example/tab");
+        final Presence announced = new Presence();
+        announced.setFrom(new JID(WEST.getNode(), WEST.getDomain(), "DeeW"));
+        announced.addChildElement("x", FMUCTestHarness.MUC_USER_NS).addElement("item").addAttribute("role", "participant").addAttribute("affiliation", "none");
+        org.jivesoftware.openfire.muc.MUCRoomFMUCAdapter.of(room, FMUCRoom.Access.GRANTED)
+            .admitRemoteOccupant(WEST, dee, "DeeW", org.jivesoftware.openfire.muc.Role.participant, Affiliation.none, announced);
+        final Presence join = new Presence();
+        join.setFrom(dee);
+        join.setTo(new JID(room.getJID().getNode(), room.getJID().getDomain(), "Dee"));
+        join.addChildElement("x", FMUCTestHarness.MUC_NS);
+        room.joinRoom("Dee", null, null, dee, join);
+        final FMUCServiceCoordinator coordinator = serviceA.getFmucCoordinator();
+
+        // Act
+        final boolean direct = coordinator.isKnownThroughFmucNode(new OccupantManager.Occupant(room.getName(), "Dee", dee));
+        final boolean throughNode = coordinator.isKnownThroughFmucNode(new OccupantManager.Occupant(room.getName(), "DeeW", dee));
+
+        // Assert
+        assertAll(
+            () -> assertFalse(direct, "the occupant that joined directly is checked for idleness here"),
+            () -> assertTrue(throughNode, "the occupant known through a node is left to that node, and is never pinged at its real address"));
+    }
+
     private static final JID MISSING_ROOM = new JID("nowhere", "talk." + Fixtures.XMPP_DOMAIN, null);
 
     private static IQ fmucIqRequestToMissingRoom() {

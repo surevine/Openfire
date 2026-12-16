@@ -955,7 +955,13 @@ public final class FMUCServiceCoordinator
         if (room == null) {
             return false;
         }
-        final MUCOccupant roomOccupant = room.getOccupantByFullJID(occupant.getRealJID());
-        return roomOccupant != null && roomOccupant.isRemoteFmuc();
+        // An occupant is one session on one route into the room. Its address alone does not say which: the same full
+        // address can have joined directly and be known through a node, under two nicknames (R24, R45).
+        final String nickname = occupant.getNickname();
+        final List<MUCOccupant> named = room.getOccupants().stream()
+            .filter(candidate -> occupant.getRealJID().equals(candidate.getUserAddress()))
+            .filter(candidate -> nickname == null || nickname.equalsIgnoreCase(candidate.getNickname()))
+            .toList();
+        return !named.isEmpty() && named.stream().allMatch(MUCOccupant::isRemoteFmuc);
     }
 }

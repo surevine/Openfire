@@ -2188,7 +2188,10 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         // return a CompletableFuture object that is completed as soon as processing can continue. FMUC is told whose
         // presence this is, which is not always who sent the broadcast: a change of role or affiliation is sent by the
         // room itself.
-        return propagateThroughFmuc(stanza, occupantConcerned(stanza, sender))
+        // A presence about an occupant that is no longer in the room was passed on when the occupant was removed.
+        final MUCOccupant concerned = occupantConcerned(stanza, sender);
+        final CompletableFuture<?> propagated = concerned == null ? CompletableFuture.completedFuture(null) : propagateThroughFmuc(stanza, concerned);
+        return propagated
             // DO NOT use 'thenRunAsync', as that will cause issues with clustering (it uses an executor that overrides the contextClassLoader, causing ClassNotFound exceptions in ClusterExternalizableUtil).
             .thenRun(() -> broadcast(stanza, isJoinPresence));
     }
@@ -2200,14 +2203,16 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * a moderator's action changes another occupant's presence.
      *
      * When several occupants share the nickname (one user that joined from more than one device), the one whose real
-     * address the presence names is taken. When no occupant has the nickname (it already left, or changed its
-     * nickname), the sender is returned.
+     * address the presence names is taken. When no occupant has the nickname, the presence is about an occupant that
+     * a kick, a ban or another change has already removed, and is from someone else (the moderator, or the room): it
+     * is never about its sender, so none is returned. The removal was passed on to the federated rooms when it was
+     * made ({@link #kickPresence}), for the occupant that was removed.
      *
      * @param presence the presence that is broadcast, from the occupant's address in this room.
      * @param sender the occupant that initiated the broadcast.
-     * @return the occupant that the presence is about, or the sender when none can be found.
+     * @return the occupant that the presence is about, or null when it is no longer in the room.
      */
-    @Nonnull
+    @Nullable
     private MUCOccupant occupantConcerned(@Nonnull final Presence presence, @Nonnull final MUCOccupant sender) {
         final String nickname = presence.getFrom().getResource();
         if (nickname == null || presence.getFrom().equals(sender.getOccupantJID())) {
@@ -2217,7 +2222,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             .filter(occupant -> occupant.getNickname() != null && occupant.getNickname().equalsIgnoreCase(nickname))
             .collect(Collectors.toList());
         if (named.isEmpty()) {
-            return sender;
+            return null;
         }
         if (named.contains(sender)) {
             return sender;
@@ -3790,6 +3795,11 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                         actor.addAttribute("nick", actorNickname);
                     }
                 }
+
+                // Tell the rooms that this room is federated with (XEP-0289) that this occupant left, while the room still
+                // knows whose session it is: once the occupant is removed, a presence from its nickname can no longer be
+                // matched to it, and each of a user's sessions is an occupant of its own to those rooms.
+                propagateThroughFmuc(kickPresence.createCopy(), kickedOccupant);
 
                 // Send a defensive copy (to not leak a change to the 'to' address - this is possibly overprotective here,
                 // but we're erring on the side of caution) of the unavailable presence to the banned user.

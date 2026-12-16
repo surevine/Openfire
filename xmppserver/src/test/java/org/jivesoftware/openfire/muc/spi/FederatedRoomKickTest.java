@@ -314,6 +314,47 @@ public class FederatedRoomKickTest
             () -> assertEquals(List.of("federated"), federationStates(), "the federation goes on"));
     }
 
+    /** An occupant of the room asks, as a client does, for a change of the role of the occupant with a nickname. */
+    private IQ asksForRole(final JID asker, final String askerNickname, final String nickname, final String role) throws Exception {
+        final IQ request = new IQ(IQ.Type.set, "role-" + UUID.randomUUID());
+        request.setFrom(asker);
+        request.setTo(room.getJID());
+        request.setChildElement("query", MUC_ADMIN_NS).addElement("item").addAttribute("nick", nickname).addAttribute("role", role);
+        final MUCOccupant actor = room.getOccupants().stream().filter(occupant -> !occupant.isRemoteFmuc() && askerNickname.equals(occupant.getNickname())).findFirst().orElseThrow();
+        room.getIQAdminHandler().handleIQ(request, actor);
+        return request;
+    }
+
+    @Test
+    @Tag("fmuc-R18")
+    public void kickOfAUserWhoJoinedDirectlyIsAnnouncedToTheJoiningRoomAsThatUsersLeave() throws Exception {
+        // Act: Ada kicks Bea, who joined this room directly.
+        asksForRole(ADA, "Ada", "Bea", "none");
+
+        // Assert
+        final Presence announced = awaitPresenceToWest(presence -> presence.getType() == Presence.Type.unavailable && "Bea".equals(presence.getFrom().getResource()));
+        assertNotNull(announced, "the leave of the kicked user is sent to WEST: " + FMUCTestHarness.describe(routedTo(WEST, true)));
+        assertAll(
+            () -> assertEquals(BEA.toString(), FMUCTestHarness.fmucAttribute(announced, "from"), "naming the kicked user, not the moderator, as the occupant that left"),
+            () -> assertTrue(statusCodes(announced).contains("307"), "as a kick: " + announced.toXML()));
+    }
+
+    @Test
+    @Tag("fmuc-R18")
+    public void banOfAUserWhoJoinedDirectlyIsAnnouncedToTheJoiningRoomAsThatUsersLeave() throws Exception {
+        // Act: Ada bans Bea, who joined this room directly.
+        final IQ request = new IQ(IQ.Type.set, "ban-" + UUID.randomUUID());
+        request.setFrom(ADA);
+        request.setTo(room.getJID());
+        request.setChildElement("query", MUC_ADMIN_NS).addElement("item").addAttribute("nick", "Bea").addAttribute("affiliation", "outcast");
+        room.getIQAdminHandler().handleIQ(request, room.getOccupantByFullJID(ADA));
+
+        // Assert
+        final Presence announced = awaitPresenceToWest(presence -> presence.getType() == Presence.Type.unavailable && "Bea".equals(presence.getFrom().getResource()));
+        assertNotNull(announced, "the leave of the banned user is sent to WEST, so that it does not go on listing the user: " + FMUCTestHarness.describe(routedTo(WEST, true)));
+        assertEquals(BEA.toString(), FMUCTestHarness.fmucAttribute(announced, "from"), "naming the banned user as the occupant that left");
+    }
+
     @Test
     @Tag("fmuc-R24")
     public void userCannotJoinUnderANicknameThatTheJoiningRoomAnnouncedForTheSameBareAddress() throws Exception {

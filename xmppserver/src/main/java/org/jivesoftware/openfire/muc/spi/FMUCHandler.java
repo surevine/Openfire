@@ -1328,6 +1328,34 @@ class FMUCHandler
     }
 
     /**
+     * Sends the current presence of each local occupant to every federated node again, after the room changed whether
+     * its occupants' real addresses are shown (the 'whois' setting). A node holds each occupant as it was announced,
+     * with or without the real address: without this, a room that became semi-anonymous would leave the addresses on
+     * every node until each occupant next changed presence, and a room that stopped being semi-anonymous would not
+     * give them (R38). The presences are sent under the new rule, and a node applies the change of disclosure as an
+     * update (R18). A node that is still joining is sent the occupants under the new rule when its join completes.
+     */
+    public void disclosureChanged()
+    {
+        synchronized ( state ) {
+            if ( !isEnabled() ) {
+                return;
+            }
+            try {
+                for ( final MUCOccupant occupant : new ArrayList<>( room.getOccupants() ) ) {
+                    if ( occupant.isRemoteFmuc() || occupant.getUserAddress() == null ) {
+                        continue;
+                    }
+                    sendToFederatedNodes( occupant.getPresence(), occupant, null );
+                }
+            } catch ( final RuntimeException e ) {
+                Log.warn( "(room: '{}'): An exception occurred while sending the occupants' presences to federated rooms after a change of address disclosure.", room.getJID(), e );
+            }
+            afterChange();
+        }
+    }
+
+    /**
      * Propagates a stanza to the FMUC set, if FMUC is active for this room.
      *
      * The stanza is sent to every federated node except the one through which its sender is known. A private message
@@ -2066,6 +2094,14 @@ class FMUCHandler
         x.addElement( "status" ).addAttribute( "code", STATUS_NICKNAME_CHANGE );
 
         room.renameRemoteOccupant( occupant, newNickname, presence );
+        if ( occupant.isFmucAddressWithheld() ) {
+            // The leave was copied from the presence before the rename; the node withholds the address from now on,
+            // and a node that is passed the leave must not be given it (R38).
+            final Element item = x.element( "item" );
+            if ( item.attribute( "jid" ) != null ) {
+                item.remove( item.attribute( "jid" ) );
+            }
+        }
 
         sendToFederatedNodes( leaving, occupant, null );
         sendToFederatedNodes( occupant.getPresence(), occupant, null );

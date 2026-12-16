@@ -829,6 +829,18 @@ public final class FMUCServiceCoordinator
     }
 
     /**
+     * Has FMUC send the presences of a room's local occupants to its federated nodes again, after the room changed
+     * whether its occupants' real addresses are shown.
+     *
+     * @param room the room.
+     */
+    public void disclosureChanged(@Nonnull final MUCRoom room) {
+        if (!isOffFor(room)) {
+            handlerFor(room).disclosureChanged();
+        }
+    }
+
+    /**
      * Returns what the admin console shows of each federation of a room that is under way (R71): the federation with
      * the room that this room joins first, then those with the rooms that joined it, in order of their address. An
      * empty list means that the room has no ongoing federation.

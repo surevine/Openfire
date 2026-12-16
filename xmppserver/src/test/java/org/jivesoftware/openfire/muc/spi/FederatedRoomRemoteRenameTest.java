@@ -150,6 +150,22 @@ public class FederatedRoomRemoteRenameTest
     }
 
     @Test
+    public void testRelayedRenameThatStopsDisclosingTheAddressWithholdsItFromTheLeave() {
+        // Arrange: the room is not semi-anonymous, joins NORTH, and is joined by WEST, whose Cy disclosed an address.
+        h.federateWithNorth();
+        final String cy = h.acceptJoinFrom(WEST, "Cy");
+
+        // Act: WEST renames Cy and no longer discloses the address.
+        h.receive(h.peerPresence(WEST, "Cyrus", cy, "").replace(" jid='" + cy + "'", ""));
+
+        // Assert
+        final List<org.xmpp.packet.Presence> leaves = h.presencesTo(org.jivesoftware.openfire.muc.spi.FMUCTestHarness.NORTH).stream()
+            .filter(p -> p.getType() == org.xmpp.packet.Presence.Type.unavailable).collect(java.util.stream.Collectors.toList());
+        assertEquals(1, leaves.size(), "scenario: the rename is passed on to NORTH as a 303: " + h.room.events);
+        assertTrue(!leaves.get(0).toXML().contains("jid=\"" + cy + "\""), "the relayed 303 must not carry an address that the rename withholds: " + leaves.get(0).toXML());
+    }
+
+    @Test
     public void testPresenceThatStopsDisclosingTheAddressIsAnUpdate() {
         // Arrange
         final String cy = h.acceptJoinFrom(WEST, "Cy");

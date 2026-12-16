@@ -21,7 +21,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.xmpp.packet.JID;
 
+import java.util.List;
+
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.MUC_USER_NS;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.ROOM;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.WEST;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.presence;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -76,6 +81,72 @@ public class FederatedRoomRemoteRenameTest
 
         // Assert
         assertEquals(1, h.room.renamed.size(), "the member for whom a nickname is reserved can take it through another node: " + h.room.events);
+    }
+
+    private String nicknameChange(final String from, final String user, final String newNickname) {
+        return "<presence type='unavailable' from='" + WEST + "/" + from + "' to='" + ROOM + "/" + from + "'>" + h.fmucElement(user)
+            + "<x xmlns='" + MUC_USER_NS + "'><item affiliation='none' role='participant' nick='" + newNickname + "'/><status code='303'/></x></presence>";
+    }
+
+    @Test
+    public void testEverySessionOfARemoteUserTakesTheNewNickname() {
+        // Arrange: a user of WEST is in the room with two clients, under one nickname.
+        final String phone = h.acceptJoinFrom(WEST, "Dee");
+        final String tablet = new JID(phone).toBareJID() + "/tablet";
+        h.receive(h.peerPresence(WEST, "Dee", tablet, ""));
+        assertEquals(List.of("Dee", "Dee"), h.room.nicknamesThrough(WEST), "scenario: two sessions under one nickname");
+
+        // Act: WEST sends the two presences of a change of nickname for each session.
+        h.receive(nicknameChange("Dee", phone, "Dora"));
+        h.receive(h.peerPresence(WEST, "Dora", phone, ""));
+        h.receive(nicknameChange("Dee", tablet, "Dora"));
+        h.receive(h.peerPresence(WEST, "Dora", tablet, ""));
+
+        // Assert
+        assertEquals(List.of("Dora", "Dora"), h.room.nicknamesThrough(WEST), "each session of the user takes the new nickname: " + h.room.events);
+    }
+
+    @Test
+    public void testSecondSessionOfARemoteUserIsRenamedByAnAvailablePresence() {
+        // Arrange
+        final String phone = h.acceptJoinFrom(WEST, "Dee");
+        final String tablet = new JID(phone).toBareJID() + "/tablet";
+        h.receive(h.peerPresence(WEST, "Dee", tablet, ""));
+
+        // Act: each session is announced under the new nickname, without the unavailable presence (R20).
+        h.receive(h.peerPresence(WEST, "Dora", phone, ""));
+        h.receive(h.peerPresence(WEST, "Dora", tablet, ""));
+
+        // Assert
+        assertEquals(List.of("Dora", "Dora"), h.room.nicknamesThrough(WEST), "each session of the user takes the new nickname: " + h.room.events);
+    }
+
+    @Test
+    public void testRemoteOccupantCannotTakeANicknameThatAnotherUserOfItsNodeHolds() {
+        // Arrange
+        final String cy = h.acceptJoinFrom(WEST, "Cy");
+        h.receive(h.peerPresence(WEST, "Dee", "dee@west.example/phone", ""));
+
+        // Act
+        h.receive(h.peerPresence(WEST, "Dee", cy, ""));
+
+        // Assert
+        assertEquals(List.of("Cy", "Dee"), h.room.nicknamesThrough(WEST), "a nickname is shared only by the sessions of one user: " + h.room.events);
+    }
+
+    @Test
+    public void testRemoteOccupantCannotTakeANicknameThatItsOwnUserHoldsLocally() {
+        // Arrange: a user of a third domain joined this room directly, and is also known through WEST.
+        h.acceptJoinFrom(WEST, "Cy");
+        h.room.addLocalOccupant("Dee", new JID("dee@third.example/tab"), org.jivesoftware.openfire.muc.Role.participant, org.jivesoftware.openfire.muc.Affiliation.none,
+            presence("<presence to='" + ROOM + "/Dee'><x xmlns='" + MUC_USER_NS + "'><item affiliation='none' role='participant'/></x></presence>"));
+        h.receive(h.peerPresence(WEST, "DeeW", "dee@third.example/phone", ""));
+
+        // Act
+        h.receive(h.peerPresence(WEST, "Dee", "dee@third.example/phone", ""));
+
+        // Assert
+        assertEquals(List.of("Cy", "DeeW"), h.room.nicknamesThrough(WEST), "a node does not share a nickname with an occupant that joined directly, whatever its address: " + h.room.events);
     }
 
     @Test

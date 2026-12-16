@@ -1361,6 +1361,9 @@ class FMUCHandler
                         synchroniser.considerJoining( sender );
                     }
                     sendToFederatedNodes( presence, sender, null );
+                    if ( isNicknameChange( presence ) ) {
+                        renameOtherSessions( presence, sender );
+                    }
                     if ( leave ) {
                         afterLeave( sender );
                     }
@@ -1390,6 +1393,51 @@ class FMUCHandler
             }
             afterChange();
             return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    /**
+     * Sends the change of nickname of a local user to the federated nodes for the user's other sessions (R20). The room
+     * renames every session that the user has under the old nickname when one of them asks, and shows its own
+     * occupants one change, from the nickname. A node knows each session as an occupant of its own, by its full
+     * address, so it is sent the two presences of XEP-0045 for each: without them it would keep the other sessions
+     * under the old nickname until they left.
+     *
+     * @param change the unavailable presence with status code 303 that the room broadcasts for the session that asked.
+     * @param sender the session that asked for the change.
+     */
+    private void renameOtherSessions( @Nonnull final Presence change, @Nonnull final MUCOccupant sender )
+    {
+        final Element changeX = change.getElement().element( MUC_USER );
+        final Element changeItem = changeX == null ? null : changeX.element( "item" );
+        final String newNickname = changeItem == null ? null : changeItem.attributeValue( "nick" );
+        final String oldNickname = change.getFrom() != null && change.getFrom().getResource() != null ? change.getFrom().getResource() : sender.getNickname();
+        if ( newNickname == null || newNickname.isBlank() || oldNickname == null ) {
+            return;
+        }
+        for ( final MUCOccupant session : room.getOccupants() ) {
+            if ( session == sender || session.getFmucNode() != null || session.getUserAddress() == null || !sameNickname( oldNickname, session.getNickname() ) ) {
+                continue;
+            }
+            final Presence leaving = session.getPresence();
+            leaving.setType( Presence.Type.unavailable );
+            leaving.setStatus( null );
+            leaving.setFrom( new JID( room.getJID().getNode(), room.getJID().getDomain(), oldNickname ) );
+            Element x = leaving.getElement().element( MUC_USER );
+            if ( x == null ) {
+                x = leaving.getElement().addElement( MUC_USER );
+            }
+            Element item = x.element( "item" );
+            if ( item == null ) {
+                item = x.addElement( "item" );
+            }
+            item.addAttribute( "nick", newNickname );
+            x.addElement( "status" ).addAttribute( "code", STATUS_NICKNAME_CHANGE );
+            sendToFederatedNodes( leaving, session, null );
+
+            final Presence renamed = session.getPresence();
+            renamed.setFrom( new JID( room.getJID().getNode(), room.getJID().getDomain(), newNickname ) );
+            sendToFederatedNodes( renamed, session, null );
         }
     }
 
@@ -1960,9 +2008,28 @@ class FMUCHandler
     }
 
     /**
+     * Returns whether an occupant of the room holds its nickname against a user that a node announces, or renames,
+     * under that nickname (R24). A nickname is held by one user on one route into the room: a node shares a nickname
+     * only among the sessions of one of its own occupants (the same node and the same bare address). An occupant that
+     * the room knows locally or through another node holds its nickname against the node whatever its address, so
+     * that the node can neither speak as that occupant nor receive the private messages sent to it.
+     *
+     * @param holder an occupant that has the nickname.
+     * @param node the bare address of the node that announces a user under the nickname.
+     * @param author the real address of the user that the node announces.
+     * @return true when the nickname is not free for that user of that node.
+     */
+    static boolean holdsNicknameAgainst( @Nonnull final MUCOccupant holder, @Nonnull final JID node, @Nonnull final JID author )
+    {
+        return !node.equals( holder.getFmucNode() ) || holder.getUserAddress() == null || !author.asBareJID().equals( holder.getUserAddress().asBareJID() );
+    }
+
+    /**
      * Renames an occupant known through a node (R20) and passes the change on to every other federated node as the two
-     * presences of XEP-0045 (R22). A new nickname that another occupant holds, or that is not a valid nickname, is not
-     * taken: the change is dropped.
+     * presences of XEP-0045 (R22). A new nickname that is not a valid nickname, or that an occupant holds against the
+     * occupant ({@link #holdsNicknameAgainst}), is not taken: the change is dropped. The other sessions of the same
+     * user of the same node do not hold it against the occupant: a node renames a user with several sessions one
+     * session at a time, so each session after the first finds the new nickname taken by the sessions before it.
      *
      * @param occupant the occupant, known through a node.
      * @param newNickname the nickname it takes.
@@ -1978,7 +2045,7 @@ class FMUCHandler
             return false;
         }
         for ( final MUCOccupant other : room.getOccupants() ) {
-            if ( other != occupant && sameNickname( newNickname, other.getNickname() ) ) {
+            if ( other != occupant && sameNickname( newNickname, other.getNickname() ) && holdsNicknameAgainst( other, occupant.getFmucNode(), occupant.getUserAddress() ) ) {
                 dropped( presence.getFrom(), presence, "Dropping a change of nickname of '{}' to '{}', which another occupant holds.", occupant.getUserAddress(), newNickname );
                 return false;
             }
@@ -2082,15 +2149,9 @@ class FMUCHandler
             if ( !sameNickname( parsed.nickname(), occupant.getNickname() ) || occupant.getUserAddress() == null ) {
                 continue;
             }
-            // A node shares a nickname only with its own occupant's other sessions. An occupant that the room knows
-            // locally or through another node holds its nickname against the node, whatever its bare address, so that
-            // the node can neither speak as that occupant nor receive the private messages sent to it.
-            if ( !node.equals( occupant.getFmucNode() ) ) {
-                refuseForCollision( node, presence, parsed, "an occupant that the room knows other than through that node holds it" );
-                return;
-            }
-            if ( !author.asBareJID().equals( occupant.getUserAddress().asBareJID() ) ) {
-                refuseForCollision( node, presence, parsed, "another user holds it" );
+            // A node shares a nickname only with its own occupant's other sessions.
+            if ( holdsNicknameAgainst( occupant, node, author ) ) {
+                refuseForCollision( node, presence, parsed, node.equals( occupant.getFmucNode() ) ? "another user holds it" : "an occupant that the room knows other than through that node holds it" );
                 return;
             }
         }

@@ -2242,6 +2242,37 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R20")
+        public void testNicknameChangeOfALocalUserIsSentForEachOfItsSessions() {
+            // Arrange: Ada is in the room with two clients, under one nickname.
+            final MUCOccupant laptop = h.federateWithNorth();
+            final JID phoneAddress = new JID(localUser("Ada").toBareJID() + "/phone");
+            final MUCOccupant phone = h.room.addLocalOccupant("Ada", phoneAddress, Role.participant, Affiliation.none,
+                presence("<presence to='" + ROOM + "/Ada'><x xmlns='" + MUC_USER_NS + "'><item jid='" + phoneAddress + "' affiliation='none' role='participant'/></x></presence>"));
+            h.handler.join(phone);
+            h.handler.propagate(phone.getPresence(), phone);
+            h.forget();
+
+            // Act: the change that one client asks for renames every session under the nickname.
+            h.localRenames(laptop, "Countess");
+
+            // Assert
+            final List<Presence> sent = h.presencesTo(NORTH);
+            final List<String> renamedAway = sent.stream().filter(presence -> presence.getType() == Presence.Type.unavailable && statusCodes(presence).contains("303"))
+                .map(presence -> fmucAttribute(presence, "from")).collect(Collectors.toList());
+            final List<String> underNewNickname = sent.stream().filter(presence -> presence.getType() == null && "Countess".equals(presence.getFrom().getResource()))
+                .map(presence -> fmucAttribute(presence, "from")).collect(Collectors.toList());
+            final Presence phoneLeaves = sent.stream().filter(presence -> presence.getType() == Presence.Type.unavailable && phoneAddress.toString().equals(fmucAttribute(presence, "from"))).findFirst().orElse(null);
+            assertAll(
+                () -> assertEquals(Set.of(localUser("Ada").toString(), phoneAddress.toString()), Set.copyOf(renamedAway), "each session leaves the old nickname with status code 303: " + describe(h.sentTo(NORTH))),
+                () -> assertEquals(Set.of(localUser("Ada").toString(), phoneAddress.toString()), Set.copyOf(underNewNickname), "each session is announced under the new nickname: " + describe(h.sentTo(NORTH))),
+                () -> assertEquals(4, sent.size(), "nothing else is sent: " + describe(h.sentTo(NORTH))),
+                () -> assertNotNull(phoneLeaves, "the other session's change is sent"),
+                () -> assertEquals(new JID(ROOM + "/Ada"), phoneLeaves.getFrom(), "from the old nickname"),
+                () -> assertEquals("Countess", item(phoneLeaves).attributeValue("nick"), "naming the new nickname"));
+        }
+
+        @Test
+        @Tag("fmuc-R20")
         public void testUnavailablePresenceWithStatus303RenamesTheOccupant() {
             // Arrange
             final String cy = h.acceptJoinFrom(WEST, "Cy");

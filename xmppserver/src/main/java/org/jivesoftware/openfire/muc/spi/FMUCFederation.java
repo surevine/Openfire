@@ -872,8 +872,7 @@ final class FMUCFederation implements Serializable
      *
      * @param now the current time.
      * @param s the settings.
-     * @param linkProgress when the peer's server last confirmed a window of repair stanzas or sent the ping that
-     * follows one of its own, or null when it never did.
+     * @param linkProgress when the peer's server last confirmed a window of repair stanzas, or null when it never did.
      * @return the actions to carry out.
      */
     List<Action> tick(Instant now, FMUCSettings s, Instant linkProgress) {
@@ -892,8 +891,7 @@ final class FMUCFederation implements Serializable
      *
      * @param now the current time.
      * @param s the settings.
-     * @param linkProgress when the peer's server last confirmed a window of repair stanzas or sent the ping that
-     * follows one of its own, or null when it never did.
+     * @param linkProgress when the peer's server last confirmed a window of repair stanzas, or null when it never did.
      * @param outgoingSession the state of the outgoing session to the peer's server, or null when it is not known,
      * which changes nothing.
      * @return the actions to carry out.

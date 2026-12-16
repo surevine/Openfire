@@ -678,11 +678,10 @@ class FMUCSynchroniser
         }
 
         // History: what the room does not hold yet is merged in order of its original time, delivered and passed on
-        // (R36). Its timestamps count as received, since the answer that holds it was taken (R62): the history it
-        // holds need not be sent again.
-        handler.messageIdentity().acceptHistory( peer, pending.history );
-        for ( final Message message : pending.history ) {
-            outbound.received( clock.instant(), FMUCHandler.timestampToHandBack( FMUCStanzas.parse( message, clock.instant() ) ) );
+        // (R36). The timestamps of what the room accepted or already held count (R62): that history need not be sent
+        // again. Those of messages that it dropped do not, so that a later join asks for them again.
+        for ( final Message message : handler.messageIdentity().acceptHistory( peer, pending.history ) ) {
+            outbound.applied( clock.instant(), FMUCStanzas.parse( message, clock.instant() ).stamp() );
         }
         applyJoinSubject( peer, subject );
         catchUp( outbound, pending, toSendBack );

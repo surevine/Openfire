@@ -736,6 +736,18 @@ final class FMUCFederation implements Serializable
             supervisor.clearProbe();
             nextAttempt = now;
         }
+        applied(now, stampOrNull);
+    }
+
+    /**
+     * Records the timestamp of a stanza from the peer that the room applied: a presence, or a message that it delivered
+     * or already held. The latest is handed back as 'since' at the next join (R62), so a message that the room dropped
+     * must not count, or that join would not ask for it, nor for anything older, again.
+     *
+     * @param now the current time.
+     * @param stampOrNull the timestamp that the peer put on the stanza, or null.
+     */
+    void applied(Instant now, Instant stampOrNull) {
         // A timestamp further ahead of this server's clock than R49 allows (FMUCLimits.MAX_CLOCK_AHEAD) is not kept: it would stay the latest for
         // good, and every later join would ask for history since a time that has not come (R62).
         if (stampOrNull != null && !FMUCPeerPolicy.isTooFarAhead(stampOrNull, now)

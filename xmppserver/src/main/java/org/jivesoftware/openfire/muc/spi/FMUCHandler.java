@@ -1754,8 +1754,10 @@ class FMUCHandler
     }
 
     /**
-     * Returns the timestamp of a stanza that a node later hands back as 'since' (R62): that of a presence, or of a
-     * message that is not a subject change.
+     * Returns the timestamp of a stanza that a node later hands back as 'since' (R62) on receipt: that of a presence.
+     * The timestamp of a message that is not a subject change counts only once the room has delivered or already holds
+     * the message (see {@link FMUCFederation#applied(Instant, Instant)}): a later join must ask again for one that the
+     * room dropped, and for anything older.
      *
      * @param parsed the stanza as parsed.
      * @return the timestamp, or null.
@@ -1768,7 +1770,6 @@ class FMUCHandler
             case PRESENCE_UNAVAILABLE:
             case NICK_CHANGE:
             case JOIN_REQUEST:
-            case MESSAGE:
                 return parsed.stamp();
             default:
                 return null;
@@ -1996,11 +1997,15 @@ class FMUCHandler
                 if ( federation.isConfirming() ) {
                     synchroniser.removeUnconfirmed( federation );
                 }
+                final boolean applied;
                 if ( parsed.delayed() ) {
                     // History passed on by the node, or messages that it sends back after a join (R36, R63).
-                    messageIdentity.acceptHistory( node, List.of( (Message) stanza ) );
+                    applied = !messageIdentity.acceptHistory( node, List.of( (Message) stanza ) ).isEmpty();
                 } else {
-                    deliverMessage( node, (Message) stanza, parsed );
+                    applied = deliverMessage( node, (Message) stanza, parsed );
+                }
+                if ( applied ) {
+                    federation.applied( clock.instant(), parsed.stamp() );
                 }
                 break;
             case SUBJECT:
@@ -2887,19 +2892,20 @@ class FMUCHandler
      * @param node the bare address of the node.
      * @param message the message.
      * @param parsed the message as parsed.
+     * @return whether the room delivered the message or already held it.
      */
-    private void deliverMessage( @Nonnull final JID node, @Nonnull final Message message, @Nonnull final FMUCStanzas.Parsed parsed )
+    private boolean deliverMessage( @Nonnull final JID node, @Nonnull final Message message, @Nonnull final FMUCStanzas.Parsed parsed )
     {
         final MUCOccupant author = occupantThrough( node, parsed.author() );
         if ( author == null ) {
             dropped( message.getFrom(), message, "Dropping a message from '{}' for '{}', which the room does not know through that node.", node, parsed.author() );
-            return;
+            return false;
         }
         // R29: in a moderated room, only a remote occupant whose node announced it as a participant or a moderator has
         // voice. The announced role counts for this and for the subject (R32), and for nothing else (R39).
         if ( room.isModerated() && author.getRole() != Role.participant && author.getRole() != Role.moderator ) {
             dropped( message.getFrom(), message, "Dropping a message from '{}' by '{}', whose announced role '{}' has no voice in this moderated room.", node, author.getUserAddress(), author.getRole() );
-            return;
+            return false;
         }
         // The message as this room shows it: from its author's address here, whatever nickname the node put on it, so
         // that the second key of R28 is built from the author's nickname as this room knows it and a node can collide
@@ -2915,7 +2921,7 @@ class FMUCHandler
             if ( Log.isTraceEnabled() ) {
                 Log.trace( "(room: '{}'): Dropping a message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
             }
-            return;
+            return true;
         }
         // The identity is kept with the history and the conversation log as the room's own stanza-id. A message without
         // one is given none: a node never invents an identity for a message that it did not first accept.
@@ -2925,6 +2931,7 @@ class FMUCHandler
         room.deliverFederatedMessage( stripped, author );
         // Passed on to every other federated node with its author and identity unchanged (R22).
         sendToFederatedNodes( toPassOn, author, identity );
+        return true;
     }
 
     /**

@@ -407,11 +407,14 @@ class FMUCMessageIdentity
      *
      * @param node the bare address of the node that sent the messages.
      * @param received the messages as received, in order of arrival.
+     * @return the messages received that the room accepted or already held, in order of arrival; not those it dropped.
      */
-    void acceptHistory( @Nonnull final JID node, @Nonnull final List<Message> received )
+    @Nonnull
+    List<Message> acceptHistory( @Nonnull final JID node, @Nonnull final List<Message> received )
     {
         final Instant now = clock.instant();
         final List<AcceptedHistory> accepted = new ArrayList<>();
+        final List<Message> applied = new ArrayList<>();
         for ( final Message message : received ) {
             final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( message, now );
             if ( parsed.kind() != FMUCStanzas.Kind.MESSAGE || !parsed.delayed() ) {
@@ -423,6 +426,7 @@ class FMUCMessageIdentity
                 if ( Log.isTraceEnabled() ) {
                     Log.trace( "(room: '{}'): Dropping a history message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
                 }
+                applied.add( message );
                 continue;
             }
             if ( parsed.delayStamp() == null ) {
@@ -460,15 +464,17 @@ class FMUCMessageIdentity
             FMUCStanzas.setOwnStanzaId( stripped, room.getJID(), identity );
             remember( keys, node, parsed.author(), now );
             accepted.add( new AcceptedHistory( stripped, parsed.author(), identity, original ) );
+            applied.add( message );
         }
         if ( accepted.isEmpty() ) {
-            return;
+            return applied;
         }
         // In order of original time; messages of the same time keep their order of arrival.
         accepted.sort( Comparator.comparing( AcceptedHistory::original ) );
         room.mergeHistory( accepted.stream().map( AcceptedHistory::message ).collect( Collectors.toList() ),
             accepted.stream().map( AcceptedHistory::author ).collect( Collectors.toList() ) );
         passOnHistory( node, accepted, now );
+        return applied;
     }
 
     /**

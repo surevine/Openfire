@@ -16,6 +16,7 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.jivesoftware.openfire.Connection;
+import org.jivesoftware.openfire.SessionManager;
 import org.jivesoftware.openfire.ConnectionCloseListener;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.event.ServerSessionEventDispatcher;
@@ -51,6 +52,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.locks.Lock;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Tells the FMUC handlers of the rooms of one service that a server-to-server session closed, so that a Federated
@@ -128,6 +130,11 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      * Ends an outgoing session that Stream Management detached, as when its detach timeout passes.
      */
     private final Consumer<LocalOutgoingServerSession> endDetached;
+
+    /**
+     * Returns the outgoing sessions of this server that carry what the service sends and that exist already.
+     */
+    private final Supplier<Collection<LocalOutgoingServerSession>> existingSessions;
 
     /**
      * The connections on which the close listener is registered, so that a session that is announced again does not
@@ -211,7 +218,8 @@ final class FederationServerSessionListener implements ServerSessionEventListene
                                     @Nonnull final Clock clock)
     {
         this(serviceDomain, roomsWithPeerOn, lockOfRoom, roomInMemory, handlerOfRoom, sync, executor, clock,
-            session -> XMPPServer.getInstance().getSessionManager().terminateDetached(session));
+            session -> XMPPServer.getInstance().getSessionManager().terminateDetached(session),
+            () -> outgoingSessionsOfThisServerFrom(serviceDomain));
     }
 
     /**
@@ -230,6 +238,8 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      * @param executor runs the work on the rooms, away from the thread that reports the close.
      * @param clock the source of the current time, which is the one that the handlers of the rooms read.
      * @param endDetached ends an outgoing session that Stream Management detached, as when its detach timeout passes.
+     * @param existingSessions returns the outgoing sessions of this server that carry what the service sends and that
+     *                         exist when the listener starts.
      */
     FederationServerSessionListener(@Nonnull final String serviceDomain,
                                     @Nonnull final Function<Collection<String>, Collection<JID>> roomsWithPeerOn,
@@ -239,9 +249,11 @@ final class FederationServerSessionListener implements ServerSessionEventListene
                                     @Nonnull final Consumer<MUCRoom> sync,
                                     @Nonnull final Executor executor,
                                     @Nonnull final Clock clock,
-                                    @Nonnull final Consumer<LocalOutgoingServerSession> endDetached)
+                                    @Nonnull final Consumer<LocalOutgoingServerSession> endDetached,
+                                    @Nonnull final Supplier<Collection<LocalOutgoingServerSession>> existingSessions)
     {
         this.endDetached = endDetached;
+        this.existingSessions = existingSessions;
         this.clock = clock;
         this.serviceDomain = serviceDomain;
         this.roomsWithPeerOn = roomsWithPeerOn;
@@ -253,12 +265,47 @@ final class FederationServerSessionListener implements ServerSessionEventListene
     }
 
     /**
-     * Starts listening for the server sessions that Openfire announces.
+     * Starts listening for the server sessions that Openfire announces, and takes note of the outgoing sessions that
+     * carry what the service sends and that exist already.
      */
     @Override
     public void start() {
         stopped = false;
         ServerSessionEventDispatcher.addListener(this);
+        // Sessions are announced when a domain pair is authenticated on them. One that carries what the service sends
+        // can exist already, when the service is created again while the server runs: it is not announced again, and
+        // would otherwise be neither reported (R90) nor closed when a probe over it goes unanswered (R91).
+        try {
+            for (final LocalOutgoingServerSession session : existingSessions.get()) {
+                sessionCreated(session);
+            }
+        } catch (final RuntimeException e) {
+            Log.warn("Could not read the outgoing server-to-server sessions of service '{}' that exist already. They are known once they are announced again.", serviceDomain, e);
+        }
+    }
+
+    /**
+     * Returns the outgoing sessions of this server that carry what a service sends, as Openfire's routes give them. A
+     * session of another cluster node is left out.
+     */
+    @Nonnull
+    private static Collection<LocalOutgoingServerSession> outgoingSessionsOfThisServerFrom(@Nonnull final String serviceDomain) {
+        final List<LocalOutgoingServerSession> result = new ArrayList<>();
+        final XMPPServer server = XMPPServer.getInstance();
+        final SessionManager sessionManager = server == null ? null : server.getSessionManager();
+        if (sessionManager == null) {
+            return result;
+        }
+        final Collection<DomainPair> pairs = sessionManager.getOutgoingDomainPairs();
+        if (pairs == null) {
+            return result;
+        }
+        for (final DomainPair pair : pairs) {
+            if (serviceDomain.equals(pair.getLocal()) && sessionManager.getOutgoingServerSession(pair) instanceof LocalOutgoingServerSession session && !result.contains(session)) {
+                result.add(session);
+            }
+        }
+        return result;
     }
 
     /**

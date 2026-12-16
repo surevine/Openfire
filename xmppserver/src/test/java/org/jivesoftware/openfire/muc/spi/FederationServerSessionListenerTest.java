@@ -815,7 +815,7 @@ public class FederationServerSessionListenerTest
      */
     private FederationServerSessionListener listenerThatEndsDetachedSessionsInto(List<LocalOutgoingServerSession> ended) {
         return new FederationServerSessionListener(ROOM.getDomain(), this::roomsWithPeerOn, name -> lock, name -> ROOM.getNode().equals(name) ? room : null,
-            r -> h.handler, synced::add, task -> executor.execute(task), h.clock, ended::add);
+            r -> h.handler, synced::add, task -> executor.execute(task), h.clock, ended::add, List::of);
     }
 
     private static LocalOutgoingServerSession outgoingWithStreamManagementOn(FakeConnection connection, String... remoteDomains) {
@@ -1154,5 +1154,37 @@ public class FederationServerSessionListenerTest
         // Assert
         assertFalse(closedAgain, "the only session to the peer's domain is already being closed");
         verify(session, times(1).description("the session is closed once")).close();
+    }
+
+    /**
+     * A service that is created again while this server runs (its description was changed, for example) gets a new
+     * listener, while the outgoing sessions that carry what the service sends stay open, and are not announced again.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    @Tag("fmuc-R91")
+    public void testListenerThatStartsKnowsTheOutgoingSessionsThatExistAlready() {
+        // Arrange: an outgoing session to the peer's domain exists before the listener starts.
+        h.federateWithNorth();
+        settle(NORTH);
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingOn(connection, NORTH.getDomain());
+        listener = new FederationServerSessionListener(ROOM.getDomain(), this::roomsWithPeerOn, name -> lock, name -> ROOM.getNode().equals(name) ? room : null,
+            r -> h.handler, synced::add, task -> executor.execute(task), h.clock, ended -> { }, () -> List.of(session));
+
+        // Act
+        listener.start();
+        final FMUCLinkCloseSource.SessionState state = listener.outgoingSessionTo(NORTH.getDomain());
+        final Instant probeSentAt = h.now();
+        h.clock.advance(Duration.ofSeconds(30));
+        final boolean closed = listener.closeStalledOutgoingSession(NORTH.getDomain(), probeSentAt, h.now());
+        h.forget();
+        connection.close();
+
+        // Assert
+        assertAll(
+            () -> assertEquals(FMUCLinkCloseSource.SessionState.ATTACHED, state, "the state of a session that existed when the listener started is reported (R90)"),
+            () -> assertTrue(closed, "such a session is closed when a probe sent over it goes unanswered (R91)"),
+            () -> assertEquals(1, h.probesTo(NORTH).size(), "and the close of its connection is seen, so that the room probes at once (R58): " + describe(h.sent())));
     }
 }

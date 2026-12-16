@@ -527,4 +527,45 @@ public class FederatedRoomKickTest
             () -> assertTrue(isOccupant("Bea"), "the user stays in the room"),
             () -> assertNull(toBea.get(0).getChildElement("fmuc", FMUC_NS), "the message carries nothing of the federation"));
     }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void kickOfAUserKnownThroughTwoRoomsIsRefusedWhenOneOfThemCannotBeReached() throws Exception {
+        // Arrange: Cy is also in EAST's room, from another client; EAST's link then fails, so its occupants stay listed.
+        final JID east = new JID("mill@chat.east.example");
+        room.setFmucInboundNodes(Set.of(WEST, east));
+        service.processPacket(new Presence(DocumentHelper.parseText("<presence xmlns='jabber:client' from='" + east + "/CyE' to='" + room.getJID() + "/CyE'>"
+            + "<fmuc xmlns='" + FMUC_NS + "' from='cy@west.example/laptop' initial='true' sync_stamp='" + XMPPDateTimeFormat.format(new Date()) + "'/>"
+            + "<x xmlns='" + MUC_NS + "'/>"
+            + "<x xmlns='" + MUC_USER_NS + "'><item affiliation='none' role='participant'/></x></presence>").getRootElement(), true));
+        assertTrue(isOccupant("CyE"), "scenario: EAST must have joined for Cy's other client: " + room.getOccupants());
+        final FMUCHandler handler = service.getFmucCoordinator().handlerFor(room);
+        handler.getInboundFederations().stream().filter(federation -> federation.getPeer().equals(east)).findFirst().orElseThrow()
+            .failure(FMUCCause.PROBE_TIMEOUT, java.time.Instant.now(), FMUCSettings.defaults());
+        routed.clear();
+
+        // Act: Ada kicks Cy by bare address.
+        final IQ request = new IQ(IQ.Type.set, "kick-" + UUID.randomUUID());
+        request.setFrom(ADA);
+        request.setTo(room.getJID());
+        request.setChildElement("query", MUC_ADMIN_NS).addElement("item").addAttribute("jid", "cy@west.example").addAttribute("role", "none");
+        org.junit.jupiter.api.Assertions.assertThrows(org.jivesoftware.openfire.muc.NotAllowedException.class,
+            () -> room.getIQAdminHandler().handleIQ(request, room.getOccupantsByNickname("Ada").get(0)),
+            "a kick that cannot reach every occupant it selects is refused, so that success is never reported while one stays");
+
+        // Assert
+        Thread.sleep(300); // Long enough for a kick, were one relayed, to be sent to WEST.
+        assertTrue(kicksSentToWest().isEmpty(), "no kick is sent for part of the request: " + FMUCTestHarness.describe(routedTo(WEST, true)));
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void administratorsKickOfAnOccupantOfTheJoiningRoomIsRefusedAsNotAllowed() throws Exception {
+        // The admin console kicks as the room itself, which is no occupant of the joining room, so the kick is refused.
+        final MUCOccupant cy = room.getOccupantsByNickname("Cy").get(0);
+        org.junit.jupiter.api.Assertions.assertThrows(org.jivesoftware.openfire.muc.NotAllowedException.class,
+            () -> room.kickOccupant(cy.getUserAddress(), room.getSelfRepresentation().getAffiliation(), room.getSelfRepresentation().getRole(), new JID("admin@" + Fixtures.XMPP_DOMAIN), null, null, 307),
+            "the admin console catches this refusal and shows that the occupant was not kicked");
+        assertTrue(isOccupant("Cy"), "the occupant stays");
+    }
 }

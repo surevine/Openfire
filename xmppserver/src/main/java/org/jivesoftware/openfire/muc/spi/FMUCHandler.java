@@ -610,7 +610,7 @@ class FMUCHandler
      */
     boolean hasDeadlines() {
         synchronized ( state ) {
-            if ( !local.pendingKicks.isEmpty() ) {
+            if ( !local.pendingKicks.isEmpty() || !local.passedKicks.isEmpty() ) {
                 return true;
             }
             final FMUCFederation outbound = state.getOutbound();
@@ -1284,6 +1284,9 @@ class FMUCHandler
     {
         synchronized ( state ) {
             if ( !isEnabled() ) {
+                // The kicks that local moderators relayed can no longer be confirmed, also when clustering alone keeps
+                // the room from federating (R81) and its state is kept: their requests are answered now.
+                local.abandonKicks();
                 endAll( switchedOffCause() );
                 if ( !isStoppedByClustering() ) {
                     // Federation is switched off: the room keeps no federation state (R1). A room that clustering
@@ -2394,15 +2397,15 @@ class FMUCHandler
         }
         final boolean last = occupantsThrough( node ).stream().allMatch( remaining -> remaining == occupant );
         final List<FMUCRoomLocalState.PendingKick> confirmed = new ArrayList<>();
-        if ( occupantsThrough( node ).stream().noneMatch( other -> other != occupant && sameNickname( other.getNickname(), occupant.getNickname() ) ) ) {
-            // The last session of the kicked occupant is gone: a kick relayed for it is confirmed.
-            for ( final FMUCRoomLocalState.PendingKick kick : List.copyOf( local.pendingKicks ) ) {
-                if ( kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) ) {
-                    local.pendingKicks.remove( kick );
-                    confirmed.add( kick );
-                }
+        // A relayed kick names one session, by its real address: that session's leave, reported by its node, confirms it,
+        // whatever nickname the session holds now and whoever else holds the nickname it had.
+        for ( final FMUCRoomLocalState.PendingKick kick : List.copyOf( local.pendingKicks ) ) {
+            if ( kick.node().equals( node ) && kick.user().equals( occupant.getUserAddress() ) ) {
+                local.pendingKicks.remove( kick );
+                confirmed.add( kick );
             }
         }
+        local.passedKicks.removeIf( passed -> passed.node().equals( node ) && passed.user().equals( occupant.getUserAddress() ) );
         removeRemote( occupant, isKick( presence ) ? Integer.valueOf( STATUS_KICKED ) : null );
         // The moderators' requests that wait on a confirmed kick are answered with success after the leave is shown
         // (XEP-0045 section 8.2).
@@ -2472,6 +2475,9 @@ class FMUCHandler
             }
         }
         if ( target == null ) {
+            // No occupant has that address and nickname: it left, or changed its nickname while the kick was on its
+            // way. A kick that Openfire relayed is refused, so that its moderator is told at once (R88).
+            refuseKick( federation, presence );
             return false;
         }
         final JID node = federation.getPeer();
@@ -2487,9 +2493,15 @@ class FMUCHandler
             // In a chain of rooms, the occupant belongs to the node it is known through: that node decides (R87), and
             // when it removes the occupant, its leave reaches this room and is passed on as any leave is (R22).
             final FMUCFederation owner = federationWith( through );
-            if ( owner != null && owner.getPhase() == FMUCFederation.Phase.FEDERATED ) {
-                Log.debug( "(room: '{}'): Passing a kick from '{}' of '{}' to '{}', through which the occupant is known.", room.getJID(), node, parsed.author(), through );
-                sendKickVia( owner, target, actor.getNickname(), reason );
+            // A refusal by that node, or a node that cannot be reached, is returned to the node that sent the kick, so
+            // that its moderator is told at once (R88).
+            final String id = owner != null && owner.getPhase() == FMUCFederation.Phase.FEDERATED ? sendKickVia( owner, target, actor.getNickname(), reason ) : null;
+            if ( id == null ) {
+                Log.debug( "(room: '{}'): Refusing a kick from '{}' of '{}': '{}', through which the occupant is known, cannot be reached.", room.getJID(), node, parsed.author(), through );
+                refuseKick( federation, presence );
+            } else {
+                Log.debug( "(room: '{}'): Passed a kick from '{}' of '{}' to '{}', through which the occupant is known.", room.getJID(), node, parsed.author(), through );
+                local.passedKicks.add( new FMUCRoomLocalState.PassedKick( id, through, target.getUserAddress(), node, presence.createCopy(), clock.instant().plus( settingsFor( owner ).linkTimeout() ) ) );
             }
             return true;
         }
@@ -2602,6 +2614,22 @@ class FMUCHandler
     }
 
     /**
+     * Returns whether a kick of an occupant can be relayed now: it is known through a node with which the room is
+     * federated.
+     *
+     * @param occupant the occupant.
+     * @return true when the kick can be sent.
+     */
+    boolean canRelayKick( @Nonnull final MUCOccupant occupant )
+    {
+        synchronized ( state ) {
+            final JID node = occupant.getFmucNode();
+            final FMUCFederation federation = node == null ? null : federationWith( node );
+            return federation != null && federation.getPhase() == FMUCFederation.Phase.FEDERATED;
+        }
+    }
+
+    /**
      * Sends a local moderator's kick of an occupant known through a node to that node (R88), which decides, by its own
      * settings, whether its user leaves it. The occupant is not removed here: it leaves when the node reports it gone,
      * as for any leave (R18), so that the two rooms never disagree; the federation with a joining node ends only
@@ -2621,6 +2649,9 @@ class FMUCHandler
      */
     boolean kickRemoteOccupant( @Nonnull final MUCOccupant occupant, @Nonnull final MUCOccupant moderator, @Nullable final String reason, @Nullable final FMUCKickAnswer answer )
     {
+        if ( !canRelayKick( occupant ) ) {
+            return false;
+        }
         synchronized ( state ) {
             final JID node = occupant.getFmucNode();
             final FMUCFederation federation = node == null ? null : federationWith( node );
@@ -2657,18 +2688,22 @@ class FMUCHandler
     /**
      * Tells the moderators whose relayed kicks were neither confirmed nor refused within the link timeout that the
      * kick was not carried out (R88), and answers their requests with 'not-allowed'. A kick whose occupant is no longer
-     * known through its node is forgotten, and the requests that wait on it are answered with success: the occupant
-     * left, or was removed when the link was lost.
+     * known through its node, although the node did not report its leave, is forgotten, and the requests that wait on
+     * it are answered with 'not-allowed': the occupant was removed with its link, and the kick was never confirmed.
+     * Kicks passed on to a third node are forgotten at their deadline.
      *
      * @param now the current time.
      */
     private void expireRelayedKicks( @Nonnull final Instant now )
     {
+        local.passedKicks.removeIf( passed -> !now.isBefore( passed.deadline() ) );
         for ( final FMUCRoomLocalState.PendingKick kick : List.copyOf( local.pendingKicks ) ) {
-            // Matched by user, so that a session renamed while its kick waits is not taken for gone.
+            // Only the node's report of the session's leave confirms a kick (occupantLeft). A session that is gone
+            // without that report was removed with its link: the kick was not confirmed.
             if ( occupantsThrough( kick.node() ).stream().noneMatch( occupant -> occupant.getUserAddress().equals( kick.user() ) ) ) {
                 local.pendingKicks.remove( kick );
-                kick.answers().forEach( FMUCKickAnswer::carriedOut );
+                Log.debug( "(room: '{}'): '{}' was removed without '{}' reporting the kick that was relayed to it.", room.getJID(), kick.user(), kick.node() );
+                kick.answers().forEach( FMUCKickAnswer::notCarriedOut );
             } else if ( !now.isBefore( kick.deadline() ) ) {
                 local.pendingKicks.remove( kick );
                 Log.debug( "(room: '{}'): '{}' did not report '{}' gone within the link timeout of the kick that was relayed to it. The occupant stays.", room.getJID(), kick.node(), kick.user() );
@@ -2698,6 +2733,17 @@ class FMUCHandler
                 Log.debug( "(room: '{}'): '{}' refused the kick of '{}' that was relayed to it. The occupant stays.", room.getJID(), node, kick.user() );
                 tellModeratorOfKickNotCarriedOutOnce( kick, true );
                 kick.answers().forEach( FMUCKickAnswer::notCarriedOut );
+                return true;
+            }
+        }
+        for ( final FMUCRoomLocalState.PassedKick passed : local.passedKicks ) {
+            if ( passed.id().equals( stanza.getID() ) && passed.node().equals( node ) ) {
+                local.passedKicks.remove( passed );
+                Log.debug( "(room: '{}'): '{}' refused the kick of '{}' that '{}' sent. The refusal is returned to it.", room.getJID(), node, passed.user(), passed.origin() );
+                final FMUCFederation origin = federationWith( passed.origin() );
+                if ( origin != null ) {
+                    refuseKick( origin, passed.kick() );
+                }
                 return true;
             }
         }
@@ -3301,6 +3347,8 @@ class FMUCHandler
                 Log.warn( "(room: '{}'): Could not remove occupant '{}', known through '{}'.", room.getJID(), occupant.getNickname(), node, e );
             }
         }
+        // A kick relayed to the node for a removed occupant can no longer be confirmed: its requests are answered now.
+        expireRelayedKicks( clock.instant() );
     }
 
     // ================================================================================================================

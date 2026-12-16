@@ -3074,11 +3074,18 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                 throw new NotAllowedException();
             }
         }
-        boolean relayed = false;
-        for (final MUCOccupant target : targets) {
-            relayed |= fmuc.kickRemoteOccupant(this, target, actor, reason, relayedKickAnswer);
+        // Each selected occupant must be kicked, or the request is refused: success is never reported while one stays.
+        // A target that cannot be reached is refused before any kick is sent.
+        if (targets.isEmpty() || !targets.stream().allMatch(target -> fmuc.canRelayKick(this, target))) {
+            throw new NotAllowedException();
         }
-        if (!relayed) {
+        boolean relayedAll = true;
+        for (final MUCOccupant target : targets) {
+            relayedAll &= fmuc.kickRemoteOccupant(this, target, actor, reason, relayedKickAnswer);
+        }
+        if (!relayedAll) {
+            // The sender refused a kick after others were sent: the request is refused; the kicks that were sent still
+            // reach their node, whose report removes their occupants.
             throw new NotAllowedException();
         }
         Log.debug("Relayed the kick of '{}' from '{}' by '{}' to the federated room through which it is known.", targets, getJID(), actor);

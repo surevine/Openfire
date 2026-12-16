@@ -807,6 +807,19 @@ public final class FMUCServiceCoordinator
     }
 
     /**
+     * Returns whether a kick of an occupant known through another node can be relayed to that node now: FMUC is on for
+     * the room, and the room is federated with the node. A kick of several occupants is relayed only when each can be,
+     * so that the moderator is never told of success while one of them stays.
+     *
+     * @param room the room.
+     * @param occupant the occupant.
+     * @return true when the kick can be sent.
+     */
+    public boolean canRelayKick(@Nonnull final MUCRoom room, @Nonnull final MUCOccupant occupant) {
+        return !isOffFor(room) && handlerFor(room).canRelayKick(occupant);
+    }
+
+    /**
      * Has FMUC apply the federation settings of a room again, after they changed.
      *
      * @param room the room.

@@ -291,7 +291,10 @@ public final class FMUCServiceSettings
 
             @Override
             public void set(@Nonnull final String name, @Nonnull final String value) {
-                MUCPersistenceManager.setProperty(serviceName, name, value);
+                // Exactly this name: a room whose name ends in a dot must not share the setting of the room without it.
+                if (!MUCPersistenceManager.setExactProperty(serviceName, name, value)) {
+                    Log.warn("The FMUC setting '{}' of service '{}' could not be written to the database; it keeps its earlier value.", name, serviceName);
+                }
             }
 
             @Override

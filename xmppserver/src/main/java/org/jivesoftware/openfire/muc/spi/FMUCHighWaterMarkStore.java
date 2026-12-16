@@ -143,7 +143,11 @@ interface FMUCHighWaterMarkStore
                 return true;
             }
             try {
-                MUCPersistenceManager.setProperty(serviceName, name, format(stored));
+                // Exactly this name: a room whose name ends in a dot must not share the mark of the room without it.
+                if (!MUCPersistenceManager.setExactProperty(serviceName, name, format(stored))) {
+                    Log.warn("(room: '{}'): Unable to store the high-water mark. It is written again at the next opportunity.", room);
+                    return false;
+                }
                 return true;
             } catch (final RuntimeException e) {
                 Log.warn("(room: '{}'): Unable to store the high-water mark. After a restart, the room asks for all history again.", room, e);
@@ -161,7 +165,8 @@ interface FMUCHighWaterMarkStore
                 if (MUCPersistenceManager.getProperty(serviceName, name) == null) {
                     return; // Nothing is written for a room that has no mark.
                 }
-                MUCPersistenceManager.deleteProperty(serviceName, name);
+                // Only this key: another room can have a name that starts with this one.
+                MUCPersistenceManager.deleteExactProperty(serviceName, name);
             } catch (final RuntimeException e) {
                 Log.warn("(room: '{}'): Unable to remove the stored high-water mark.", room, e);
             }

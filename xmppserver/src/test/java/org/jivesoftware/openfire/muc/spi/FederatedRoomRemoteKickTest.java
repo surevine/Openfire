@@ -23,10 +23,12 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.xmpp.packet.IQ;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Presence;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -521,6 +523,65 @@ public class FederatedRoomRemoteKickTest
         // Assert
         assertEquals(List.of(new FMUCFakeRoom.ToldOfKickNotCarriedOut("Ada", "Cy", WEST, false)), h.room.toldOfKickNotCarriedOut,
             "the moderator is told once that the kick of the occupant was not carried out, not once for each session");
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void testKickOfAnOccupantWithSeveralSessionsIsRelayedForEachAndAnsweredWhenAllAreGone() {
+        // Arrange: Cy is in WEST with two sessions, both known here under the nickname Cy.
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+        final String tablet = "cy@west.example/tablet";
+        h.receive(h.peerPresence(WEST, "Cy", tablet, ""));
+        final List<MUCOccupant> sessions = h.room.getOccupants().stream().filter(occupant -> "Cy".equals(occupant.getNickname())).collect(Collectors.toList());
+        assertEquals(2, sessions.size(), "scenario: Cy must be known here with two sessions");
+        final List<IQ> answers = new ArrayList<>();
+        final FMUCKickAnswer answer = new FMUCKickAnswer(new IQ(IQ.Type.result), answers::add);
+        h.forget();
+
+        // Act: one request kicks both sessions; WEST then reports each session gone.
+        sessions.forEach(session -> h.handler.kickRemoteOccupant(session, ada, "Out", answer));
+        answer.release();
+        final List<String> kickedUsers = h.presencesTo(WEST).stream().filter(presence -> isLeaveOf(presence, "Cy") && statusCodes(presence).contains("307"))
+            .map(presence -> FMUCTestHarness.fmucAttribute(presence, "from")).sorted().collect(Collectors.toList());
+        h.receive(kickNotice(WEST, "Cy", CY, actorNick("Ada")));
+        h.elapse(Duration.ofSeconds(2));
+        final List<IQ> afterTheFirst = List.copyOf(answers);
+        h.receive(kickNotice(WEST, "Cy", tablet, actorNick("Ada")));
+        h.elapse(Duration.ofSeconds(2));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(List.of(CY, tablet).stream().sorted().collect(Collectors.toList()), kickedUsers, "a kick naming each session is relayed, as the kicked room removes the session that a kick names"),
+            () -> assertTrue(afterTheFirst.isEmpty(), "the request is not answered while a kicked session stays: " + afterTheFirst),
+            () -> assertEquals(1, answers.size(), "the request is answered once every kicked session is gone"),
+            () -> assertNull(answers.get(0).getError(), "with success"),
+            () -> assertTrue(h.room.toldOfKickNotCarriedOut.isEmpty(), "the moderator is not told of a kick not carried out: " + h.room.toldOfKickNotCarriedOut));
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void testKickThatTheSenderRefusesIsNotAwaited() {
+        // Arrange: the answer to WEST's join request fills what the sender holds for WEST's server.
+        final FMUCTestHarness h = new FMUCTestHarness(2, 2);
+        final MUCOccupant ada = h.localJoins("Ada");
+        for (int i = 0; i < 2; i++) {
+            h.addLocalOccupant("Local" + i, "");
+        }
+        h.room.permittedNodes.add(WEST);
+        h.receive(h.joinRequest(WEST, "Wes", "wes@west.example/phone"));
+        assertTrue(h.transmitter.backlog(WEST.getDomain()).isFull() && h.transmitter.backlog(WEST.getDomain()).refused() == 0, "scenario: the sender must hold as many stanzas for WEST's server as it may, and have refused none: " + h.transmitter.backlog(WEST.getDomain()));
+        final MUCOccupant cy = h.room.occupant("Wes");
+        final List<IQ> answers = new ArrayList<>();
+        final FMUCKickAnswer answer = new FMUCKickAnswer(new IQ(IQ.Type.result), answers::add);
+
+        // Act
+        final boolean relayed = h.handler.kickRemoteOccupant(cy, ada, "Out", answer);
+        answer.release();
+
+        // Assert
+        assertAll(
+            () -> assertFalse(relayed, "a kick that the sender refused was not relayed, so that the request is refused at once"),
+            () -> assertEquals(1, answers.size(), "the request does not wait on a kick that was never sent: " + answers));
     }
 
     @Test

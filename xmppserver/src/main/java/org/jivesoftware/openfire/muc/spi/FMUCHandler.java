@@ -2525,8 +2525,9 @@ class FMUCHandler
      * @param occupant the occupant.
      * @param actorNickname the nickname of the moderator, or null.
      * @param reason the reason, or null.
-     * @return the 'id' of the kick that was sent.
+     * @return the 'id' of the kick that was sent, or null when the sender refused it, so that it was not sent.
      */
+    @Nullable
     private String sendKickVia( @Nonnull final FMUCFederation federation, @Nonnull final MUCOccupant occupant, @Nullable final String actorNickname, @Nullable final String reason )
     {
         final JID node = federation.getPeer();
@@ -2536,8 +2537,7 @@ class FMUCHandler
         kick.setFrom( occupant.getOccupantJID() );
         // A presence goes to the occupant's nickname in the joined room, and to the bare address of a joining room.
         kick.setTo( federation == state.getOutbound() ? new JID( node.getNode(), node.getDomain(), occupant.getNickname() ) : node );
-        sendVia( federation, kick );
-        return id;
+        return sendVia( federation, kick ) ? id : null;
     }
 
     /**
@@ -2555,8 +2555,8 @@ class FMUCHandler
      * @param moderator the local occupant who kicked it.
      * @param reason the reason that the moderator gave, or null.
      * @param answer the answer to the moderator's request, or null.
-     * @return false when the occupant is local, or the room is not federated with the node through which it is known,
-     * so that nothing was done.
+     * @return false when the occupant is local, the room is not federated with the node through which it is known, or
+     * the sender refused the kick, so that nothing was relayed.
      */
     boolean kickRemoteOccupant( @Nonnull final MUCOccupant occupant, @Nonnull final MUCOccupant moderator, @Nullable final String reason, @Nullable final FMUCKickAnswer answer )
     {
@@ -2566,18 +2566,23 @@ class FMUCHandler
             if ( federation == null || federation.getPhase() != FMUCFederation.Phase.FEDERATED ) {
                 return false;
             }
-            // One kick waits for each kicked occupant, whatever its number of sessions or of moderators who kick it, so
-            // that one kick is relayed and each request is answered by its outcome.
+            // One kick waits for each kicked session, whatever the number of moderators who kick it, so that one kick is
+            // relayed and each request is answered by its outcome. The node removes the session that a kick names, so each
+            // session of an occupant is kicked on its own.
             FMUCRoomLocalState.PendingKick pending = local.pendingKicks.stream()
-                .filter( kick -> kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) )
+                .filter( kick -> kick.node().equals( node ) && kick.user().equals( occupant.getUserAddress() ) )
                 .findFirst().orElse( null );
             if ( pending == null ) {
                 final String id = sendKickVia( federation, occupant, moderator.getNickname(), reason );
+                if ( id == null ) {
+                    Log.debug( "(room: '{}'): Not relaying the kick of '{}' to '{}': the sender refused it.", room.getJID(), occupant.getUserAddress(), node );
+                    return false;
+                }
                 final Instant deadline = clock.instant().plus( settingsFor( federation ).linkTimeout() );
                 pending = new FMUCRoomLocalState.PendingKick( id, node, occupant.getUserAddress(), occupant.getNickname(), moderator.getUserAddress(), deadline, new ArrayList<>() );
                 local.pendingKicks.add( pending );
             }
-            // A request that kicks several sessions of the occupant waits once on its kick.
+            // A request waits once on the kick of each session that it kicks.
             if ( answer != null && !pending.answers().contains( answer ) ) {
                 answer.await();
                 pending.answers().add( answer );
@@ -2599,14 +2604,14 @@ class FMUCHandler
     private void expireRelayedKicks( @Nonnull final Instant now )
     {
         for ( final FMUCRoomLocalState.PendingKick kick : List.copyOf( local.pendingKicks ) ) {
-            // Matched by user too, so that an occupant renamed while its kick waits is not taken for gone.
-            if ( occupantsThrough( kick.node() ).stream().noneMatch( occupant -> sameNickname( kick.nickname(), occupant.getNickname() ) || occupant.getUserAddress().equals( kick.user() ) ) ) {
+            // Matched by user, so that a session renamed while its kick waits is not taken for gone.
+            if ( occupantsThrough( kick.node() ).stream().noneMatch( occupant -> occupant.getUserAddress().equals( kick.user() ) ) ) {
                 local.pendingKicks.remove( kick );
                 kick.answers().forEach( FMUCKickAnswer::carriedOut );
             } else if ( !now.isBefore( kick.deadline() ) ) {
                 local.pendingKicks.remove( kick );
                 Log.debug( "(room: '{}'): '{}' did not report '{}' gone within the link timeout of the kick that was relayed to it. The occupant stays.", room.getJID(), kick.node(), kick.user() );
-                tellModeratorOfKickNotCarriedOut( kick, false );
+                tellModeratorOfKickNotCarriedOutOnce( kick, false );
                 kick.answers().forEach( FMUCKickAnswer::notCarriedOut );
             }
         }
@@ -2630,12 +2635,26 @@ class FMUCHandler
             if ( kick.id().equals( stanza.getID() ) && kick.node().equals( node ) ) {
                 local.pendingKicks.remove( kick );
                 Log.debug( "(room: '{}'): '{}' refused the kick of '{}' that was relayed to it. The occupant stays.", room.getJID(), node, kick.user() );
-                tellModeratorOfKickNotCarriedOut( kick, true );
+                tellModeratorOfKickNotCarriedOutOnce( kick, true );
                 kick.answers().forEach( FMUCKickAnswer::notCarriedOut );
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Tells the moderator of a relayed kick that is no longer pending that the kick was not carried out (R88), unless
+     * the kick of another session of the same occupant still waits, so that the moderator is told once for the occupant.
+     *
+     * @param kick the relayed kick, no longer pending.
+     * @param refused true when the node refused it; false when it did not report the occupant gone in time.
+     */
+    private void tellModeratorOfKickNotCarriedOutOnce( @Nonnull final FMUCRoomLocalState.PendingKick kick, final boolean refused )
+    {
+        if ( local.pendingKicks.stream().noneMatch( other -> other.node().equals( kick.node() ) && sameNickname( other.nickname(), kick.nickname() ) ) ) {
+            tellModeratorOfKickNotCarriedOut( kick, refused );
+        }
     }
 
     /**
@@ -2957,10 +2976,11 @@ class FMUCHandler
      *
      * @param federation the federation.
      * @param stanza the stanza.
+     * @return true when the stanza was handed to the sender, which accepted it.
      */
-    void sendVia( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza )
+    boolean sendVia( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza )
     {
-        sendVia( federation, stanza, FMUCPeerTransmit.Traffic.LIVE );
+        return sendVia( federation, stanza, FMUCPeerTransmit.Traffic.LIVE );
     }
 
     /**
@@ -2969,15 +2989,18 @@ class FMUCHandler
      * @param federation the federation.
      * @param stanza the stanza.
      * @param traffic whether the stanza is live traffic or part of a repair, which is paced.
+     * @return true when the stanza was handed to the sender, which accepted it.
      */
-    void sendVia( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza, @Nonnull final FMUCPeerTransmit.Traffic traffic )
+    boolean sendVia( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza, @Nonnull final FMUCPeerTransmit.Traffic traffic )
     {
+        boolean sent = false;
         for ( final FMUCFederation.Action action : federation.stanzaToSend( clock.instant() ) ) {
             if ( action instanceof FMUCFederation.Send ) {
                 noteAnnouncement( federation, stanza, traffic );
-                send( stanza, traffic );
+                sent |= send( stanza, traffic );
             }
         }
+        return sent;
     }
 
     /**

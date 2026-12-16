@@ -21,6 +21,8 @@ import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MultiUserChatService;
 import org.jivesoftware.openfire.streammanagement.RequestingStreamManager;
+import org.jivesoftware.util.PropertyEventDispatcher;
+import org.jivesoftware.util.PropertyEventListener;
 import org.jivesoftware.util.SystemProperty;
 import org.jivesoftware.util.TaskEngine;
 import org.slf4j.Logger;
@@ -37,6 +39,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -158,6 +161,36 @@ public final class FMUCServiceCoordinator
     };
 
     /**
+     * Told when clustering is switched on or off in the configuration ({@code clustering.enabled}). Switching it does
+     * not always make this node join or leave a cluster: clustering may fail to start, or may not have been started
+     * when it is switched off. The rooms are told in any case, since whether a room may federate depends on the
+     * configuration as well (R81).
+     * Registered while the coordinator is started.
+     */
+    private final PropertyEventListener clusteringPropertyListener = new PropertyEventListener() {
+        @Override
+        public void propertySet(final String property, final Map<String, Object> params) {}
+
+        @Override
+        public void propertyDeleted(final String property, final Map<String, Object> params) {}
+
+        @Override
+        public void xmlPropertySet(final String property, final Map<String, Object> params) {
+            clusteringPropertyChanged(property);
+        }
+
+        @Override
+        public void xmlPropertyDeleted(final String property, final Map<String, Object> params) {
+            clusteringPropertyChanged(property);
+        }
+    };
+
+    /**
+     * Whether {@link #clusteringPropertyListener} is registered. Written while holding the monitor of this coordinator.
+     */
+    private boolean listeningForClusteringProperty;
+
+    /**
      * Creates the coordinator of a service. Nothing runs until it is started, except that the send thread is started
      * by the first stanza that a room queues.
      *
@@ -210,6 +243,10 @@ public final class FMUCServiceCoordinator
             // R66: Stream Management returns no error for a presence that it gives up on. It tells this listener instead.
             RequestingStreamManager.addDroppedStanzaListener(droppedStanzaListener);
         }
+        if (!listeningForClusteringProperty) {
+            PropertyEventDispatcher.addListener(clusteringPropertyListener);
+            listeningForClusteringProperty = true;
+        }
         ticker.start();
         transmitter.start();
     }
@@ -227,6 +264,10 @@ public final class FMUCServiceCoordinator
                 linkCloseSource.stop();
                 linkCloseSource = null;
                 RequestingStreamManager.removeDroppedStanzaListener(droppedStanzaListener);
+            }
+            if (listeningForClusteringProperty) {
+                PropertyEventDispatcher.removeListener(clusteringPropertyListener);
+                listeningForClusteringProperty = false;
             }
         }
         ticker.stop();
@@ -961,6 +1002,22 @@ public final class FMUCServiceCoordinator
      */
     void clusteringChanged() {
         applyToRoomsOfThisNode(true);
+    }
+
+    /**
+     * Tells each room of this node to apply its settings again when {@code clustering.enabled} was set or removed, on a
+     * task engine thread, away from the thread that changed the configuration. A room is put into the room cache
+     * afterwards only while clustering is not started: once it is, the cache is the cluster's, and the cluster's copy
+     * of a room, with the occupants of other nodes, must not be replaced by this node's copy. Joining or leaving a
+     * cluster that follows the change tells the rooms again.
+     *
+     * @param property the name of the XML property that changed.
+     */
+    private void clusteringPropertyChanged(@Nonnull final String property) {
+        if (!ClusterManager.CLUSTER_PROPERTY_NAME.equals(property)) {
+            return;
+        }
+        TaskEngine.getInstance().submit(() -> applyToRoomsOfThisNode(!ClusterManager.isClusteringStarted()));
     }
 
     private void applyToRoomsOfThisNode(final boolean syncToCache) {

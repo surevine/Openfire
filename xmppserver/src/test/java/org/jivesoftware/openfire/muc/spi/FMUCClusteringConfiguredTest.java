@@ -227,6 +227,28 @@ public class FMUCClusteringConfiguredTest
     }
 
     /**
+     * When an administrator switches clustering off on a server where clustering never started (no clustering plugin,
+     * or it failed to start), the cluster manager has no cluster to leave and sends no event. The room must federate
+     * again all the same, because the configuration alone kept it from federating.
+     */
+    @Test
+    @Tag("fmuc-R81")
+    public void testRoomFederatesAgainWhenClusteringIsSwitchedOffWithoutLeavingACluster() throws Exception {
+        // Arrange
+        service.getFmucCoordinator().start();
+        localJoins("Ada");
+
+        // Act: no cluster event follows, as none is sent here.
+        ClusterManager.setClusteringEnabled(false);
+
+        // Assert
+        final List<Packet> joinRequests = FMUCTestHarness.awaitFromAnotherThread(this::joinRequestsToNorth, requests -> !requests.isEmpty());
+        assertAll(
+            () -> assertEquals(1, joinRequests.size(), "once clustering is switched off, the room joins its outbound peer without a cluster event: " + describe(joinRequests)),
+            () -> assertNull(service.getFmucCoordinator().getUnavailableReason(room), "once clustering is switched off, the room's Federation page is given no reason"));
+    }
+
+    /**
      * When this node joins a cluster in which the room already exists, the service merges this node's occupants into
      * the room that the cluster holds, and the room must then still hold the occupants of the other nodes. The test
      * runs the service's own handling of the join ({@link MultiUserChatServiceImpl#joinedCluster()}) on a cache that

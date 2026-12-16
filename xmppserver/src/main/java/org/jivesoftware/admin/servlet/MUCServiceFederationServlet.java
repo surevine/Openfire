@@ -87,6 +87,7 @@ public class MUCServiceFederationServlet extends HttpServlet
     private static final String ERROR_CSRF = "global.csrf.failed";
     static final String ERROR_DURATION = "muc.service.federation.error.duration";
     static final String ERROR_RETRY = "muc.service.federation.error.retry";
+    static final String ERROR_RETRY_PEER = "muc.service.federation.error.retry-peer";
     static final String ERROR_DOMAIN = "muc.service.federation.error.domain";
     static final String ERROR_NO_SETTING = "muc.service.federation.error.no-setting";
     static final String ERROR_STRIP = "muc.service.federation.error.strip";
@@ -144,6 +145,16 @@ public class MUCServiceFederationServlet extends HttpServlet
         final String action = request.getParameter(PARAM_ACTION);
         if (ACTION_SAVE_SERVICE.equals(action)) {
             final TimingForm form = TimingForm.fromRequest(SERVICE_PREFIX, request::getParameter);
+            if (form.getErrors().isEmpty()) {
+                // The retry intervals in effect, for the service and for each peer that overrides one of them, must stay
+                // in order: a longest interval shorter than the first would be raised to it, and differ from the page.
+                final Map<Timing, Duration> proposed = form.toDurations();
+                if (isRetryOutOfOrder(proposed, Map.of())) {
+                    form.errors.put(Timing.RETRY_MAX.name(), ERROR_RETRY);
+                } else if (settings.getPeerOverrides().values().stream().anyMatch(peer -> isRetryOutOfOrder(peer, proposed))) {
+                    form.errors.put(Timing.RETRY_MAX.name(), ERROR_RETRY_PEER);
+                }
+            }
             final String strip = request.getParameter(FIELD_STRIP) == null ? "" : request.getParameter(FIELD_STRIP).trim();
             final String stripError = validateStrippedPresenceExtensions(strip);
             if (!form.getErrors().isEmpty() || stripError != null) {
@@ -165,6 +176,9 @@ public class MUCServiceFederationServlet extends HttpServlet
             response.sendRedirect(back + "&saved=service");
         } else if (ACTION_SAVE_PEER.equals(action)) {
             final PeerForm form = PeerForm.fromRequest(request::getParameter);
+            if (form.timings.getErrors().isEmpty() && isRetryOutOfOrder(form.timings.toDurations(), settings.getServiceDefaults())) {
+                form.timings.errors.put(Timing.RETRY_MAX.name(), ERROR_RETRY);
+            }
             if (!form.isValid()) {
                 render(request, response, service, settings, TimingForm.of(settings.getServiceDefaults()), settings.getStrippedPresenceExtensions(), form, Map.of());
                 return;
@@ -238,6 +252,21 @@ public class MUCServiceFederationServlet extends HttpServlet
     static String validateStrippedPresenceExtensions(@Nonnull final String list)
     {
         return FMUCServiceSettings.isValidStrippedPresenceExtensions(list) ? null : ERROR_STRIP;
+    }
+
+    /**
+     * Returns whether the longest retry interval in effect would be shorter than the first, each read from the given
+     * settings, else from the settings they override, else from the server-wide value.
+     *
+     * @param settings the settings to check, such as a peer's overrides or a service's defaults.
+     * @param overridden the settings that apply where the first set none, such as the service's defaults.
+     * @return true when the two intervals are out of order.
+     */
+    static boolean isRetryOutOfOrder(@Nonnull final Map<Timing, Duration> settings, @Nonnull final Map<Timing, Duration> overridden)
+    {
+        final Duration initial = settings.getOrDefault(Timing.RETRY_INITIAL, overridden.getOrDefault(Timing.RETRY_INITIAL, Timing.RETRY_INITIAL.getServerWideValue()));
+        final Duration max = settings.getOrDefault(Timing.RETRY_MAX, overridden.getOrDefault(Timing.RETRY_MAX, Timing.RETRY_MAX.getServerWideValue()));
+        return max.compareTo(initial) < 0;
     }
 
     @Nonnull

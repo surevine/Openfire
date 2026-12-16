@@ -191,6 +191,67 @@ public class MUCServiceFederationServletTest
 
     @Test
     @Tag("fmuc-R86")
+    public void serviceRetryIntervalLongerThanTheServerWideLongestIsRefused() throws Exception {
+        // Arrange: the first retry interval is set above the server-wide longest, which the form leaves blank.
+        final long longer = Timing.RETRY_MAX.getServerWideValue().toSeconds() + 60;
+        final FMUCServiceSettings settings = mock(FMUCServiceSettings.class);
+        when(settings.getServiceDefaults()).thenReturn(Map.of());
+        when(settings.getPeerOverrides()).thenReturn(new java.util.TreeMap<>());
+        when(settings.getStrippedPresenceExtensions()).thenReturn("");
+        final HttpServletRequest request = postWithToken(Map.of("mucname", "conference", "csrf", "token", "action", "saveService",
+            "service_RETRY_INITIAL", String.valueOf(longer)));
+        when(request.getRequestDispatcher(anyString())).thenReturn(mock(RequestDispatcher.class));
+
+        // Act
+        servletOver(settings).doPost(request, mock(HttpServletResponse.class));
+
+        // Assert
+        verify(settings, never().description("a first retry interval longer than the longest in effect must be refused, as the page would otherwise show a longest interval that does not apply")).setServiceDefaults(anyMap());
+    }
+
+    @Test
+    @Tag("fmuc-R86")
+    public void peerRetryIntervalShorterThanTheServicesFirstIsRefused() throws Exception {
+        // Arrange: the service sets the first retry interval; the peer form sets only a shorter longest one.
+        final FMUCServiceSettings settings = mock(FMUCServiceSettings.class);
+        when(settings.getServiceDefaults()).thenReturn(Map.of(Timing.RETRY_INITIAL, Duration.ofSeconds(120)));
+        when(settings.getPeerOverrides()).thenReturn(new java.util.TreeMap<>());
+        when(settings.getStrippedPresenceExtensions()).thenReturn("");
+        final HttpServletRequest request = postWithToken(Map.of("mucname", "conference", "csrf", "token", "action", "savePeer",
+            "peerDomain", "conference.south.example", "peer_RETRY_MAX", "90"));
+        when(request.getRequestDispatcher(anyString())).thenReturn(mock(RequestDispatcher.class));
+
+        // Act
+        servletOver(settings).doPost(request, mock(HttpServletResponse.class));
+
+        // Assert
+        verify(settings, never().description("a peer's longest retry interval shorter than the service's first must be refused")).setPeerOverride(anyString(), anyMap(), any());
+        verify(settings, never().description("a peer's longest retry interval shorter than the service's first must be refused")).setPeerOverride(anyString(), anyMap());
+    }
+
+    @Test
+    @Tag("fmuc-R86")
+    public void serviceRetryIntervalLongerThanAPeersLongestIsRefused() throws Exception {
+        // Arrange: a peer overrides only the longest retry interval; the service form sets a longer first one.
+        final FMUCServiceSettings settings = mock(FMUCServiceSettings.class);
+        when(settings.getServiceDefaults()).thenReturn(Map.of());
+        final java.util.TreeMap<String, Map<Timing, Duration>> peers = new java.util.TreeMap<>();
+        peers.put("conference.south.example", Map.of(Timing.RETRY_MAX, Duration.ofSeconds(90)));
+        when(settings.getPeerOverrides()).thenReturn(peers);
+        when(settings.getStrippedPresenceExtensions()).thenReturn("");
+        final HttpServletRequest request = postWithToken(Map.of("mucname", "conference", "csrf", "token", "action", "saveService",
+            "service_RETRY_INITIAL", "120", "service_RETRY_MAX", "300"));
+        when(request.getRequestDispatcher(anyString())).thenReturn(mock(RequestDispatcher.class));
+
+        // Act
+        servletOver(settings).doPost(request, mock(HttpServletResponse.class));
+
+        // Assert
+        verify(settings, never().description("a service default that makes a peer's longest retry interval shorter than its first must be refused")).setServiceDefaults(anyMap());
+    }
+
+    @Test
+    @Tag("fmuc-R86")
     public void acceptedFormGivesItsDurations() {
         // Act
         final MUCServiceFederationServlet.TimingForm form = timings(Map.of("service_PROBE_TIMEOUT", " 120 ", "service_LINK_TIMEOUT", "60"));

@@ -675,14 +675,15 @@ public class HistoryStrategy implements Externalizable {
         }
 
         /**
-         * Returns the stamp by which a message is ordered: that of its first delay element whose stamp is a time, so that a
-         * delay that a sender gave, which the room keeps ahead of its own, does not order the message when it is not a
-         * time; otherwise the stamp of its first delay element.
+         * Returns the stamp by which a message is ordered: that of its last delay element whose stamp is a time. The room
+         * adds its own delay last, after any that the sender gave, so a sender cannot reorder the history by backdating
+         * or postdating its message, nor by a stamp that is not a time. Otherwise the stamp of its first delay element.
          */
         @Nullable
         private static String stampOf(@Nonnull final Message message) {
-            for (final Element delay : message.getElement().elements(QName.get("delay", "urn:xmpp:delay"))) {
-                final String stamp = delay.attributeValue("stamp");
+            final List<Element> delays = message.getElement().elements(QName.get("delay", "urn:xmpp:delay"));
+            for (int i = delays.size() - 1; i >= 0; i--) {
+                final String stamp = delays.get(i).attributeValue("stamp");
                 if (parse(stamp) != null) {
                     return stamp;
                 }

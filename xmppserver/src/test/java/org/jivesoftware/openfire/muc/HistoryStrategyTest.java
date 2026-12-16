@@ -196,7 +196,7 @@ public class HistoryStrategyTest
     }
 
     @Test
-    public void testAMessageIsOrderedByItsFirstStampThatIsATime()
+    public void testAMessageIsOrderedByItsLastStampThatIsATime()
     {
         // Arrange: a message whose sender gave a delay that is not a time, followed by the one that the room added.
         final Message senderGaveNoTime = new Message();
@@ -265,6 +265,20 @@ public class HistoryStrategyTest
 
         // Assert
         assertEquals(List.of("later"), bodies(strategy), "a merged message is placed by its first stamp that is a time");
+    }
+
+    @Test
+    public void testAMessageIsOrderedByTheRoomsStampNotOneThatItsSenderGave()
+    {
+        // Arrange: the sender backdated its message with a delay of its own, ahead of the one the room added last.
+        final Message backdated = stamped("said second", "2020-01-01T00:00:00Z", "2026-01-01T00:02:00Z");
+        final Message earlier = stamped("said first", "2026-01-01T00:01:00Z");
+
+        // Act
+        final int result = new HistoryStrategy.MessageComparator().compare(backdated, earlier);
+
+        // Assert
+        assertTrue(result > 0, "a message is ordered by the stamp that the room added, which comes last, not by one its sender gave");
     }
 
     @Test

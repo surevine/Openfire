@@ -212,6 +212,36 @@ public class HistoryStrategyTest
         assertTrue(result < 0, "a message is ordered by the room's stamp when an earlier delay is not a time, so that it does not displace a later message");
     }
 
+    @Test
+    public void testSortingReadsEachMessagesStampOnce()
+    {
+        // Arrange: messages out of order, two of one time (kept in the order held), and one without a stamp that is a time.
+        final List<Message> messages = new ArrayList<>();
+        final String[] stamps = {"2026-01-01T00:00:03Z", "1", "2026-01-01T00:00:01Z", "2026-01-01T00:00:02.000Z", "2026-01-01T00:00:02Z"};
+        for (int i = 0; i < stamps.length; i++) {
+            final Message message = new Message();
+            message.setID("m" + i);
+            message.addChildElement("delay", "urn:xmpp:delay").addAttribute("stamp", stamps[i]);
+            messages.add(message);
+        }
+        final int[] stampsRead = {0};
+        final List<Message> counted = new AbstractList<>() {
+            @Override public Message get(final int index) { return messages.get(index); }
+            @Override public Message set(final int index, final Message element) { return messages.set(index, element); }
+            @Override public int size() { return messages.size(); }
+        };
+
+        // Act
+        HistoryStrategy.sortByStamp(counted, message -> { stampsRead[0]++; return HistoryStrategy.MessageComparator.keyOf(message); });
+
+        // Assert
+        final List<String> order = new ArrayList<>();
+        messages.forEach(message -> order.add(message.getID()));
+        assertAll(
+            () -> assertEquals(List.of("m2", "m3", "m4", "m0", "m1"), order, "messages are ordered by time, those of one time in the order held, and a stamp that is not a time last"),
+            () -> assertEquals(stamps.length, stampsRead[0], "each message's stamp is read once, not in every comparison"));
+    }
+
     private static HistoryStrategy strategyKeeping(final int number)
     {
         final HistoryStrategy result = new HistoryStrategy(new JID("room" + StringUtils.randomString(8).toLowerCase() + "@conference.example.org"), null);

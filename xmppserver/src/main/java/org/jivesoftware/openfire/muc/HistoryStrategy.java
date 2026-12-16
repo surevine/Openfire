@@ -249,7 +249,7 @@ public class HistoryStrategy implements Externalizable {
     {
         final List<Message> toMerge = messages.stream()
             // A message without a stamp that is a time cannot be placed, and would sort after every message that has one.
-            .filter(message -> !isSubjectChangeRequest(message) && MessageComparator.parse(MessageComparator.stampOf(message)) != null)
+            .filter(message -> !isSubjectChangeRequest(message) && MessageComparator.keyOf(message).time != null)
             .collect(Collectors.toList());
         if (toMerge.isEmpty()) {
             return;
@@ -281,7 +281,7 @@ public class HistoryStrategy implements Externalizable {
             }
             merged.addAll(toMerge);
             // A stable sort: messages of the same time keep the order in which they were held, then merged.
-            merged.sort(new MessageComparator());
+            sortByStamp(merged);
             final int keep = strategyType == Type.number ? Math.max(0, strategyMaxNumber) : merged.size();
             final Messages history = new Messages();
             for (final Message message : merged.subList(Math.max(0, merged.size() - keep), merged.size())) {
@@ -355,7 +355,7 @@ public class HistoryStrategy implements Externalizable {
     public Iterator<Message> getMessageHistory(){
         final LinkedList<Message> list = new LinkedList<>(getHistoryFromCache());
         // Sort messages. Messages may be out of order when running inside of a cluster
-        list.sort(new MessageComparator());
+        sortByStamp(list);
         return list.iterator();
     }
 
@@ -369,7 +369,7 @@ public class HistoryStrategy implements Externalizable {
     public ListIterator<Message> getReverseMessageHistory(){
         final LinkedList<Message> list = new LinkedList<>(getHistoryFromCache());
         // Sort messages. Messages may be out of order when running inside of a cluster
-        list.sort(new MessageComparator());
+        sortByStamp(list);
         return list.listIterator(list.size());
     }
 
@@ -656,40 +656,91 @@ public class HistoryStrategy implements Externalizable {
         }
     }
 
+    /**
+     * Sorts messages by their stamps, as {@link MessageComparator} orders them, reading each message's stamp once rather
+     * than in every comparison. The sort is stable: messages of one time keep their order.
+     *
+     * @param messages the messages, sorted in place.
+     * @param keyOf reads the key by which a message is ordered.
+     */
+    static void sortByStamp(@Nonnull final List<Message> messages, @Nonnull final java.util.function.Function<Message, StampKey> keyOf)
+    {
+        final List<Map.Entry<StampKey, Message>> keyed = new ArrayList<>(messages.size());
+        for (final Message message : messages) {
+            keyed.add(new AbstractMap.SimpleImmutableEntry<>(keyOf.apply(message), message));
+        }
+        keyed.sort(Map.Entry.comparingByKey());
+        for (int i = 0; i < keyed.size(); i++) {
+            messages.set(i, keyed.get(i).getValue());
+        }
+    }
+
+    /**
+     * Sorts messages by their stamps, reading each message's stamp once.
+     *
+     * @param messages the messages, sorted in place.
+     */
+    static void sortByStamp(@Nonnull final List<Message> messages)
+    {
+        sortByStamp(messages, MessageComparator::keyOf);
+    }
+
+    /**
+     * The key by which a message is ordered: the stamp it is ordered by, and that stamp as a time when it is one.
+     */
+    static final class StampKey implements Comparable<StampKey>
+    {
+        private final String stamp;
+        private final Instant time;
+
+        private StampKey(@Nullable final String stamp, @Nullable final Instant time)
+        {
+            this.stamp = stamp;
+            this.time = time;
+        }
+
+        @Override
+        public int compareTo(@Nonnull final StampKey other)
+        {
+            // Stamps of one instant can differ as text (with or without fractions of a second), so compare them as
+            // times. A stamp that is not a time sorts after every one that is, so that the order stays consistent.
+            if (time != null && other.time != null) {
+                return time.compareTo(other.time);
+            }
+            if (time != null || other.time != null) {
+                return time != null ? -1 : 1;
+            }
+            return String.valueOf(stamp).compareTo(String.valueOf(other.stamp));
+        }
+    }
+
     static class MessageComparator implements Comparator<Message> {
         @Override
         public int compare(Message o1, Message o2) {
-            String stamp1 = stampOf(o1);
-            String stamp2 = stampOf(o2);
-            // Stamps of one instant can differ as text (with or without fractions of a second), so compare them as
-            // times. A stamp that is not a time sorts after every one that is, so that the order stays consistent.
-            final Instant time1 = parse(stamp1);
-            final Instant time2 = parse(stamp2);
-            if (time1 != null && time2 != null) {
-                return time1.compareTo(time2);
-            }
-            if (time1 != null || time2 != null) {
-                return time1 != null ? -1 : 1;
-            }
-            return String.valueOf(stamp1).compareTo(String.valueOf(stamp2));
+            return keyOf(o1).compareTo(keyOf(o2));
         }
 
         /**
-         * Returns the stamp by which a message is ordered: that of its last delay element whose stamp is a time. The room
-         * adds its own delay last, after any that the sender gave, so a sender cannot reorder the history by backdating
-         * or postdating its message, nor by a stamp that is not a time. Otherwise the stamp of its first delay element.
+         * Returns the key by which a message is ordered, parsing each of its stamps at most once: the stamp of its last
+         * delay element whose stamp is a time. The room adds its own delay last, after any that the sender gave, so a
+         * sender cannot reorder the history by backdating or postdating its message, nor by a stamp that is not a time.
+         * Otherwise the stamp of its first delay element.
+         *
+         * @param message the message.
+         * @return its key.
          */
-        @Nullable
-        private static String stampOf(@Nonnull final Message message) {
+        @Nonnull
+        static StampKey keyOf(@Nonnull final Message message) {
             final List<Element> delays = message.getElement().elements(QName.get("delay", "urn:xmpp:delay"));
             for (int i = delays.size() - 1; i >= 0; i--) {
                 final String stamp = delays.get(i).attributeValue("stamp");
-                if (parse(stamp) != null) {
-                    return stamp;
+                final Instant time = parse(stamp);
+                if (time != null) {
+                    return new StampKey(stamp, time);
                 }
             }
             final Element first = message.getChildElement("delay", "urn:xmpp:delay");
-            return first == null ? null : first.attributeValue("stamp");
+            return new StampKey(first == null ? null : first.attributeValue("stamp"), null);
         }
 
         @Nullable

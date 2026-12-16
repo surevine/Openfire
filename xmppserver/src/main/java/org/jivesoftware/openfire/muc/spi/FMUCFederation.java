@@ -912,8 +912,9 @@ final class FMUCFederation implements Serializable
      * probe interval. The probe awaits its answer as any other: unanswered within the probe timeout it is a failure
      * (R55), answered it confirms the link (R54).
      *
-     * The outgoing session, which carries what the room sends: a hold that its detachment began ends (R90), and a probe
-     * that awaits its answer and was held by the session while it was detached is lost with it. A Federated
+     * The outgoing session, which carries what the room sends, ended: a hold that its detachment began ends (R90), and a
+     * probe that awaits its answer and was held by the session while it was detached is lost with it. A connection that
+     * closed, of a session that may still be resumed, ends no hold and loses no probe. A Federated
      * federation, or a Waiting one that probes before it joins again, sends a new probe at once in its place, whose
      * probe timeout counts from now.
      *
@@ -950,7 +951,9 @@ final class FMUCFederation implements Serializable
         }
         final boolean sentOverTheSessionThatEnded = outgoingEnded && supervisor.hasPendingProbe()
             && (closedForStallAt == null || supervisor.isProbeSentBy(closedForStallAt));
-        final boolean probeLost = outgoing && (supervisor.outgoingSessionEnded(now) | sentOverTheSessionThatEnded);
+        // Only the end of the session ends a hold: a connection that closed may still be replaced by resuming the
+        // session, which then delivers the probe that it holds.
+        final boolean probeLost = outgoingEnded && (supervisor.outgoingSessionEnded(now) | sentOverTheSessionThatEnded);
         if (phase == Phase.FEDERATED && (probeLost || !supervisor.hasPendingProbe())) {
             return List.of(probe(now));
         }

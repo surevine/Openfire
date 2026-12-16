@@ -460,7 +460,7 @@ class FMUCHandler
             if ( outbound != null ) {
                 final FMUCSettings s = settingsFor( outbound );
                 final boolean outboundWasHeld = outbound.isHeldForResumption();
-                final List<FMUCFederation.Action> actions = outbound.tick( now, s, linkProgressOf( outbound ), outgoingSessionOf( outbound ) );
+                final List<FMUCFederation.Action> actions = outbound.tick( now, s, windowConfirmedBy( outbound ), windowPingOf( outbound ), outgoingSessionOf( outbound ) );
                 changed |= !actions.isEmpty() || outboundWasHeld != outbound.isHeldForResumption();
                 for ( final FMUCFederation.Action action : actions ) {
                     if ( action instanceof FMUCFederation.JoinTimedOut ) {
@@ -491,7 +491,7 @@ class FMUCHandler
                     changed = true;
                 }
                 final boolean inboundWasHeld = inbound.isHeldForResumption();
-                final List<FMUCFederation.Action> actions = inbound.tick( now, settingsFor( inbound ), linkProgressOf( inbound ), outgoingSessionOf( inbound ) );
+                final List<FMUCFederation.Action> actions = inbound.tick( now, settingsFor( inbound ), windowConfirmedBy( inbound ), windowPingOf( inbound ), outgoingSessionOf( inbound ) );
                 changed |= !actions.isEmpty() || inboundWasHeld != inbound.isHeldForResumption();
                 for ( final FMUCFederation.Action action : actions ) {
                     if ( action instanceof FMUCFederation.Lost ) {
@@ -510,17 +510,30 @@ class FMUCHandler
     }
 
     /**
-     * Returns when repair traffic last moved on the link to the server of a federation's peer: the progress, other
-     * than stanzas of the peer room itself, from which the deadlines of the link are measured.
+     * Returns when the server of a federation's peer last confirmed a window of repair stanzas: progress, other than
+     * stanzas of the peer room itself, from which the deadlines of the link are measured (R83).
      *
      * @param federation the federation.
-     * @return when the peer's server last confirmed a window of repair stanzas or sent the ping that follows one of
-     * its own, or null when it never did.
+     * @return when the peer's server last confirmed a window of repair stanzas, or null when it never did.
      */
     @Nullable
-    private Instant linkProgressOf( @Nonnull final FMUCFederation federation )
+    private Instant windowConfirmedBy( @Nonnull final FMUCFederation federation )
     {
-        return transmitter.linkProgress( federation.getPeer().getDomain() );
+        return transmitter.windowConfirmedAt( federation.getPeer().getDomain() );
+    }
+
+    /**
+     * Returns when the server of a federation's peer last sent the ping that follows a window of its own repair
+     * stanzas: progress from which the deadlines of the link are measured, a probe's for one further probe timeout
+     * at most (R83).
+     *
+     * @param federation the federation.
+     * @return when the peer's server last sent such a ping, or null when it never did.
+     */
+    @Nullable
+    private Instant windowPingOf( @Nonnull final FMUCFederation federation )
+    {
+        return transmitter.windowPingAt( federation.getPeer().getDomain() );
     }
 
     /**

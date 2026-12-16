@@ -33,11 +33,13 @@ import java.util.UUID;
  *
  * A stanza received from the peer room ({@link #heard(Instant)}).
  *
- * Repair traffic moving on the link to the peer's server ({@link #linkProgress(Instant)}): the peer's server confirmed
- * a window of the repair stanzas that this server sent it, or sent the ping that follows a window of its own. Either
+ * Repair traffic moving on the link to the peer's server: the peer's server confirmed a window of the repair stanzas
+ * that this server sent it ({@link #linkProgress(Instant)}), or sent the ping that follows a window of its own
+ * ({@link #peerServerPinged(Instant, Duration)}). Either
  * shows that the link carries a repair that is paced, behind which the stanzas of this federation wait: the room's
  * probe behind the answer that the room is sending, the answer to the room's join request behind the answers that the
- * peer's server sends to other rooms.
+ * peer's server sends to other rooms. A confirmation crossed the link both ways. A ping of the peer's server shows only
+ * that its server sends, so it moves a probe's timeout no further than one probe timeout beyond the probe.
  *
  * The deadlines are:
  *
@@ -253,6 +255,31 @@ final class FMUCLinkSupervisor implements Serializable
         }
         if ( !confirmationFrozen ) {
             confirmationProgress = moved( confirmationProgress, at );
+        }
+    }
+
+    /**
+     * Records when the peer's server last sent the ping that follows a window of its own repair stanzas. The join
+     * timeout, the grace and the reset count from that time as from any repair traffic ({@link #linkProgress(Instant)}):
+     * what they await may wait behind the repairs that the peer's server is sending. The probe timeout counts from it
+     * too, but from no later than one probe timeout after the probe was handed over. The answer to a probe waits
+     * behind one window at most, and the pings do not show that the probe arrived: when the connection that carries
+     * what this server sends has stalled, the peer's server gets no answer to its pings and sends a window and a ping
+     * at each of its probe timeouts for as long as it has repairs, which must not keep the probe from timing out.
+     *
+     * @param at when the peer's server last sent such a ping, or null when it never did.
+     * @param probeTimeout the probe timeout.
+     */
+    void peerServerPinged( @Nullable final Instant at, @Nonnull final Duration probeTimeout )
+    {
+        if ( at == null ) {
+            return;
+        }
+        final Instant probeMark = probeProgress;
+        linkProgress( at );
+        if ( probeMark != null && probeSentAt != null ) {
+            final Instant latest = probeSentAt.plus( probeTimeout );
+            probeProgress = moved( probeMark, at.isAfter( latest ) ? latest : at );
         }
     }
 

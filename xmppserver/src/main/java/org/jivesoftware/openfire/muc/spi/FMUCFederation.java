@@ -899,7 +899,37 @@ final class FMUCFederation implements Serializable
      * @return the actions to carry out.
      */
     List<Action> tick(Instant now, FMUCSettings s, Instant linkProgress, FMUCLinkCloseSource.SessionState outgoingSession) {
-        supervisor.linkProgress(linkProgress);
+        return tick(now, s, linkProgress, null, outgoingSession);
+    }
+
+    /**
+     * Acts on every deadline that has passed, as
+     * {@link #tick(Instant, FMUCSettings, Instant, FMUCLinkCloseSource.SessionState)} does, telling apart the two
+     * kinds of repair traffic that are progress on the link (R83).
+     *
+     * The peer's server confirmed a window of the repair stanzas that this server sent it: the link works both ways,
+     * and every deadline counts from then.
+     *
+     * The peer's server sent the ping that follows a window of its own: what the room awaits may wait behind that
+     * window. The join timeout and the graces count from then. A probe that awaits its answer is given one further
+     * probe timeout by such pings, and no more: its answer waits behind one window at most, and the pings do not show
+     * that the probe arrives. When the connection that carries what this server sends has stalled, the peer's server
+     * keeps sending windows and pings for as long as it has repairs to send, and the probe must still time out, so
+     * that the connection is closed (R91).
+     *
+     * @param now the current time.
+     * @param s the settings.
+     * @param windowConfirmed when the peer's server last confirmed a window of repair stanzas, or null when it never
+     * did.
+     * @param windowPing when the peer's server last sent the ping that follows a window of its own repair stanzas, or
+     * null when it never did.
+     * @param outgoingSession the state of the outgoing session to the peer's server, or null when it is not known,
+     * which changes nothing.
+     * @return the actions to carry out.
+     */
+    List<Action> tick(Instant now, FMUCSettings s, Instant windowConfirmed, Instant windowPing, FMUCLinkCloseSource.SessionState outgoingSession) {
+        supervisor.linkProgress(windowConfirmed);
+        supervisor.peerServerPinged(windowPing, s.probeTimeout());
         final boolean foundDetached = supervisor.outgoingSession(outgoingSession, now, s.resumptionHold());
         final List<Action> actions = new ArrayList<>();
         if (phase == Phase.FEDERATED) {

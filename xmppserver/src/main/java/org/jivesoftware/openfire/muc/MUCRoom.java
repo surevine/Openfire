@@ -665,9 +665,9 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * Returns whether a kick of a user is for another node of a federated room (XEP-0289) to carry out: when the full
      * address selects an occupant, whether that occupant is known through another node; otherwise whether every
      * occupant of the user is. A full address that both a user who joined directly and a node's occupant have selects
-     * the one that joined directly ({@link #getOccupantByFullJID(JID)}): a kick by address removes the user's direct
-     * sessions when there are any. The occupant known through a node is kicked by its nickname
-     * ({@link #kickRemoteOccupants}).
+     * the one that joined directly ({@link #getOccupantByFullJID(JID)}). A moderator's kick by the bare address of a user
+     * who is in the room both ways removes the direct sessions and relays a kick for the others
+     * ({@link #kickOccupant(JID, Affiliation, Role, JID, String, String, int, FMUCKickAnswer)}).
      *
      * @param userAddress the (real) address of the user, full or bare.
      * @return true when the kick is relayed rather than carried out here.
@@ -3007,6 +3007,20 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         final Affiliation targetAffiliation = getAffiliation(userAddress);
         if (targetAffiliation.getValue() < actorAffiliation.getValue()) { // note that Openfire's values are ordered the other way around.
             throw new NotAllowedException();
+        }
+
+        // A moderator's kick by bare address of a user who is in the room both directly and through another node of a
+        // federated room (XEP-0289) also kicks the occupants known through nodes: their kicks are relayed first, by the
+        // rules of a relayed kick, so that a refusal leaves the direct sessions in place and the request is refused whole.
+        // A kick that the server makes itself (no actor) removes the direct sessions only: the nodes govern their own.
+        if (userAddress.getResource() == null && actorJID != null && status == 307) {
+            final List<MUCOccupant> remote = getOccupants().stream()
+                .filter(MUCOccupant::isRemoteFmuc)
+                .filter(occupant -> occupant.getUserAddress().asBareJID().equals(userAddress.asBareJID()))
+                .collect(Collectors.toList());
+            if (!remote.isEmpty()) {
+                relayKickThroughFmuc(remote, actorAffiliation, actorJID, reason, status, relayedKickAnswer);
+            }
         }
 
         // Update the presence with the new role and inform all occupants

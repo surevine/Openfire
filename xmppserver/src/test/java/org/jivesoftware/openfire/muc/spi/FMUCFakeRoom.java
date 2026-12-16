@@ -350,7 +350,13 @@ final class FMUCFakeRoom implements FMUCRoom
 
         @Override
         public boolean isFmucAddressWithheld() {
-            return false;
+            // As the room records it on admission, update and rename: withheld when the presence gives no real address.
+            if (entry.node == null || entry.presence == null) {
+                return false;
+            }
+            final org.dom4j.Element x = entry.presence.getChildElement("x", "http://jabber.org/protocol/muc#user");
+            final org.dom4j.Element item = x == null ? null : x.element("item");
+            return item == null || item.attributeValue("jid") == null || item.attributeValue("jid").isBlank();
         }
 
         @Override

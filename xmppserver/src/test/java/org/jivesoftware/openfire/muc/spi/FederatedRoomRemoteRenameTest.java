@@ -84,10 +84,11 @@ public class FederatedRoomRemoteRenameTest
         final String cy = h.acceptJoinFrom(WEST, "Cy");
         final String withheld = h.peerPresence(WEST, "Cy", cy, "").replace(" jid='" + cy + "'", "");
 
-        // Act
+        // Act: the same presence arrives twice.
+        h.receive(withheld);
         h.receive(withheld);
 
         // Assert
-        assertEquals(1, h.room.updated.size(), "a presence that no longer discloses the real address changes what the room shows, so it is applied: " + h.room.events);
+        assertEquals(1, h.room.updated.size(), "a presence that no longer discloses the real address changes what the room shows, so it is applied, and the same presence again changes nothing: " + h.room.events);
     }
 }

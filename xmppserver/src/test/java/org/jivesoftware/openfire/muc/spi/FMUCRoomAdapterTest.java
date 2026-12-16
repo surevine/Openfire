@@ -260,7 +260,7 @@ public class FMUCRoomAdapterTest
         final Message subject = new Message();
         subject.setType(Message.Type.groupchat);
         subject.setSubject("Site link trials");
-        subject.addChildElement("delay", "urn:xmpp:delay").addAttribute("from", "elsewhere.example").addAttribute("stamp", "");
+        subject.addChildElement("delay", "urn:xmpp:delay").addAttribute("from", room.getJID().toBareJID()).addAttribute("stamp", "");
         room.initializeSubject(subject);
 
         // Act
@@ -508,10 +508,15 @@ public class FMUCRoomAdapterTest
 
     /**
      * Waits until the wall clock, to the millisecond to which the room stamps what it stores, is past a time, so that
-     * what the room stores next is stamped later than it.
+     * what the room stores next is stamped later than it. Gives up after five seconds of monotonic time, as when the
+     * wall clock was set back, and fails naming both times.
      */
     private static void untilTheWallClockIsPast(Instant instant) {
+        final long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
         while (!Instant.now().truncatedTo(ChronoUnit.MILLIS).isAfter(instant)) {
+            if (System.nanoTime() - deadline > 0) {
+                org.junit.jupiter.api.Assertions.fail("scenario: the wall clock (" + Instant.now() + ") did not pass " + instant + " within five seconds");
+            }
             Thread.onSpinWait();
         }
     }

@@ -38,6 +38,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.IntSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -73,6 +74,12 @@ final class FMUCTransmitter
      * How long a shutdown waits for the stanzas that were already handed over to be written.
      */
     private static final long SHUTDOWN_WAIT_SECONDS = 5;
+
+    /**
+     * How many stanzas are written to one peer server before the sender turns to the next: a peer server for which
+     * stanzas keep arriving does not keep the sender from the others.
+     */
+    static final int BATCH = 64;
 
     /**
      * The start of the name of every thread that sends FMUC stanzas.
@@ -124,6 +131,13 @@ final class FMUCTransmitter
      * {@link #linkProgress(String)}.
      */
     private final Map<String, Instant> linkProgress = new ConcurrentHashMap<>();
+
+    /**
+     * Says whether a room of the service has a federation with a room on a domain, so that progress is remembered
+     * for the links to those domains only. Everything is a peer until {@link #recordLinkProgressOnlyFor(Predicate)}
+     * says otherwise.
+     */
+    private volatile Predicate<String> isPeerDomain = domain -> true;
 
     /**
      * True while a run of {@link #drainAll()} is submitted and has not yet started, so that many stanzas submit one.
@@ -218,6 +232,19 @@ final class FMUCTransmitter
         this.queueBound = queueBound;
         this.threadNamePrefix = null;
         this.givenExecutor = executor;
+    }
+
+    /**
+     * Has progress remembered only for the links to the domains that the given test accepts: those on which a room of
+     * the service has a federation. A ping, or what looks like the answer to one, can come from any server that may
+     * open a connection, and only a peer server's says anything about a link that a room waits on.
+     *
+     * @param isPeerDomain returns whether a room of the service has a federation with a room on a domain. Invoked on
+     * the thread that received a stanza, and must take no lock of a room.
+     */
+    void recordLinkProgressOnlyFor( @Nonnull final Predicate<String> isPeerDomain )
+    {
+        this.isPeerDomain = isPeerDomain;
     }
 
     /**
@@ -352,12 +379,19 @@ final class FMUCTransmitter
 
     /**
      * Records that repair traffic moved on the link to a peer server now. Any server that may open a connection can
-     * send a ping, so the peer servers that are remembered are bounded by {@link FMUCLimits#SERVERS_REMEMBERED}: when
+     * send a ping, so nothing is recorded for a domain on which no room of the service has a federation
+     * ({@link #recordLinkProgressOnlyFor(Predicate)}): no room measures a deadline from it, and many such domains
+     * would otherwise take the place of the peer servers. The peer servers that are remembered are bounded as well, by
+     * {@link FMUCLimits#SERVERS_REMEMBERED}: when
      * there are too many, those not seen for a day (longer than any timeout) are forgotten, and a server
      * that is new is remembered only if that made room.
      */
     private void noteLinkProgress( @Nonnull final String peerDomain )
     {
+        if ( !isPeerDomain.test( peerDomain ) ) {
+            Log.trace( "Not recording progress on the link to '{}': no room of the service is federated with a room on it.", peerDomain );
+            return;
+        }
         final Instant now = clock.instant();
         final int limit = FMUCLimits.SERVERS_REMEMBERED.get();
         if ( linkProgress.size() >= limit && !linkProgress.containsKey( peerDomain ) ) {
@@ -455,28 +489,43 @@ final class FMUCTransmitter
     /**
      * Writes what the scheduler of each peer server releases now, arranges to run again when a probe of one of them
      * times out, and forgets the schedulers that are idle. Never invoked on a thread that holds the lock of a room.
+     *
+     * The peer servers take turns: at most {@link #BATCH} stanzas are written to one before the next has its turn, and
+     * the round is repeated while any of them has more. The rooms keep handing stanzas over while this runs, so a
+     * peer server whose queue is never found empty would otherwise keep every other server's stanzas, their probes
+     * and join requests included, from being written while their deadlines run. The order of what is written to one
+     * peer server is not affected.
      */
     private void drainAll()
     {
         runRequested.set( false );
-        for ( final Map.Entry<String, FMUCPeerTransmit> entry : transmits.entrySet() ) {
-            final String domain = entry.getKey();
-            final FMUCPeerTransmit transmit = entry.getValue();
-            try {
-                transmit.drain();
-                arrangeRunAt( domain, transmit.wakeAt() );
-            } catch ( final RuntimeException e ) {
-                Log.warn( "An exception occurred while sending FMUC stanzas to '{}'.", domain, e );
+        boolean more;
+        do {
+            more = false;
+            for ( final Map.Entry<String, FMUCPeerTransmit> entry : transmits.entrySet() ) {
+                final String domain = entry.getKey();
+                final FMUCPeerTransmit transmit = entry.getValue();
+                try {
+                    more |= transmit.drain( BATCH );
+                    arrangeRunAt( domain, transmit.wakeAt() );
+                } catch ( final RuntimeException e ) {
+                    Log.warn( "An exception occurred while sending FMUC stanzas to '{}'.", domain, e );
+                }
+                if ( transmits.computeIfPresent( domain, ( key, current ) -> current.isIdle() ? null : current ) == null ) {
+                    arranged.remove( domain );
+                }
             }
-            if ( transmits.computeIfPresent( domain, ( key, current ) -> current.isIdle() ? null : current ) == null ) {
-                arranged.remove( domain );
-            }
-        }
+            // A shutdown that gave up waiting interrupts the thread.
+        } while ( more && !Thread.currentThread().isInterrupted() );
     }
 
     /**
      * Arranges for {@link #drainAll()} to run when a probe to a peer server times out. Only a sender with a thread of
      * its own does.
+     *
+     * The run that is arranged forgets that it was, before it asks for the drain. The time is read from the clock of
+     * the system, which can be set back: the run then comes before the scheduler's time has, the scheduler asks for
+     * the same time again, and that must arrange a further run, not be taken for the one that has just come.
      *
      * @param domain the domain of the peer's service.
      * @param at when the probe times out, or null when none is outstanding.
@@ -497,7 +546,10 @@ final class FMUCTransmitter
         }
         try {
             if ( current != null ) {
-                current.schedule( this::requestRun, delay, TimeUnit.MILLISECONDS );
+                current.schedule( () -> {
+                    arranged.remove( domain, at );
+                    requestRun();
+                }, delay, TimeUnit.MILLISECONDS );
             }
         } catch ( final RejectedExecutionException e ) {
             // The sender is shutting down, which drops the repairs that the probe paced.

@@ -171,6 +171,9 @@ public final class FMUCServiceCoordinator
         this.serviceSettings = FMUCServiceSettings.of(service.getServiceName());
         this.transmitter = new FMUCTransmitter(service.getServiceName(), stanza -> XMPPServer.getInstance().getPacketRouter().route(stanza), Clock.systemUTC(), getSettings());
         this.highWaterMarks = new FMUCHighWaterMarkStore.InServiceProperties(service.getServiceName());
+        // R83: only what a peer server sends is progress on a link. The ticker knows the domains of the peers of every
+        // room that has a deadline, without taking a lock.
+        this.transmitter.recordLinkProgressOnlyFor(domain -> !ticker.roomsWithPeerOn(List.of(domain)).isEmpty());
     }
 
     /**

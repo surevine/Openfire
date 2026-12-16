@@ -31,14 +31,14 @@
             <li><a href="#both-servers">Both servers must run FMUC</a>.</li>
             <li>A room joins at most one other room (its outbound peer) and can be joined by any number of rooms that you permit. Rooms form a tree: a room in the middle of a chain is joined by one room and joins another. Federations must not form a loop.</li>
             <li>Only the mode in which both rooms accept messages (primary-primary) is supported.</li>
-            <li>FMUC is not yet supported in a cluster. While clustering is enabled (<code>clustering.enabled</code> in <code>openfire.xml</code>, which is set when you switch clustering on), every room behaves as if FMUC were off, also before the clustering plugin has started clustering and after a node leaves a cluster. The service's Federation Settings page and the Federation page of each room say so. Federations that exist when clustering takes effect are ended; the room settings apply again when clustering is switched off. A single server with <code>clustering.enabled</code> set and no clustering plugin installed keeps FMUC off too: switch clustering off on that server if it is not meant to be clustered.</li>
+            <li>FMUC is not yet supported in a cluster. While clustering is enabled (<code>clustering.enabled</code> in <code>openfire.xml</code>, which is set when you switch clustering on), every room behaves as if FMUC were off, also before the clustering plugin has started clustering and after a node leaves a cluster. The service's Federation Settings page and the Federation page of each room say so. Switching clustering on or off takes effect at once, also when clustering then fails to start. Federations that exist when clustering takes effect are ended; when a server joins a cluster they are ended before its rooms are merged with the cluster's, so the occupants of the other cluster nodes stay in each room. The room settings apply again when clustering is switched off. A single server with <code>clustering.enabled</code> set and no clustering plugin installed keeps FMUC off too: switch clustering off on that server if it is not meant to be clustered.</li>
         </ul>
 
     </section>
 
     <section id="switching-on">
 
-        <h2 id="switching-on">Switching it on</h2>
+        <h2>Switching it on</h2>
 
         <ol>
             <li>On each server, set the system property <code>xmpp.muc.room.fmuc.enabled</code> to <code>true</code> (Server &gt; Server Manager &gt; System Properties). It takes effect at once, without a restart.</li>
@@ -50,6 +50,10 @@
 
         <p>A room accepts a join only from a room on its list. An unset or empty list permits no room, so a room that has federation ticked and an empty list cannot be joined by anyone. A room cannot be on its own list, cannot be its own outbound peer, and cannot be both the room to federate with and on the list.</p>
 
+        <p>A room that is set to join a room that has already joined it ends that federation first, and the page names this as the reason.</p>
+
+        <p>When the page cannot save, it shows the form again as entered, with the errors, so that nothing has to be typed again; nothing of the form is applied. If applying or storing the settings fails, the room returns to the settings it had.</p>
+
         <p>The Federation page warns when the settings keep a room from federating, and each warning says what to change: federation ticked with neither a room to join nor a room permitted; a room to join or a permitted list but the box not ticked; a room whose stored mode is primary-replica (save the page once to set primary-primary); FMUC off for the server. The room's maximum number of occupants counts only the people who join the room on this server; the occupants who arrive through a federation are shown beside it, and the room can list more than its maximum.</p>
 
     </section>
@@ -58,7 +62,11 @@
 
         <h2>What a federation does</h2>
 
-        <p>When a joining room first joins, the joined room sends its occupants, its history and its subject. From then on each room tells the other what its own occupants do: join, leave, change presence or nickname, speak, change the subject. Private messages between a local and a remote occupant are carried too. Each room keeps its own history, and the two histories are merged by the original time of each message.</p>
+        <p>When a joining room first joins, the joined room sends its occupants, its history and its subject. From then on each room tells the other what its own occupants do: join, leave, change presence or nickname, speak, change the subject. Private messages between a local and a remote occupant are carried too. Each room keeps its own history, and the two histories are merged by the original time of each message. A time that a user's client puts on a message or subject change is removed before it is passed on, so a message is dated by the room that accepted it. A subject that a room adopts when it joins is passed on to the rooms that joined it, so every room in a chain shows the same subject.</p>
+
+        <p>A user can be in a room more than once. Several clients of one user share one nickname. A user can also be in the room both directly and through a federated room; the two are separate occupants and cannot share a nickname.</p>
+
+        <p>Whether a room shows its occupants' real addresses (its whois setting) also decides whether it gives them to the federated rooms. When the setting changes, the room announces its occupants to the federated rooms again, so that they withdraw or show the addresses at once.</p>
 
         <p>A user who joins either room is admitted at once, whatever the state of the federation. If the link is down, the room carries on as an ordinary room and the other side catches up when the link returns.</p>
 
@@ -70,7 +78,7 @@
 
     <section id="both-servers">
 
-        <h2 id="both-servers">Both servers must run FMUC</h2>
+        <h2>Both servers must run FMUC</h2>
 
         <p>A server that does not implement FMUC takes a join request for an ordinary join to a room. If the room to join is on such a server, the joining room recognises the first answer that carries no FMUC information, leaves that room, removes any of its occupants still listed from an earlier federation, logs one warning, shows the cause on its Federation page and does not ask again until its federation settings are saved. Switch FMUC on at the other server, or clear the room to federate with.</p>
 
@@ -124,7 +132,9 @@
 
         <h3 id="settings-service">Per group chat service and per peer server</h3>
 
-        <p>The Federation Settings page of a group chat service (Group Chat &gt; Service Summary, select the service, then Federation Settings) gives each timing in the table above except <code>enabled</code> a default for the service and, optionally, an override for each peer server. A blank value takes the next level up. For a peer, the value in effect is the override for that peer, else the service's default, else the system property.</p>
+        <p>The Federation Settings page of a group chat service (Group Chat &gt; Service Summary, select the service, then Federation Settings) gives each timing in the table above except <code>enabled</code> a default for the service and, optionally, an override for each peer server. A blank value takes the next level up. For a peer, the value in effect is the override for that peer, else the service's default, else the system property; the page shows it greyed in an empty field.</p>
+
+        <p>The page checks the retry intervals against the values in effect: it refuses a form under which the longest retry interval would be shorter than the first, whether both are entered or one comes from the level above. A peer's form is checked against the service's defaults and the system properties; the service's form against the system properties and against every peer that overrides a retry interval.</p>
 
         <p>A peer is named by its domain. A setting for a server's domain (<code>example.org</code>) also applies to its group chat services (<code>conference.example.org</code>), unless that service has settings of its own. Use overrides where one link differs from the rest, for example one slow link among fast ones.</p>
 
@@ -142,10 +152,6 @@
 
         <p>On the room's Federation page: federation on or off, the room to federate with, the rooms that may join, and the room's setting for kicks.</p>
 
-    </section>
-
-    <section id="failure">
-
         <h3 id="limits">Limits</h3>
 
         <p>These system properties limit what another server can make this server hold, keep or log. Each applies at once. For a number, 0 means no limit; for a duration, a negative value means no limit. The defaults are a judgement, not derived from measured capacity: set them to suit the deployment, its rooms, its peers and its links. No limit removes the protection that the limit gives.</p>
@@ -162,6 +168,10 @@
             <tr><td><code>xmpp.muc.room.fmuc.log.warn-interval</code></td><td>1 minute</td><td>A server filling the log: the shortest time between two warnings about refused stanzas from one domain. Each is logged in full at DEBUG regardless. A negative value logs every one at WARN.</td></tr>
             <tr><td><code>xmpp.muc.room.fmuc.max-clock-ahead</code></td><td>1 minute</td><td>A room fixing the subject by dating a change in the future. A subject change dated further ahead of this server's clock is refused. See <a href="#history">History, clocks and the cut-off</a>.</td></tr>
         </table>
+
+    </section>
+
+    <section id="failure">
 
         <h2 id="link-fails">When a link fails, and how it recovers</h2>
 
@@ -188,7 +198,7 @@
 
     <section id="tuning">
 
-        <h2 id="tuning">Tuning</h2>
+        <h2>Tuning</h2>
 
         <p>The defaults suit links that carry traffic at the speed of an ordinary internet connection and are lost for seconds, not minutes. Each item below says what a change gains and what it costs. Settings can be changed for one peer without changing the rest.</p>
 
@@ -260,7 +270,7 @@
 
     <section id="history">
 
-        <h2 id="history">History, clocks and the cut-off</h2>
+        <h2>History, clocks and the cut-off</h2>
 
         <p>Keep the clocks of the servers synchronised (for example with NTP). A join request asks for history since the last time stamp received from the peer, which is the peer's own time handed back, so no two clocks are compared there. The cut-off described below does compare them: it measures the time stamp a peer puts on a message against the time at which this room accepted messages, so a clock that is wrong moves the cut-off by the same amount.</p>
 
@@ -274,7 +284,7 @@
 
     <section id="trust">
 
-        <h2 id="trust">Who is trusted with a room</h2>
+        <h2>Who is trusted with a room</h2>
 
         <p>Members-only, password and ban lists apply to the users who join a room on this server. Remote occupants do not pass through them: the room trusts the peer room that you have permitted, and admits the occupants that room announces. List only rooms that you trust.</p>
 
@@ -291,22 +301,24 @@
             <li>can hold a nickname that is free and not reserved: a user who joins this room, or changes nickname in it, is told that a nickname is taken while an occupant of a federated room has it, whoever that occupant is. Reserve a nickname for a member to keep it for them.</li>
         </ul>
 
+        <p>A federated room decides whether the real address of each of its occupants is shown. Where it withheld one, this server does not show it to anyone: the room's occupants and its other users see only the nickname, and the admin console's room occupants and room cache pages show "withheld", to the administrator too. An owner or admin cannot ban, or change the affiliation of, such an occupant by nickname (the request is refused), and the room's affiliation lists do not tie a listed address to that occupant's nickname or role.</p>
+
         <p>Each room's own maximum number of occupants counts only local users. By default any number of occupants are admitted through one peer (see <a href="#limits">Limits</a>).</p>
 
     </section>
 
     <section id="kicks">
 
-        <h2 id="kicks">Kicks across servers</h2>
+        <h2>Kicks across servers</h2>
 
         <ul>
             <li>A moderator in a federated room can kick a user of this server. This room carries the kick out only if kicks from federated rooms are allowed for it (on by default; the room's setting, else the peer server's, else the service's), the kicker is a moderator of the room on the other server, and the kicker's announced affiliation is not lower than the user's.</li>
             <li>A local owner or admin is never kicked from another server, whatever the setting. The room tells that person, and the kick has no effect.</li>
             <li>When a kick is not carried out, the user is told by the room, and the moderator is told by a message from their own room.</li>
-            <li>A local moderator who kicks a remote occupant has the kick sent to the occupant's room, which decides by its own settings. The remote occupant is not removed at once: the occupant leaves when their room announces it. The moderator's request is answered only once the occupant has left, with an error if the other room refuses, does not announce the leave within the link timeout, or the link is lost or federation stops first. A kick of several occupants is refused when one of them is in a room that cannot be reached.</li>
+            <li>A local moderator who kicks a remote occupant has the kick sent to the occupant's room, which decides by its own settings. Only a moderator's kick is sent. The remote occupant is not removed at once: each of the user's clients leaves when their room announces that client's leave. The moderator's request is answered with success only once every kicked client has left, and with an error if the other room refuses, does not announce the leave within the link timeout, the client is removed for another reason (such as a lost link), or federation stops first, also when clustering is switched on. A kick is all or nothing: when one of the occupants it names is in a room that cannot be reached, the whole kick is refused and nothing is sent.</li>
             <li>The admin console cannot kick an occupant who is in the room through a federated room: the occupants page shows "In another room" in place of the kick link. Kick them as a moderator instead, or remove them on their own server.</li>
-            <li>A user can be in a room twice, directly and through a federated room, under two nicknames. A kick by nickname acts on the occupant under that nickname only. A kick by full address acts on the occupant with that address. A kick by bare address removes the user's direct sessions and has a kick sent for each of the user's occupants in federated rooms; when one of those rooms cannot be reached, the whole kick is refused and the user stays.</li>
-            <li>In a chain of three rooms, a refusal by the third room is not passed back through the middle one, so the moderator is told only when the link timeout passes.</li>
+            <li>A user can be in a room twice, directly and through a federated room, under two nicknames. A kick by nickname acts on the occupant under that nickname only. A kick by full address acts on the occupant with that address, the one that joined directly when there is one. A moderator's kick by bare address has a kick sent for each of the user's occupants in federated rooms and removes the user's direct sessions; when one of those rooms cannot be reached, or refuses at once, the whole kick is refused and the user stays. A kick that the server makes itself, with no moderator, removes the direct sessions only.</li>
+            <li>In a chain of three rooms, the middle room passes a kick on to the room that the user is in, and passes its refusal back, so the moderator is told at once. It refuses a kick at once when that room cannot be reached, or when the user has left or changed nickname.</li>
         </ul>
 
     </section>
@@ -323,7 +335,6 @@
             <li><strong>A stalled connection is closed for everything on it.</strong> See <a href="#link-fails">When a link fails</a>.</li>
             <li><strong>Stanzas are not resent across a restart of the peer server.</strong> Neither Stream Management nor FMUC resends them; what was missed is recovered from room history, as far as the history holds it.</li>
             <li><strong>A permitted room is trusted with the room.</strong> See <a href="#trust">Who is trusted with a room</a>.</li>
-            <li><strong>Kicks in a chain.</strong> See <a href="#kicks">Kicks across servers</a>.</li>
             <li><strong>Only primary-primary mode, only Openfire to Openfire.</strong> Chains of three rooms are tested; larger trees are expected to work but are not tested. Only a direct loop between two rooms is detected.</li>
             <li><strong>Messages not recovered after a failure.</strong> See <a href="#history">History, clocks and the cut-off</a>.</li>
         </ul>

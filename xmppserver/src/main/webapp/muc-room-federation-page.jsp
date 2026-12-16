@@ -26,6 +26,7 @@
 <%--@elvariable id="roomRemoteKicks" type="java.lang.String"--%>
 <%--@elvariable id="fmucOutboundJID" type="java.lang.String"--%>
 <%--@elvariable id="fmucInboundJIDs" type="java.lang.String"--%>
+<%--@elvariable id="fmucEnabledShown" type="java.lang.Boolean"--%>
 <%--@elvariable id="federations" type="java.util.List<org.jivesoftware.openfire.muc.spi.FederationStatus>"--%>
 <%--@elvariable id="unavailableReason" type="java.lang.String"--%>
 <%-- The view of MUCRoomFederationServlet, which is mapped to muc-room-federation.jsp and provides every value shown here. --%>
@@ -166,7 +167,7 @@
 
     <table>
         <tr>
-            <td colspan="2"><input type="checkbox" name="fmuc-enabled" id="fmuc-enabled" ${room.fmucEnabled ? 'checked' : ''}/> <label for="fmuc-enabled"><fmt:message key="muc.room.federation.form.enabled"/></label></td>
+            <td colspan="2"><input type="checkbox" name="fmuc-enabled" id="fmuc-enabled" ${fmucEnabledShown ? 'checked' : ''}/> <label for="fmuc-enabled"><fmt:message key="muc.room.federation.form.enabled"/></label></td>
         </tr>
         <tr>
             <td><label for="roomconfig_fmuc_outbound_jid"><fmt:message key="muc.room.federation.form.outbound_jid" /></label>:</td>

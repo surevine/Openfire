@@ -219,6 +219,12 @@ public class MUCRoomFederationServlet extends HttpServlet
             if (errors.isEmpty()) {
                 final Lock lock = service.getChatRoomLock(roomName);
                 lock.lock();
+                // The settings as they were, so that a save that fails part way leaves the room as it was: in memory,
+                // in the database and in the kick setting, which is stored at once and so is changed last.
+                final boolean wasEnabled = room.isFmucEnabled();
+                final JID wasOutbound = room.getFmucOutboundNode();
+                final FMUCMode wasMode = room.getFmucOutboundMode();
+                final Set<JID> wasPermitted = room.getFmucInboundNodes();
                 try {
                     room.setFmucEnabled(fmucEnabled);
                     room.setFmucOutboundNode(form.getOutboundPeer());
@@ -226,17 +232,18 @@ public class MUCRoomFederationServlet extends HttpServlet
                     if (form.getPermittedRooms() != null) {
                         room.setFmucInboundNodes(form.getPermittedRooms());
                     }
-                    if (remoteKicksString != null && roomName.length() <= FMUCServiceSettings.MAX_ROOM_NAME_LENGTH) {
-                        settingsOf.apply(service.getServiceName()).setRoomRemoteKicks(roomName, remoteKicks);
-                    }
                     if (fmuc != null) {
                         fmuc.applyConfigurationChanges(room);
                     }
                     room.saveToDB();
+                    if (remoteKicksString != null && roomName.length() <= FMUCServiceSettings.MAX_ROOM_NAME_LENGTH) {
+                        settingsOf.apply(service.getServiceName()).setRoomRemoteKicks(roomName, remoteKicks);
+                    }
                     service.syncChatRoom(room);
                 } catch (Exception e) {
-                    Log.warn("An exception occurred while trying to apply an FMUC config change to room {}", roomJID, e);
+                    Log.warn("An exception occurred while trying to apply an FMUC config change to room {}. The previous settings are restored.", roomJID, e);
                     errors.put("fmuchandler", e.getMessage());
+                    restore(room, fmuc, wasEnabled, wasOutbound, wasMode, wasPermitted);
                 } finally {
                     lock.unlock();
                 }
@@ -266,16 +273,44 @@ public class MUCRoomFederationServlet extends HttpServlet
         request.setAttribute("directOccupants", directOccupants);
         request.setAttribute("federatedOccupants", room.getOccupantsCount() - directOccupants);
         final Boolean roomRemoteKicks = roomName.length() > FMUCServiceSettings.MAX_ROOM_NAME_LENGTH ? null : settingsOf.apply(service.getServiceName()).getRoomRemoteKicks(roomName);
-        request.setAttribute("roomRemoteKicks", roomRemoteKicks == null ? "" : roomRemoteKicks.toString());
+        // A form that was not saved is shown again as entered, so that the administrator corrects it rather than typing it
+        // again; otherwise the form shows the room's settings.
+        final boolean asEntered = save && !errors.isEmpty();
+        request.setAttribute("roomRemoteKicks", asEntered && remoteKicksString != null ? remoteKicksString : roomRemoteKicks == null ? "" : roomRemoteKicks.toString());
+        request.setAttribute("fmucEnabledShown", asEntered ? fmucEnabled : room.isFmucEnabled());
         request.setAttribute("errors", errors);
         request.setAttribute("room", room);
         request.setAttribute("roomJIDBare", roomJID.toBareJID());
         request.setAttribute("roomJIDEncoded", URLEncoder.encode(roomJID.toBareJID(), StandardCharsets.UTF_8));
-        request.setAttribute("fmucOutboundJID", room.getFmucOutboundNode() == null ? "" : room.getFmucOutboundNode().toString());
-        request.setAttribute("fmucInboundJIDs", permittedRooms == null ? "" : permittedRooms.stream().map(JID::toString).collect(Collectors.joining("\n")));
+        request.setAttribute("fmucOutboundJID", asEntered ? (outboundJoinPeerString == null ? "" : outboundJoinPeerString)
+            : room.getFmucOutboundNode() == null ? "" : room.getFmucOutboundNode().toString());
+        request.setAttribute("fmucInboundJIDs", asEntered && permittedRoomsString != null ? permittedRoomsString
+            : permittedRooms == null ? "" : permittedRooms.stream().map(JID::toString).collect(Collectors.joining("\n")));
         request.setAttribute("federations", fmuc == null ? List.of() : fmuc.getFederationStatus(room));
         request.setAttribute("unavailableReason", fmuc == null ? null : fmuc.getUnavailableReason(room));
         request.getRequestDispatcher(VIEW).forward(request, response);
+    }
+
+    /**
+     * Puts back the federation settings that a room had before a save that failed, applies them, and stores them, so
+     * that the room runs with, and keeps after a restart, the settings it had. A failure to apply or store them again
+     * is logged: the room then has the settings it had in memory, which is what the page shows.
+     */
+    private static void restore(@Nonnull final MUCRoom room, @Nullable final FMUCServiceCoordinator fmuc, final boolean enabled,
+                                @Nullable final JID outbound, @Nullable final FMUCMode mode, @Nullable final Set<JID> permitted)
+    {
+        room.setFmucEnabled(enabled);
+        room.setFmucOutboundNode(outbound);
+        room.setFmucOutboundMode(mode);
+        room.setFmucInboundNodes(permitted);
+        try {
+            if (fmuc != null) {
+                fmuc.applyConfigurationChanges(room);
+            }
+            room.saveToDB();
+        } catch (Exception e) {
+            Log.warn("Unable to apply or store again the previous FMUC settings of room {}", room.getJID(), e);
+        }
     }
 
     /**

@@ -133,6 +133,54 @@ public class MUCRoomFederationServletTest
     }
 
     @Test
+    @Tag("fmuc-R70")
+    public void saveThatFailsLeavesTheRoomsSettingsAsTheyWere() throws Exception {
+        // Arrange: the room does not federate and permits no room; storing the room fails.
+        final MUCRoomFederationServlet servlet = servlet();
+        when(room.isFmucEnabled()).thenReturn(false);
+        when(room.getFmucOutboundNode()).thenReturn(null);
+        org.mockito.Mockito.doThrow(new IllegalStateException("database unavailable")).when(room).saveToDB();
+        final Map<String, String> parameters = saveForm("token");
+        parameters.put("roomconfig_fmuc_inbound_jids", "lounge@conference.north.example");
+        parameters.put("fmuc-remote-kicks", "false");
+        final HttpServletRequest request = request("POST", "token", parameters);
+
+        // Act
+        servlet.doPost(request, response);
+
+        // Assert
+        final InOrder order = inOrder(room);
+        order.verify(room).setFmucEnabled(true);
+        order.verify(room).setFmucEnabled(false);
+        verify(room, times(1).description("the permitted rooms that were set are put back")).setFmucInboundNodes(Set.of());
+        verify(settings, never().description("the kick setting, which is stored at once, is not changed by a save that fails")).setRoomRemoteKicks(anyString(), any());
+        verify(service, never().description("a failed save is not passed to other cluster nodes")).syncChatRoom(any());
+        verify(request, times(1).description("the page is shown again, with the error")).setAttribute(eq("errors"), argThat(errors -> ((Map<?, ?>) errors).containsKey("fmuchandler")));
+    }
+
+    @Test
+    @Tag("fmuc-R70")
+    public void formWithAnErrorIsShownAgainAsEntered() throws Exception {
+        // Arrange: the room has no settings; the form permits two rooms, one of them not a room's address.
+        final MUCRoomFederationServlet servlet = servlet();
+        final Map<String, String> parameters = saveForm("token");
+        parameters.put("roomconfig_fmuc_outbound_jid", "lounge@conference.south.example");
+        parameters.put("roomconfig_fmuc_inbound_jids", "lounge@conference.north.example\nnot a room");
+        parameters.put("fmuc-remote-kicks", "false");
+        final HttpServletRequest request = request("POST", "token", parameters);
+
+        // Act
+        servlet.doPost(request, response);
+
+        // Assert
+        verify(room, never().description("a form with an error changes nothing")).setFmucEnabled(anyBoolean());
+        verify(request, times(1).description("the room to join is shown as entered")).setAttribute("fmucOutboundJID", "lounge@conference.south.example");
+        verify(request, times(1).description("the permitted rooms are shown as entered, so that one wrong line need not be typed again")).setAttribute("fmucInboundJIDs", "lounge@conference.north.example\nnot a room");
+        verify(request, times(1).description("the federation box is shown as ticked")).setAttribute("fmucEnabledShown", true);
+        verify(request, times(1).description("the kick setting is shown as chosen")).setAttribute("roomRemoteKicks", "false");
+    }
+
+    @Test
     @Tag("fmuc-R71")
     public void getWithTheTokenNeitherSavesNorStops() throws Exception {
         // Arrange

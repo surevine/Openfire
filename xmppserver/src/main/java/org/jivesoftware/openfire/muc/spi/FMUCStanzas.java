@@ -42,6 +42,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.HexFormat;
@@ -557,14 +558,16 @@ final class FMUCStanzas
 
     /**
      * Reads a XEP-0082 date and time, returning null when the value is missing, cannot be parsed, or states a time
-     * outside the years 1970 to 9999, which no honest node sends and which a date cannot hold (R43, R49).
+     * outside the years 1970 to 9999, which no honest node sends and which a date cannot hold (R43, R49). A time is read
+     * to the millisecond, the precision to which the room stores it, so that a time compares the same before and after
+     * it is stored: a subject sent again with a finer time would otherwise count as later than itself (R33).
      */
     private static Instant readInstant(final String value) {
         if (value == null || value.isEmpty()) {
             return null;
         }
         try {
-            final Instant instant = OffsetDateTime.parse(value, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toInstant();
+            final Instant instant = OffsetDateTime.parse(value, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toInstant().truncatedTo(ChronoUnit.MILLIS);
             if (instant.isBefore(EARLIEST_TIMESTAMP) || instant.isAfter(LATEST_TIMESTAMP)) {
                 return null;
             }

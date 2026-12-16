@@ -287,7 +287,8 @@
             <li>can announce any role for its own occupants (this is shown but gives no permission on this server: a remote occupant cannot kick, grant roles, change affiliations, configure or destroy the room);</li>
             <li>can remove local occupants by kicks, as set out below, unless the kick setting is off;</li>
             <li>can attribute history to the nickname of a local user who has left and holds no reservation;</li>
-            <li>can refuse a local occupant's announcement for a nickname it says collides, within a short window after the announcement.</li>
+            <li>can refuse a local occupant's announcement for a nickname it says collides, within a short window after the announcement;</li>
+            <li>can hold a nickname that is free and not reserved: a user who joins this room, or changes nickname in it, is told that a nickname is taken while an occupant of a federated room has it, whoever that occupant is. Reserve a nickname for a member to keep it for them.</li>
         </ul>
 
         <p>Each room's own maximum number of occupants counts only local users. By default any number of occupants are admitted through one peer (see <a href="#limits">Limits</a>).</p>
@@ -303,6 +304,7 @@
             <li>A local owner or admin is never kicked from another server, whatever the setting. The room tells that person, and the kick has no effect.</li>
             <li>When a kick is not carried out, the user is told by the room, and the moderator is told by a message from their own room.</li>
             <li>A local moderator who kicks a remote occupant has the kick sent to the occupant's room, which decides by its own settings. The remote occupant is not removed at once: the occupant leaves when their room announces it. The moderator's request is answered only once the occupant has left, with an error if the other room refuses or does not announce the leave within the link timeout.</li>
+            <li>A user can be in a room twice, directly and through a federated room, under two nicknames. A kick by nickname acts on the occupant under that nickname only. A kick by address removes the user's direct sessions; kick the other nickname to have the kick sent to its room.</li>
             <li>In a chain of three rooms, a refusal by the third room is not passed back through the middle one, so the moderator is told only when the link timeout passes.</li>
         </ul>
 

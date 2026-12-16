@@ -117,10 +117,15 @@ final class FMUCRoomLocalState
      * @param node the bare address of the node that it was sent to.
      * @param nickname the nickname that it was sent to.
      * @param sender the real address of the occupant that sent it.
+     * @param senderNode the bare address of the node through which the room knows the occupant that sent it, or null
+     *                   when that occupant joined the room directly. With the real address it identifies the one
+     *                   occupant that an error is given back to.
+     * @param senderNickname the nickname that the occupant had when it sent the message, which is the address that an
+     *                       error without an 'fmuc' element is returned to.
      * @param id the 'id' of the message, or null when it had none.
      * @param sentAt when it was sent.
      */
-    record RelayedPrivateMessage(JID node, String nickname, JID sender, String id, Instant sentAt) {}
+    record RelayedPrivateMessage(JID node, String nickname, JID sender, JID senderNode, String senderNickname, String id, Instant sentAt) {}
 
     /**
      * The private messages that the room relayed to a node, oldest first, so that an error that a node returns for one

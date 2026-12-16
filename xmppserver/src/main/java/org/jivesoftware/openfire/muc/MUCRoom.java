@@ -2088,17 +2088,22 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         }
 
         // Forward it to each occupant.
+        boolean handedToFmuc = false;
         for (final MUCOccupant occupant : occupants) {
             if (occupant.isRemoteFmuc()) {
                 // An occupant known through another node of a federated room (XEP-0289) is reached through that node,
                 // never at its real address, which belongs to another server. Only a message is sent that way; anything else is
-                // not relayed.
+                // not relayed. The message is handed over once for the nickname, whatever the number of sessions that
+                // its user has under it: the node is sent one copy, and delivers it to each of its user's sessions.
                 if (stanza instanceof Message) {
-                    final Message toNode = (Message) immutable.createCopy();
-                    toNode.setTo(occupant.getOccupantJID());
-                    final FMUCServiceCoordinator fmuc = fmuc();
-                    if (fmuc != null) {
-                        fmuc.propagate(this, toNode, sender);
+                    if (!handedToFmuc) {
+                        handedToFmuc = true;
+                        final Message toNode = (Message) immutable.createCopy();
+                        toNode.setTo(occupant.getOccupantJID());
+                        final FMUCServiceCoordinator fmuc = fmuc();
+                        if (fmuc != null) {
+                            fmuc.propagate(this, toNode, sender);
+                        }
                     }
                     MUCEventDispatcher.privateMessageRecieved(occupant.getUserAddress(), sender.getUserAddress(), (Message) immutable);
                 }

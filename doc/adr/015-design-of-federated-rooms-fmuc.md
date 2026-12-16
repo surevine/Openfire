@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed
+Accepted
 
 ## Context
 
@@ -88,7 +88,7 @@ Each decision area below lists the options that were weighed.
 - ✅ Simple to state
 - ❌ On a slow link a join answer outlasts any fixed timeout; the join is given up and asked again, which starts the answer again
 
-**Option 3c: Probes with deadlines counted from progress (chosen).** A probe is an XMPP Ping (XEP-0199) from the room's bare address to the peer room's, sent once the confirmation delay has passed after something was sent, after the probe interval of silence, and at once when a server-to-server session to the peer's server closes. The join and probe timeouts count from the last progress: a stanza from the peer room, or repair traffic moving on the link to the peer's server. Errors returned by the server-to-server layer, and the end of the outgoing session while something is unconfirmed, are failures too. When a probe goes unanswered, the room closes the outgoing session to the peer's domain, so that the rejoin goes over a new connection rather than one whose TCP retransmissions have backed off.
+**Option 3c: Probes with deadlines counted from progress (chosen).** A probe is an XMPP Ping (XEP-0199) from the room's bare address to the peer room's, sent once the confirmation delay has passed after something was sent, after the probe interval of silence, and at once when a server-to-server session to the peer's server closes. The join and probe timeouts count from the last progress: a stanza from the peer room, or repair traffic moving on the link to the peer's server. A window ping from the peer's server moves a probe's timeout by one probe timeout at most, because it shows that the peer sends, not that the probe arrived. Errors returned by the server-to-server layer, and the end of the outgoing session while something is unconfirmed, are failures too. When a probe goes unanswered, the room closes the outgoing session to the peer's domain, so that the rejoin goes over a new connection rather than one whose TCP retransmissions have backed off.
 
 - ✅ A silent failure is found within the probe timeout
 - ✅ An exchange that keeps moving is never given up, however slow the link
@@ -108,13 +108,13 @@ Each decision area below lists the options that were weighed.
 - ✅ Shortest wait for live messages
 - ❌ A room's live message would overtake the catch-up it follows, so one sender's order is lost, and a probe could confirm a catch-up that has not crossed
 
-**Option 4c: Per peer server, live traffic ahead of other rooms' repairs, in windows (chosen).** `FMUCPeerTransmit` keeps, for each peer server, a live queue and a lane for each pair of rooms with a repair under way (a join answer or a catch-up). Live traffic goes ahead of other rooms' repairs; a room's own live stanzas to a peer room wait behind that pair's repair, so one sender's order is kept. Repairs go one at a time, in the order they started. After a window of repair stanzas (eight by default, `xmpp.muc.room.fmuc.link.window-size`) the service pings the peer's service and sends no further repair stanza until the ping is answered or the probe timeout passes; an unanswered window ping is repeated once after a third of the probe timeout. A queue holds at most ten thousand stanzas by default (`xmpp.muc.room.fmuc.link.queue-bound`), and a stanza beyond that fails its federation, which a join repairs. When a federation is interrupted or ends, its unsent repairs are discarded.
+**Option 4c: Per peer server, live traffic ahead of other rooms' repairs, in windows (chosen).** `FMUCPeerTransmit` keeps, for each peer server, a live queue and a lane for each pair of rooms with a repair under way (a join answer or a catch-up). Live traffic goes ahead of other rooms' repairs; a room's own live stanzas to a peer room wait behind that pair's repair, so one sender's order is kept. Repairs go one at a time, in the order they started. After a window of repair stanzas (eight by default, `xmpp.muc.room.fmuc.link.window-size`) the service pings the peer's service and sends no further repair stanza until the ping is answered or the probe timeout passes; an unanswered window ping is repeated once after a third of the probe timeout. A queue holds at most ten thousand stanzas by default (`xmpp.muc.room.fmuc.link.queue-bound`), and a stanza beyond that fails its federation, which a join repairs. When a federation is interrupted or ends, its unsent repairs are discarded. One send thread serves every peer server of the service, a bounded number of stanzas to each in turn.
 
 - ✅ A live message waits behind at most about one window of other rooms' repairs
 - ✅ One sender's messages arrive in the order sent, across a break and its repair
 - ✅ The window pings are the progress that keeps a slow repair's deadlines from passing
 - ❌ A room's live messages wait for its own repair to cross
-- ❌ The window size and queue bound are constants; on a 2.4 kbit/s link a window leaves about 11 seconds of margin within the default probe timeout
+- ❌ On a 2.4 kbit/s link a window of the default size leaves about 11 seconds of margin within the default probe timeout
 
 ### 5. How FMUC uses Stream Management
 
@@ -175,11 +175,11 @@ A message can arrive live, in a join answer's history, and in a send-back, so ea
 - ✅ Smallest trust in the peer
 - ❌ Departs from the XEP's SHOULD on kicks; under default room settings most remote users could not change the subject
 
-**Option 7c: A permitted peer speaks for its own occupants only (chosen).** A room accepts a join only from a room on its permitted list. A peer speaks only for occupants it announced, and cannot announce a user whose address is on a domain this server hosts. History that names a present occupant, a member's reserved nickname or a user of this server is refused. An announced role decides whether a remote occupant's message in a moderated room, or subject change, is accepted, and gives no power in the local room. A kick announced by a peer is carried out when its actor is a moderator there, never of a local owner or admin, and can be switched off per service, peer server and room.
+**Option 7c: A permitted peer speaks for its own occupants only (chosen).** A room accepts a join only from a room on its permitted list. A peer speaks only for occupants it announced, and cannot announce a user whose address is on a domain this server hosts. History that names a present occupant, a member's reserved nickname or a user of this server is refused. An announced role decides whether a remote occupant's message in a moderated room, or subject change, is accepted, and gives no power in the local room. A kick announced by a peer is carried out when its actor is a moderator there, never of a local owner or admin, and can be switched off per service, peer server and room. A local moderator's kick of a remote occupant is relayed to the occupant's node, which decides; the occupant leaves only when that node reports the session's leave. An occupant is one session on one route into the room, and a nickname is held on one route only, so a node cannot take the nickname, or speak as the moderator, of a user who joined directly.
 
 - ✅ A peer cannot put words in the mouth of anyone present here, or act with local powers
 - ❌ The peer still learns the real addresses of the room's occupants, even in a semi-anonymous room, can remove a local occupant other than an owner or admin by a kick, can attribute history to the nickname of a local user who has left and holds no reservation, and, unless a limit is set, can announce any number of occupants: the administrators of the two servers set up their rooms between themselves
-- ❌ An unset permitted list now permits no room, which is incompatible for existing federated rooms under ADR-011
+- ❌ An unset permitted list permits no room, which is incompatible for existing federated rooms under ADR-011
 
 ## Decision
 
@@ -193,7 +193,7 @@ We will build FMUC as follows; the profile states each as rules, and the design 
 6. **Message identity**: option 6d. `origin_id`, a memory of messages (1000 by default), and a cut-off time.
 7. **Trust**: option 7c. A permitted peer speaks for its own occupants only.
 
-Primary-replica mode is removed from the code (the enum constant `FMUCMode.MasterSlave` stays), and FMUC stays off while clustering is enabled in the configuration or started.
+Primary-replica mode is removed from the code (the enum constant `FMUCMode.MasterSlave` stays), and FMUC stays off while clustering is enabled in the configuration or started; a node that joins a cluster ends its federations before its rooms are merged into the cluster's copies.
 
 ## Rationale
 
@@ -225,7 +225,7 @@ The trust decision keeps the XEP's model of federated rooms cooperating (kicks, 
 - FMUC stays off by default and is not yet supported in a cluster. A clustered implementation must decide which node sends to a peer server, how order is kept across nodes, and what a node leaving means for its federations
 - A peer that follows only the published XEP is served, but cannot be repaired after a failure
 - Not recovered: messages older than a room's history holds, messages without a body, what a crashed server had accepted and not yet sent, and a subject set on the joining side while the federation was down
-- The window size and queue bound are constants in `FMUCPeerTransmit`; a link much slower than 2.4 kbit/s needs a longer probe timeout
+- The window size and queue bound are settings (`xmpp.muc.room.fmuc.link.window-size`, `xmpp.muc.room.fmuc.link.queue-bound`); a link much slower than 2.4 kbit/s needs a longer probe timeout
 - The unset permitted list, and the API changes listed in the profile, need agreement under ADR-011 and ADR-010
 
 ### Left Open

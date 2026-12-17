@@ -1947,7 +1947,11 @@ class FMUCHandler
             synchroniser.processJoinRequestFromFederatedNode( inbound, (Presence) stanza, parsed );
             return;
         }
-        inbound.peerActive( clock.instant() );
+        // A collision answers one presence of the answer, and a node that applies an answer as it arrives returns it
+        // before it has the rest: it does not show that the answer reached the node, as its other traffic does.
+        if ( parsed.kind() != FMUCStanzas.Kind.COLLISION ) {
+            inbound.peerActive( clock.instant() );
+        }
         processLiveTraffic( inbound, stanza, parsed );
     }
 
